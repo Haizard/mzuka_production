@@ -1,7 +1,7 @@
 # Muzuka Gilbert Build Process Pilot
 
 Version: 1.0
-Last updated: 2026-06-26
+Last updated: 2026-09-23
 Project status: Planning and documentation
 Primary roadmap: `docs/roadmap.md`
 
@@ -1038,4 +1038,12 @@ Commands/checks:
 - `supabase migration fetch --yes` — migrations synced
 - `npm run build` passed — 37 routes clean, 0 TypeScript errors
 - `npm run lint` — 0 errors, 9 pre-existing warnings
+
+## Brand logo refresh (2026-09-23)
+
+Replaced all UI logos with the new company mark (`public/brand/company-logo.jpg` and regenerated square PWA/favicon variants).
+
+- Home nav and footer: logo-only, wordmark text "MG / Muzuka Gilbert" removed
+- Login/register, admin, staff, receipts now use the landscape company logo
+- Regenerated `mg-logo-192.png`, `mg-logo-512.png`, apple-touch icon, maskable icons, and favicon
 

@@ -37,7 +37,11 @@ export default async function StaffLayout({ children }: { children: React.ReactN
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-4 sm:px-6">
           {/* Brand + role */}
           <div className="flex items-center gap-3">
-            <img src="/brand/company-logo.jpg" alt="Muzuka Gilbert" className="h-8 w-auto object-contain" />
+            <img
+              src="/brand/company-logo.jpg?v=2"
+              alt="Muzuka Gilbert"
+              style={{ display: "block", height: 40, width: "auto", maxHeight: 40, maxWidth: 148, objectFit: "contain" }}
+            />
             {meta && (
               <span className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-white/5 border border-white/10 ${meta.colour}`}>
                 <RoleIcon className="h-3 w-3" />

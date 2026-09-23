@@ -95,7 +95,11 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         <div className="flex flex-col gap-y-5 bg-[var(--surface)] border-r border-white/10 px-4 py-6 h-full">
           {/* Brand — company logo */}
           <div className="px-2 pb-4 border-b border-white/10 flex items-center justify-between">
-            <img src="/brand/mg-logo-512.png" alt="Muzuka Gilbert" className="h-10 w-10 object-contain rounded-lg" />
+            <img
+              src="/brand/company-logo.jpg?v=2"
+              alt="Muzuka Gilbert"
+              style={{ display: "block", height: 44, width: "auto", maxHeight: 44, maxWidth: 160, objectFit: "contain" }}
+            />
             <div className="flex items-center gap-1">
               <NotificationBell href="/admin/messages" />
               <ThemeToggle />
@@ -136,9 +140,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       </div>
 
       {/* ── Mobile top bar ────────────────────────────────────── */}
-      <header className="lg:hidden sticky top-0 z-30 flex items-center justify-between bg-[var(--surface)]/95 backdrop-blur-xl border-b border-white/10 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <img src="/brand/mg-logo-512.png" alt="Muzuka Gilbert" className="h-8 w-8 object-contain rounded-lg" />
+      <header className="lg:hidden sticky top-0 z-30 flex h-14 items-center justify-between bg-[var(--surface)]/95 backdrop-blur-xl border-b border-white/10 px-4">
+        <div className="flex h-14 shrink-0 items-center">
+          <img
+            src="/brand/company-logo.jpg?v=2"
+            alt="Muzuka Gilbert"
+            style={{ display: "block", height: 40, width: "auto", maxHeight: 40, maxWidth: 148, objectFit: "contain" }}
+          />
         </div>
         <div className="flex items-center gap-2">
           <NotificationBell href="/admin/messages" />

@@ -29,9 +29,9 @@ export function AuthCard({
           {/* Brand header — company logo */}
           <div className="flex items-center gap-3 mb-8 lg:mb-0">
             <img
-              src="/brand/company-logo.jpg"
+              src="/brand/company-logo.jpg?v=2"
               alt="Muzuka Gilbert"
-              className="h-12 lg:h-11 w-auto object-contain"
+              style={{ display: "block", height: 56, width: "auto", maxHeight: 56, maxWidth: 220, objectFit: "contain" }}
             />
           </div>
 

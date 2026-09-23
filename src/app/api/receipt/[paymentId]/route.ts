@@ -88,7 +88,7 @@ export async function GET(
       border-bottom: 3px solid #d4af37;
     }
     .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
-    .brand-logo { width: 60px; height: 60px; border-radius: 10px; object-fit: contain; background: rgba(212,175,55,0.1); border: 1px solid rgba(212,175,55,0.3); }
+    .brand-logo { height: 56px; width: auto; max-width: 180px; object-fit: contain; }
     .brand-text { }
     .brand-name { font-size: 20px; font-weight: 700; color: #d4af37; letter-spacing: 0.5px; }
     .brand-tagline { font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 1.5px; margin-top: 2px; }

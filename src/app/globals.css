@@ -50,10 +50,9 @@ html {
   overflow-x: hidden;
 }
 
-/* Ensure images never overflow their containers */
+/* Do not set height:auto here — it overrides header logo heights */
 img {
   max-width: 100%;
-  height: auto;
 }
 
 /* Prevent text overflow in any container */
