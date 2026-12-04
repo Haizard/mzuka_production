@@ -17,6 +17,13 @@ describe("Admin permissions", () => {
   it("allows ADMIN users to access every admin section", () => {
     expect(canAccessAdminPath({ role: "ADMIN", staffRole: "ADMIN" }, "/admin/security")).toBe(true);
     expect(canAccessAdminPath({ role: "ADMIN", staffRole: "ADMIN" }, "/admin/production/delivery")).toBe(true);
+    expect(canAccessAdminPath({ role: "ADMIN", staffRole: null }, "/admin/video-editor")).toBe(true);
+  });
+
+  it("limits the AI video editor to video editors, production managers, and admins", () => {
+    expect(canAccessAdminPath({ role: "STAFF", staffRole: "VIDEO_EDITOR" }, "/admin/video-editor")).toBe(true);
+    expect(canAccessAdminPath({ role: "STAFF", staffRole: "PRODUCTION_MANAGER" }, "/admin/video-editor")).toBe(true);
+    expect(canAccessAdminPath({ role: "STAFF", staffRole: "PHOTOGRAPHER" }, "/admin/video-editor")).toBe(false);
   });
 
   it("limits photographer staff to photographer sections", () => {

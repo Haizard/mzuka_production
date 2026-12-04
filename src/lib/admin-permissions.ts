@@ -28,6 +28,7 @@ export const ADMIN_NAV_ITEMS = [
   { href: "/admin/bookings",            label: "Bookings",     roles: ["ADMIN", "PRODUCTION_MANAGER", "PHOTOGRAPHER", "COORDINATOR", "ASSISTANT"] },
   { href: "/admin/packages",            label: "Packages",     roles: ["ADMIN"] },
   { href: "/admin/galleries",           label: "Galleries",    roles: ["ADMIN", "PRODUCTION_MANAGER", "PHOTOGRAPHER", "VIDEO_EDITOR", "EDITOR"] },
+  { href: "/admin/video-editor",        label: "AI Video Editor", roles: ["ADMIN", "PRODUCTION_MANAGER", "VIDEO_EDITOR"] },
   { href: "/admin/production",          label: "Production",   roles: ["ADMIN", "PRODUCTION_MANAGER", "PHOTOGRAPHER", "VIDEO_EDITOR", "EDITOR", "COORDINATOR"] },
   { href: "/admin/production/calendar", label: "Calendar",     roles: ["ADMIN", "PRODUCTION_MANAGER", "PHOTOGRAPHER", "COORDINATOR"] },
   { href: "/admin/production/delivery", label: "Delivery",     roles: ["ADMIN", "PRODUCTION_MANAGER", "COORDINATOR", "DRIVER"] },

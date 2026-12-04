@@ -1,8 +1,8 @@
 # Muzuka Gilbert Build Process Pilot
 
-Version: 1.0
-Last updated: 2026-09-23
-Project status: Planning and documentation
+Version: 1.1
+Last updated: 2026-12-04
+Project status: Core platform active; AI video-editing MVP implemented, awaiting service configuration for end-to-end rendering
 Primary roadmap: `docs/roadmap.md`
 
 This file is the working pilot for every coding agent who builds Muzuka Gilbert. It explains what the project is, what stack must be used, what has been completed, what is currently in progress, and what should be done next.
@@ -245,7 +245,7 @@ Required work:
 
 Goal: expand from photography platform to full media/business OS.
 
-Status: Not started
+Status: AI Video Editor MVP implemented; the wider command-center roadmap remains in progress.
 
 Required work:
 
@@ -261,6 +261,23 @@ Required work:
 - [ ] Legal center
 - [ ] Advanced analytics
 - [ ] Founder command controls
+
+### AI Video Editor MVP
+
+The admin video editor is available at `/admin/video-editor`. Staff can choose up to five videos from one gallery and optionally attach a soundtrack. AI mode uses a prompt and a configured Bedrock or Gemini provider to create and render a private preview automatically. Manual mode creates a starter cut from up to six seconds of each selected clip and makes no AI request; staff can edit its timeline before rendering. Timeline controls include clip reordering, in/out points, per-clip playback speed and volume, aspect ratio, fit/fill framing, 720p, 1080p, and 4K output, color grade, cuts/fades/dissolves, timed text overlays, and original/muted/music/mixed audio. Draft timeline changes autosave, support undo/redo, and can be saved as named checkpoints. Staff can queue multiple quality profiles from a validated timeline; each output is a separate job and requires its own review. Any rendered preview can be revised before an authorized staff member approves it into the gallery as a `DRAFT` asset. Approval does not release the video to clients.
+
+The queue is persisted in PostgreSQL (`VideoEditJob`) and processed by a separate worker started with `pnpm video:worker`. In development, video uploads, soundtracks, and rendered previews use the ignored `.local-media/` directory; production always uses private S3. AI jobs are planned and rendered automatically; manual starter cuts pause for timeline review before rendering. Queued and processing jobs can be paused or cancelled; resuming a paused render restarts it from the saved plan. Failed jobs can be retried from the editor when their sources remain available. The worker uses a temporary directory and removes it after processing. Jobs are limited to 2 GB of source video, a 100 MB optional soundtrack, a 120-second preview, and a 1 GB output.
+
+Privacy boundary: providers receive the admin's prompt, clip durations, whether a soundtrack is attached, and (for AI revisions) the previous text edit plan. Source video/audio bytes, frames, filenames, and soundtrack contents are not sent to an AI provider. Storyboards, waveforms, and source playback are generated or served by the application, not by an AI vision service. Semantic AI footage understanding remains deferred; prompts should specify clip order, time ranges, aspect ratio, style, transitions, text, and audio preferences. Every generated result requires human review.
+
+Runtime requirements:
+
+- For local testing, keep `VIDEO_EDIT_STORAGE_PROVIDER=local` and set `GEMINI_API_KEY` or the Bedrock credentials/model in the private `.env`. Never put a real key in chat or source control.
+- Production uses S3 regardless of the local-storage setting; configure AWS S3 and the chosen AI provider in the production secret store.
+- Upload at least one video asset to a gallery.
+- Soundtracks are optional MP3, WAV, M4A, AAC, or OGG files uploaded privately through the editor.
+- Run the web app and `pnpm video:worker` as separate processes.
+- `ffmpeg-static` supplies the renderer binary and is licensed GPL-3.0-or-later; review distribution obligations before shipping that binary in a container or other deliverable. `filmcraft-main` remains untouched.
 
 ## 6. Recommended Database Areas
 
@@ -286,7 +303,7 @@ Design the database around these domains:
 - Notifications
 - Settings
 
-No schema has been implemented yet.
+This is a conceptual domain list; implemented schemas are maintained in `prisma/schema.prisma`.
 
 ## 7. Critical Security Rules
 

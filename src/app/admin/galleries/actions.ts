@@ -1,5 +1,6 @@
 "use server";
 
+import { randomUUID } from "node:crypto";
 import { requireApprovedUser } from "@/lib/auth";
 import { requireAdminAccess, canManageGalleries, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
@@ -10,10 +11,17 @@ import {
   downloadS3Object,
   uploadPreviewToS3,
   s3ObjectExists,
+  validateMediaFile,
 } from "@/lib/s3";
 import { generateWatermarkedPreview } from "@/lib/watermark";
 import { scorePhoto, RELEASE_THRESHOLD } from "@/lib/ai-scoring";
 import { sendGalleryReadyMessage } from "@/lib/messages";
+import { getUnpaidGalleryPreviewKey } from "@/lib/gallery-media-access";
+import {
+  createLocalMediaKey,
+  getVideoEditStorageProvider,
+  localMediaExists,
+} from "@/lib/video-editor-storage";
 
 async function requireGalleriesUpload() {
   const user = await requireAdminAccess("/admin/galleries");
@@ -94,7 +102,7 @@ export async function uploadMediaAssetAction(
   sizeBytes?: number
 ) {
   try {
-    await requireGalleriesUpload();
+    const user = await requireGalleriesUpload();
 
     const gallery = await prisma.gallery.findUnique({
       where: { id: galleryId },
@@ -102,6 +110,47 @@ export async function uploadMediaAssetAction(
     });
 
     if (!gallery) return { success: false, error: "Gallery not found" };
+
+    const validation = validateMediaFile(filetype, filename, sizeBytes);
+    if (!validation.valid) return { success: false, error: validation.error ?? "Invalid media file" };
+    if (validation.kind !== mediaKind) {
+      return { success: false, error: "File type does not match the selected media kind" };
+    }
+
+    if (mediaKind === "VIDEO" && getVideoEditStorageProvider() === "LOCAL") {
+      const originalKey = createLocalMediaKey("uploads", `${randomUUID()}.source`);
+      const mediaAsset = await prisma.mediaAsset.create({
+        data: {
+          galleryId,
+          kind: "VIDEO",
+          storageProvider: "LOCAL",
+          originalKey,
+          filename,
+          mimeType: filetype,
+          width,
+          height,
+          sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+          releaseStatus: "DRAFT",
+          uploadedByStaffId: user.id,
+        },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "MEDIA_UPLOADED",
+          entity: "MediaAsset",
+          entityId: mediaAsset.id,
+          metadata: { galleryId, filename, kind: mediaKind, storageProvider: "LOCAL" },
+        },
+      });
+
+      return {
+        success: true,
+        mediaAsset,
+        uploadUrl: `/api/admin/video-editor/uploads/${mediaAsset.id}`,
+      };
+    }
 
     const uploadResult = await generateS3UploadUrl(
       gallery.bookingId,
@@ -118,22 +167,25 @@ export async function uploadMediaAssetAction(
       data: {
         galleryId,
         kind: mediaKind,
+        storageProvider: "S3",
         originalKey: uploadResult.s3Key,
         filename,
         mimeType: filetype,
         width,
         height,
-        sizeBytes: sizeBytes ? BigInt(sizeBytes) : null,
+        sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
         releaseStatus: "DRAFT",
+        uploadedByStaffId: user.id,
       },
     });
 
     await prisma.auditLog.create({
       data: {
+        actorId: user.id,
         action: "MEDIA_UPLOADED",
         entity: "MediaAsset",
         entityId: mediaAsset.id,
-        metadata: { galleryId, filename, kind: mediaKind },
+        metadata: { galleryId, filename, kind: mediaKind, storageProvider: "S3" },
       },
     });
 
@@ -166,6 +218,9 @@ export async function generatePreviewAction(mediaAssetId: string) {
 
     if (!asset) return { success: false, error: "Media asset not found" };
     if (asset.kind !== "PHOTO") {
+      if (asset.storageProvider === "LOCAL") {
+        return { success: true, skipped: true };
+      }
       // Videos don't get image watermarks — mark previewKey as the original for now
       await prisma.mediaAsset.update({
         where: { id: mediaAssetId },
@@ -481,7 +536,9 @@ export async function cleanupOrphanedAssetsAction(galleryId: string) {
       const hasPreview = !!asset.previewKey;
       if (!hasPreview) {
         // Check if the original even made it to S3
-        const exists = await s3ObjectExists(asset.originalKey);
+        const exists = asset.storageProvider === "LOCAL"
+          ? await localMediaExists(asset.originalKey)
+          : await s3ObjectExists(asset.originalKey);
         if (!exists) {
           orphaned.push(asset.id);
         }
@@ -543,33 +600,24 @@ export async function getGalleryAccessUrls(
       releasedAssets.map(async (asset) => {
         let previewUrl: string | null = null;
         let downloadUrl: string | null = null;
-
-        // Determine which key to use for this asset
-        const keyForPreview = asset.previewKey ?? asset.originalKey;
+        let trailerUrl: string | null = null;
 
         if (isPaid) {
-          // Full-quality signed download URL
-          const dl = await generateS3DownloadUrl(asset.originalKey, 3600);
-          downloadUrl = dl.downloadUrl ?? null;
-          // Also provide a view URL for the paid gallery image display
-          previewUrl = downloadUrl;
+          if (asset.storageProvider === "LOCAL") {
+            downloadUrl = `/api/media/local/${asset.id}`;
+            previewUrl = downloadUrl;
+          } else {
+            const dl = await generateS3DownloadUrl(asset.originalKey, 3600);
+            downloadUrl = dl.downloadUrl ?? null;
+            previewUrl = downloadUrl;
+          }
         } else {
-          // Watermarked preview — fall back to original if no preview generated yet
-          const pv = await generateS3PreviewUrl(keyForPreview, 7200);
-          previewUrl = pv.previewUrl ?? null;
-        }
-
-        // For unpaid VIDEO assets with a trailer: generate trailer URL instead of nothing
-        let trailerUrl: string | null = null;
-        if (asset.kind === "VIDEO" && asset.trailerKey && !isPaid) {
-          const tv = await generateS3PreviewUrl(asset.trailerKey, 7200);
-          trailerUrl = tv.previewUrl ?? null;
-        }
-        if (isPaid && asset.kind === "VIDEO") {
-          // Paid: full video URL
-          const dl = await generateS3DownloadUrl(asset.originalKey, 3600);
-          downloadUrl = dl.downloadUrl ?? null;
-          previewUrl  = downloadUrl;
+          const previewKey = getUnpaidGalleryPreviewKey(asset);
+          if (previewKey) {
+            const preview = await generateS3PreviewUrl(previewKey, 7200);
+            previewUrl = preview.previewUrl ?? null;
+            if (asset.kind === "VIDEO") trailerUrl = previewUrl;
+          }
         }
 
         // Record access with IP and user-agent

@@ -42,11 +42,38 @@ enum MediaKind {
   VIDEO
 }
 
+enum MediaStorageProvider {
+  S3
+  LOCAL
+}
+
 enum MediaReleaseStatus {
   DRAFT
   REVIEWED
   RELEASED
   HIDDEN
+}
+
+enum VideoEditJobStatus {
+  AWAITING_UPLOAD
+  QUEUED
+  PROCESSING
+  PAUSED
+  CANCELLED
+  AWAITING_PLAN_REVIEW
+  AWAITING_REVIEW
+  APPROVED
+  FAILED
+}
+
+enum VideoEditAiProvider {
+  BEDROCK
+  GEMINI
+}
+
+enum VideoEditPlanningMode {
+  AI
+  MANUAL
 }
 
 enum AuditAction {
@@ -74,6 +101,12 @@ enum AuditAction {
   EMERGENCY_REPORT_FILED
   EMERGENCY_REPORT_ESCALATED
   EMERGENCY_REPORT_RESOLVED
+  VIDEO_EDIT_REQUESTED
+  VIDEO_EDIT_PLAN_UPDATED
+  VIDEO_EDIT_PAUSED
+  VIDEO_EDIT_RESUMED
+  VIDEO_EDIT_CANCELLED
+  VIDEO_EDIT_APPROVED
 }
 
 enum ProjectStage {
@@ -92,54 +125,55 @@ enum TaskStatus {
 }
 
 model User {
-  id              String           @id @default(cuid())
-  name            String
-  email           String           @unique
-  phone           String?
-  passwordHash    String?
-  role            UserRole         @default(CLIENT)
-  approvalStatus  ApprovalStatus   @default(PENDING)
-  emailVerifiedAt DateTime?
-  phoneVerifiedAt DateTime?
-  createdAt       DateTime         @default(now())
-  updatedAt       DateTime         @updatedAt
-  bookings        Booking[]        @relation("ClientBookings")
-  approvedClients ClientApproval[] @relation("ApprovedBy")
-  approvals       ClientApproval[] @relation("ClientApproval")
-  auditLogs       AuditLog[]
-  messages        Message[]
-  staffAssignments StaffAssignment[]
-  assignedTasks   ProjectTask[]    @relation("TaskAssignee")
-  projectNotes    ProjectNote[]    @relation("NoteAuthor")
-  clientComms     ClientCommunication[] @relation("CommUser")
-  invoices        Invoice[]        @relation("ClientInvoices")
-  contracts       Contract[]       @relation("ClientContracts")
-  aiChats         AiChat[]         @relation("UserChats")
-  isProductionManager Boolean      @default(false)
-  staffRole           String?      // ADMIN | PRODUCTION_MANAGER | PHOTOGRAPHER | VIDEO_EDITOR | EDITOR | COORDINATOR
-  equipmentAssignments EquipmentAssignment[] @relation("EquipmentAssignee")
-  equipmentReturnsRequested EquipmentReturn[] @relation("ReturnRequester")
-  equipmentReturnsReviewed  EquipmentReturn[] @relation("ReturnReviewer")
-  uploadedAssets  MediaAsset[]     @relation("UploadedByStaff")
-  adminConvos        DirectConversation[] @relation("AdminConvos")
-  participantConvos  DirectConversation[] @relation("ParticipantConvos")
-  sentDirectMessages DirectMessage[]      @relation("SentMessages")
-  createdMeetings    Meeting[]            @relation("MeetingCreator")
+  id                        String                  @id @default(cuid())
+  name                      String
+  email                     String                  @unique
+  phone                     String?
+  passwordHash              String?
+  role                      UserRole                @default(CLIENT)
+  approvalStatus            ApprovalStatus          @default(PENDING)
+  emailVerifiedAt           DateTime?
+  phoneVerifiedAt           DateTime?
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
+  bookings                  Booking[]               @relation("ClientBookings")
+  approvedClients           ClientApproval[]        @relation("ApprovedBy")
+  approvals                 ClientApproval[]        @relation("ClientApproval")
+  auditLogs                 AuditLog[]
+  messages                  Message[]
+  staffAssignments          StaffAssignment[]
+  assignedTasks             ProjectTask[]           @relation("TaskAssignee")
+  projectNotes              ProjectNote[]           @relation("NoteAuthor")
+  clientComms               ClientCommunication[]   @relation("CommUser")
+  invoices                  Invoice[]               @relation("ClientInvoices")
+  contracts                 Contract[]              @relation("ClientContracts")
+  aiChats                   AiChat[]                @relation("UserChats")
+  isProductionManager       Boolean                 @default(false)
+  staffRole                 String? // ADMIN | PRODUCTION_MANAGER | PHOTOGRAPHER | VIDEO_EDITOR | EDITOR | COORDINATOR
+  equipmentAssignments      EquipmentAssignment[]   @relation("EquipmentAssignee")
+  equipmentReturnsRequested EquipmentReturn[]       @relation("ReturnRequester")
+  equipmentReturnsReviewed  EquipmentReturn[]       @relation("ReturnReviewer")
+  uploadedAssets            MediaAsset[]            @relation("UploadedByStaff")
+  videoEditJobs             VideoEditJob[]          @relation("VideoEditCreatedBy")
+  adminConvos               DirectConversation[]    @relation("AdminConvos")
+  participantConvos         DirectConversation[]    @relation("ParticipantConvos")
+  sentDirectMessages        DirectMessage[]         @relation("SentMessages")
+  createdMeetings           Meeting[]               @relation("MeetingCreator")
   // HR relations
-  leaveRequests      LeaveRequest[]       @relation("LeaveStaff")
-  leaveReviews       LeaveRequest[]       @relation("LeaveReviewer")
-  onboardingTasks    OnboardingTask[]     @relation("OnboardingStaff")
-  commissions        StaffCommission[]    @relation("CommissionStaff")
-  commissionApprovals StaffCommission[]   @relation("CommissionApprover")
-  inAppNotifications InAppNotification[] @relation("InAppNotifUser")
-  clientMemory       ClientMemory?       @relation("ClientMemoryUser")
-  notifPrefs         NotificationPreference? @relation("NotifPrefUser")
+  leaveRequests             LeaveRequest[]          @relation("LeaveStaff")
+  leaveReviews              LeaveRequest[]          @relation("LeaveReviewer")
+  onboardingTasks           OnboardingTask[]        @relation("OnboardingStaff")
+  commissions               StaffCommission[]       @relation("CommissionStaff")
+  commissionApprovals       StaffCommission[]       @relation("CommissionApprover")
+  inAppNotifications        InAppNotification[]     @relation("InAppNotifUser")
+  clientMemory              ClientMemory?           @relation("ClientMemoryUser")
+  notifPrefs                NotificationPreference? @relation("NotifPrefUser")
   // Emergency reports
-  filedReports       EmergencyReport[]    @relation("ReportAuthor")
-  resolvedReports    EmergencyReport[]    @relation("ReportResolver")
-  reportUpdates      ReportUpdate[]       @relation("ReportUpdateAuthor")
+  filedReports              EmergencyReport[]       @relation("ReportAuthor")
+  resolvedReports           EmergencyReport[]       @relation("ReportResolver")
+  reportUpdates             ReportUpdate[]          @relation("ReportUpdateAuthor")
   // Legal documents
-  legalDocuments     LegalDocument[]      @relation("LegalDocUploader")
+  legalDocuments            LegalDocument[]         @relation("LegalDocUploader")
 }
 
 model ClientApproval {
@@ -193,60 +227,60 @@ enum BookingStatusV2 {
 }
 
 model Booking {
-  id            String        @id @default(cuid())
-  clientId      String
-  packageId     String?
-  title         String
-  serviceType   String
-  location      String?
-  scheduledAt   DateTime
-  endTime       DateTime?
-  eventType     String?
-  guestCount    Int?
-  venueType     String?
+  id                  String            @id @default(cuid())
+  clientId            String
+  packageId           String?
+  title               String
+  serviceType         String
+  location            String?
+  scheduledAt         DateTime
+  endTime             DateTime?
+  eventType           String?
+  guestCount          Int?
+  venueType           String?
   // Services & deliverables (stored as JSON)
-  servicesJson     Json @default("[]")
-  deliverablesJson Json @default("{}")
-  photoSpecJson    Json @default("{}")
-  videoSpecJson    Json @default("{}")
+  servicesJson        Json              @default("[]")
+  deliverablesJson    Json              @default("{}")
+  photoSpecJson       Json              @default("{}")
+  videoSpecJson       Json              @default("{}")
   // Crew
-  crewPhotographers Int @default(0)
-  crewVideographers Int @default(0)
-  crewDroneOps      Int @default(0)
-  crewAssistants    Int @default(0)
+  crewPhotographers   Int               @default(0)
+  crewVideographers   Int               @default(0)
+  crewDroneOps        Int               @default(0)
+  crewAssistants      Int               @default(0)
   // Coverage & overtime
   includedHours       Int?
-  overtimeRatePerHour Int @default(0)
+  overtimeRatePerHour Int               @default(0)
   // Delivery
-  deliveryDeadline  DeliveryDeadline @default(STANDARD)
-  deliveryFeeCents  Int @default(0)
+  deliveryDeadline    DeliveryDeadline  @default(STANDARD)
+  deliveryFeeCents    Int               @default(0)
   // Pricing
-  quoteTotalCents   Int @default(0)
-  depositPercent    Int @default(50)
+  quoteTotalCents     Int               @default(0)
+  depositPercent      Int               @default(50)
   // Client extras
-  alternatePhone  String?
-  organization    String?
-  billingAddress  String?
+  alternatePhone      String?
+  organization        String?
+  billingAddress      String?
   // Notes
-  specialRequests String?
-  internalNotes   String?
+  specialRequests     String?
+  internalNotes       String?
   // Status
-  status        BookingStatus @default(REQUESTED)
-  statusV2      BookingStatusV2 @default(INQUIRY)
-  paymentStatus PaymentStatus @default(UNPAID)
-  notes         String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-  client        User          @relation("ClientBookings", fields: [clientId], references: [id])
-  package       ServicePackage? @relation(fields: [packageId], references: [id])
-  gallery       Gallery?
-  payments      Payment[]
-  reminders     BookingReminder[]
-  project       Project?
-  invoices      Invoice[]
-  expenses      Expense[]
-  contracts     Contract[]
-  commissions   StaffCommission[] @relation("CommissionBooking")
+  status              BookingStatus     @default(REQUESTED)
+  statusV2            BookingStatusV2   @default(INQUIRY)
+  paymentStatus       PaymentStatus     @default(UNPAID)
+  notes               String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  client              User              @relation("ClientBookings", fields: [clientId], references: [id])
+  package             ServicePackage?   @relation(fields: [packageId], references: [id])
+  gallery             Gallery?
+  payments            Payment[]
+  reminders           BookingReminder[]
+  project             Project?
+  invoices            Invoice[]
+  expenses            Expense[]
+  contracts           Contract[]
+  commissions         StaffCommission[] @relation("CommissionBooking")
 }
 
 model BookingReminder {
@@ -260,41 +294,80 @@ model BookingReminder {
 }
 
 model Gallery {
-  id              String    @id @default(cuid())
-  bookingId       String    @unique
-  title           String
-  slug            String    @unique
-  expiresAt       DateTime?
-  isDownloadOpen  Boolean   @default(false)
-  isShareOpen     Boolean   @default(false)
-  watermarkText   String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  booking         Booking   @relation(fields: [bookingId], references: [id])
-  mediaAssets     MediaAsset[]
-  accessLogs      AccessLog[]
+  id             String         @id @default(cuid())
+  bookingId      String         @unique
+  title          String
+  slug           String         @unique
+  expiresAt      DateTime?
+  isDownloadOpen Boolean        @default(false)
+  isShareOpen    Boolean        @default(false)
+  watermarkText  String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  booking        Booking        @relation(fields: [bookingId], references: [id])
+  mediaAssets    MediaAsset[]
+  videoEditJobs  VideoEditJob[]
+  accessLogs     AccessLog[]
 }
 
 model MediaAsset {
-  id             String             @id @default(cuid())
-  galleryId      String
-  kind           MediaKind
-  originalKey    String
-  previewKey     String?
-  trailerKey     String?
-  filename       String
-  mimeType       String
-  sizeBytes      BigInt?
-  width          Int?
-  height         Int?
-  releaseStatus  MediaReleaseStatus @default(DRAFT)
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
-  gallery        Gallery            @relation(fields: [galleryId], references: [id])
-  aiAnalysis     AiAnalysis?
-  downloads      Download[]
-  uploadedByStaffId String?
-  uploadedBy     User?              @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
+  id                 String               @id @default(cuid())
+  galleryId          String
+  kind               MediaKind
+  storageProvider    MediaStorageProvider @default(S3)
+  originalKey        String
+  previewKey         String?
+  trailerKey         String?
+  filename           String
+  mimeType           String
+  sizeBytes          BigInt?
+  width              Int?
+  height             Int?
+  releaseStatus      MediaReleaseStatus   @default(DRAFT)
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+  gallery            Gallery              @relation(fields: [galleryId], references: [id])
+  aiAnalysis         AiAnalysis?
+  downloads          Download[]
+  videoEditOutputFor VideoEditJob?        @relation("VideoEditOutput")
+  uploadedByStaffId  String?
+  uploadedBy         User?                @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
+}
+
+model VideoEditJob {
+  id                    String               @id @default(cuid())
+  galleryId             String
+  createdById           String
+  sourceAssetIds        Json
+  prompt                String               @db.Text
+  aiProvider            VideoEditAiProvider?
+  planningMode          VideoEditPlanningMode @default(AI)
+  outputStorageProvider MediaStorageProvider @default(S3)
+  status                VideoEditJobStatus   @default(QUEUED)
+  progress              Int                  @default(0)
+  plan                  Json?
+  revisionContext       Json?
+  planCheckpoints       Json?
+  sourceDurations       Json?
+  musicStorageProvider  MediaStorageProvider?
+  musicKey              String?
+  musicFilename         String?
+  musicMimeType         String?
+  musicSizeBytes        BigInt?
+  outputKey             String?
+  outputFilename        String?
+  outputMediaAssetId    String?              @unique
+  error                 String?              @db.Text
+  startedAt             DateTime?
+  completedAt           DateTime?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+  gallery               Gallery              @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy             User                 @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
+  outputMediaAsset      MediaAsset?          @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([galleryId, createdAt])
 }
 
 model AiAnalysis {
@@ -348,14 +421,14 @@ model Download {
 }
 
 model Message {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   userId    String
   subject   String
   body      String
   channel   String
   sentAt    DateTime?
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id])
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id])
 }
 
 model AuditLog {
@@ -385,7 +458,7 @@ model AiChat {
 model AiMessage {
   id        String   @id @default(cuid())
   chatId    String
-  role      String   // "user" | "assistant" | "system"
+  role      String // "user" | "assistant" | "system"
   content   String
   createdAt DateTime @default(now())
   chat      AiChat   @relation(fields: [chatId], references: [id], onDelete: Cascade)
@@ -495,19 +568,19 @@ model Contract {
 // ── Phase 3: Production Management ───────────────────────────────────────────
 
 model Project {
-  id          String       @id @default(cuid())
-  bookingId   String       @unique
-  stage       ProjectStage @default(SHOOTING)
-  shootDate   DateTime?
-  editDueDate DateTime?
-  deliveredAt DateTime?
-  notes       String?
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
-  booking     Booking      @relation(fields: [bookingId], references: [id])
-  assignments StaffAssignment[]
-  tasks       ProjectTask[]
-  internalNotes ProjectNote[]
+  id             String                @id @default(cuid())
+  bookingId      String                @unique
+  stage          ProjectStage          @default(SHOOTING)
+  shootDate      DateTime?
+  editDueDate    DateTime?
+  deliveredAt    DateTime?
+  notes          String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+  booking        Booking               @relation(fields: [bookingId], references: [id])
+  assignments    StaffAssignment[]
+  tasks          ProjectTask[]
+  internalNotes  ProjectNote[]
   communications ClientCommunication[]
 }
 
@@ -522,18 +595,18 @@ model StaffAssignment {
 }
 
 model ProjectTask {
-  id          String     @id @default(cuid())
-  projectId   String
-  title       String
-  description String?
-  status      TaskStatus @default(TODO)
-  assigneeId  String?
-  dueAt       DateTime?
-  completedAt DateTime?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-  project     Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  assignee    User?      @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  id                   String                @id @default(cuid())
+  projectId            String
+  title                String
+  description          String?
+  status               TaskStatus            @default(TODO)
+  assigneeId           String?
+  dueAt                DateTime?
+  completedAt          DateTime?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  project              Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignee             User?                 @relation("TaskAssignee", fields: [assigneeId], references: [id])
   equipmentAssignments EquipmentAssignment[]
 }
 
@@ -548,16 +621,16 @@ model ProjectNote {
 }
 
 model ClientCommunication {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   projectId String
   userId    String
-  channel   String   // email | sms | in-app
+  channel   String // email | sms | in-app
   subject   String
   body      String
   sentAt    DateTime?
-  createdAt DateTime @default(now())
-  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
-  user      User     @relation("CommUser", fields: [userId], references: [id])
+  createdAt DateTime  @default(now())
+  project   Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User      @relation("CommUser", fields: [userId], references: [id])
 }
 
 // ── Equipment Management ──────────────────────────────────────────────────────
@@ -591,31 +664,31 @@ model EquipmentCategory {
 }
 
 model EquipmentItem {
-  id           String              @id @default(cuid())
+  id           String                @id @default(cuid())
   name         String
   categoryId   String
-  serialNumber String?             @unique
-  condition    ConditionStatus     @default(GOOD)
-  status       EquipmentStatus     @default(AVAILABLE)
+  serialNumber String?               @unique
+  condition    ConditionStatus       @default(GOOD)
+  status       EquipmentStatus       @default(AVAILABLE)
   notes        String?
-  createdAt    DateTime            @default(now())
-  updatedAt    DateTime            @updatedAt
-  category     EquipmentCategory   @relation(fields: [categoryId], references: [id])
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  category     EquipmentCategory     @relation(fields: [categoryId], references: [id])
   assignments  EquipmentAssignment[]
 }
 
 model EquipmentAssignment {
-  id          String    @id @default(cuid())
-  itemId      String
-  taskId      String
-  assigneeId  String
-  assignedAt  DateTime  @default(now())
-  returnedAt  DateTime?
-  createdAt   DateTime  @default(now())
-  item        EquipmentItem  @relation(fields: [itemId], references: [id])
-  task        ProjectTask    @relation(fields: [taskId], references: [id], onDelete: Cascade)
-  assignee    User           @relation("EquipmentAssignee", fields: [assigneeId], references: [id])
-  returns     EquipmentReturn[]
+  id         String            @id @default(cuid())
+  itemId     String
+  taskId     String
+  assigneeId String
+  assignedAt DateTime          @default(now())
+  returnedAt DateTime?
+  createdAt  DateTime          @default(now())
+  item       EquipmentItem     @relation(fields: [itemId], references: [id])
+  task       ProjectTask       @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  assignee   User              @relation("EquipmentAssignee", fields: [assigneeId], references: [id])
+  returns    EquipmentReturn[]
 }
 
 model EquipmentReturn {
@@ -663,17 +736,17 @@ model DirectMessage {
 // ── Meetings ──────────────────────────────────────────────────────────────────
 
 model Meeting {
-  id           String    @id @default(cuid())
-  title        String
-  description  String?
-  roomId       String    @unique
-  scheduledAt  DateTime
-  endsAt       DateTime?
-  createdById  String
-  isActive     Boolean   @default(true)
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  createdBy    User      @relation("MeetingCreator", fields: [createdById], references: [id])
+  id          String    @id @default(cuid())
+  title       String
+  description String?
+  roomId      String    @unique
+  scheduledAt DateTime
+  endsAt      DateTime?
+  createdById String
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdBy   User      @relation("MeetingCreator", fields: [createdById], references: [id])
 }
 
 // ── HR: Leave / Vacation ─────────────────────────────────────────────────────
@@ -696,20 +769,20 @@ enum LeaveStatus {
 }
 
 model LeaveRequest {
-  id          String     @id @default(cuid())
-  staffId     String
-  type        LeaveType  @default(ANNUAL)
-  startDate   DateTime
-  endDate     DateTime
-  reason      String?
-  status      LeaveStatus @default(PENDING)
+  id           String      @id @default(cuid())
+  staffId      String
+  type         LeaveType   @default(ANNUAL)
+  startDate    DateTime
+  endDate      DateTime
+  reason       String?
+  status       LeaveStatus @default(PENDING)
   reviewedById String?
-  reviewNote  String?
-  reviewedAt  DateTime?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-  staff       User       @relation("LeaveStaff", fields: [staffId], references: [id])
-  reviewedBy  User?      @relation("LeaveReviewer", fields: [reviewedById], references: [id])
+  reviewNote   String?
+  reviewedAt   DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  staff        User        @relation("LeaveStaff", fields: [staffId], references: [id])
+  reviewedBy   User?       @relation("LeaveReviewer", fields: [reviewedById], references: [id])
 
   @@index([staffId])
   @@index([status])
@@ -724,16 +797,16 @@ enum OnboardingStatus {
 }
 
 model OnboardingTask {
-  id          String            @id @default(cuid())
+  id          String           @id @default(cuid())
   staffId     String
   title       String
   description String?
-  category    String            @default("general")
-  status      OnboardingStatus  @default(PENDING)
+  category    String           @default("general")
+  status      OnboardingStatus @default(PENDING)
   completedAt DateTime?
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
-  staff       User              @relation("OnboardingStaff", fields: [staffId], references: [id])
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  staff       User             @relation("OnboardingStaff", fields: [staffId], references: [id])
 
   @@index([staffId])
 }
@@ -741,22 +814,22 @@ model OnboardingTask {
 // ── HR: Commission Tracking ──────────────────────────────────────────────────
 
 model StaffCommission {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   staffId      String
   bookingId    String
-  role         String   // "Photographer", "Video Editor", "Editor", etc.
-  amountCents  Int      @default(0)
-  percent      Float?   // optional commission percentage
+  role         String // "Photographer", "Video Editor", "Editor", etc.
+  amountCents  Int       @default(0)
+  percent      Float? // optional commission percentage
   notes        String?
-  status       String   @default("PENDING") // PENDING | APPROVED | PAID
+  status       String    @default("PENDING") // PENDING | APPROVED | PAID
   approvedById String?
   approvedAt   DateTime?
   paidAt       DateTime?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-  staff        User     @relation("CommissionStaff", fields: [staffId], references: [id])
-  booking      Booking  @relation("CommissionBooking", fields: [bookingId], references: [id])
-  approvedBy   User?    @relation("CommissionApprover", fields: [approvedById], references: [id])
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  staff        User      @relation("CommissionStaff", fields: [staffId], references: [id])
+  booking      Booking   @relation("CommissionBooking", fields: [bookingId], references: [id])
+  approvedBy   User?     @relation("CommissionApprover", fields: [approvedById], references: [id])
 
   @@index([staffId])
   @@index([bookingId])
@@ -765,15 +838,15 @@ model StaffCommission {
 // ── In-App Notifications ──────────────────────────────────────────────────
 
 model InAppNotification {
-  id        String   @id @default(cuid())
+  id        String    @id @default(cuid())
   userId    String
-  type      String   // "booking_confirmed" | "payment_received" | "gallery_ready" | "reminder" | "system"
+  type      String // "booking_confirmed" | "payment_received" | "gallery_ready" | "reminder" | "system"
   title     String
   body      String
-  link      String?  // optional deep-link URL
+  link      String? // optional deep-link URL
   readAt    DateTime?
-  createdAt DateTime @default(now())
-  user      User     @relation("InAppNotifUser", fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime  @default(now())
+  user      User      @relation("InAppNotifUser", fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt])
   @@index([userId, createdAt])
@@ -782,35 +855,35 @@ model InAppNotification {
 // ── Client Memory / Preferences ─────────────────────────────────────────────
 
 model ClientMemory {
-  id             String    @id @default(cuid())
-  clientId       String    @unique
-  preferredName  String?   // how the client likes to be addressed
-  birthday       DateTime?
-  anniversary    DateTime?
-  preferredContact String? @default("email") // "email" | "sms" | "whatsapp"
-  notes          String?   // free-form admin notes about the client
-  preferences    Json?     // structured: { favoriteStyles, favoriteColors, preferredMood, etc. }
-  totalSessions  Int       @default(0)
-  totalSpentCents Int      @default(0)
-  lastSessionAt  DateTime?
-  lastContactAt  DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  client         User      @relation("ClientMemoryUser", fields: [clientId], references: [id], onDelete: Cascade)
+  id               String    @id @default(cuid())
+  clientId         String    @unique
+  preferredName    String? // how the client likes to be addressed
+  birthday         DateTime?
+  anniversary      DateTime?
+  preferredContact String?   @default("email") // "email" | "sms" | "whatsapp"
+  notes            String? // free-form admin notes about the client
+  preferences      Json? // structured: { favoriteStyles, favoriteColors, preferredMood, etc. }
+  totalSessions    Int       @default(0)
+  totalSpentCents  Int       @default(0)
+  lastSessionAt    DateTime?
+  lastContactAt    DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  client           User      @relation("ClientMemoryUser", fields: [clientId], references: [id], onDelete: Cascade)
 }
 
 model NotificationPreference {
-  id               String   @id @default(cuid())
-  userId           String   @unique
-  emailEnabled     Boolean  @default(true)
-  smsEnabled       Boolean  @default(true)
-  whatsappEnabled  Boolean  @default(true)
-  pushEnabled      Boolean  @default(true)
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  emailEnabled    Boolean  @default(true)
+  smsEnabled      Boolean  @default(true)
+  whatsappEnabled Boolean  @default(true)
+  pushEnabled     Boolean  @default(true)
   // Per-type overrides stored as JSON: { "booking_confirmed": true, ... }
-  typeOverrides    Json?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
-  user             User     @relation("NotifPrefUser", fields: [userId], references: [id], onDelete: Cascade)
+  typeOverrides   Json?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  user            User     @relation("NotifPrefUser", fields: [userId], references: [id], onDelete: Cascade)
 }
 
 // ── HR: Emergency / Incident Reports ───────────────────────────────────────
@@ -843,16 +916,16 @@ enum ReportStatus {
 }
 
 model EmergencyReport {
-  id              String         @id @default(cuid())
-  title           String
-  category        ReportCategory
-  severity        ReportSeverity @default(MEDIUM)
-  description     String         // detailed factual account of the incident
-  staffInvolved   String?        // names or IDs of staff involved
-  witnesses       String?        // names of witnesses
-  location        String?        // where it occurred
-  dateOfIncident  DateTime       // when it happened
-  status          ReportStatus   @default(OPEN)
+  id             String         @id @default(cuid())
+  title          String
+  category       ReportCategory
+  severity       ReportSeverity @default(MEDIUM)
+  description    String // detailed factual account of the incident
+  staffInvolved  String? // names or IDs of staff involved
+  witnesses      String? // names of witnesses
+  location       String? // where it occurred
+  dateOfIncident DateTime // when it happened
+  status         ReportStatus   @default(OPEN)
 
   // Resolution tracking
   resolutionNotes String?
@@ -860,21 +933,21 @@ model EmergencyReport {
   resolvedAt      DateTime?
 
   // Follow-up
-  followUpRequired Boolean @default(false)
+  followUpRequired Boolean   @default(false)
   followUpDate     DateTime?
   followUpNotes    String?
 
   // Evidence / attachments stored as JSON array
   // [{ name: string, url: string, type: string }]
-  attachments     Json?
+  attachments Json?
 
   // Audit trail
-  reportedById    String
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  reportedBy      User     @relation("ReportAuthor", fields: [reportedById], references: [id])
-  resolvedBy      User?    @relation("ReportResolver", fields: [resolvedById], references: [id])
-  updates         ReportUpdate[]
+  reportedById String
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  reportedBy   User           @relation("ReportAuthor", fields: [reportedById], references: [id])
+  resolvedBy   User?          @relation("ReportResolver", fields: [resolvedById], references: [id])
+  updates      ReportUpdate[]
 
   @@index([status])
   @@index([severity])
@@ -883,14 +956,14 @@ model EmergencyReport {
 }
 
 model ReportUpdate {
-  id             String          @id @default(cuid())
-  reportId       String
-  authorId       String
-  body           String
-  isEscalation   Boolean         @default(false)
-  createdAt      DateTime        @default(now())
-  report         EmergencyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
-  author         User            @relation("ReportUpdateAuthor", fields: [authorId], references: [id])
+  id           String          @id @default(cuid())
+  reportId     String
+  authorId     String
+  body         String
+  isEscalation Boolean         @default(false)
+  createdAt    DateTime        @default(now())
+  report       EmergencyReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  author       User            @relation("ReportUpdateAuthor", fields: [authorId], references: [id])
 
   @@index([reportId])
 }
@@ -898,19 +971,19 @@ model ReportUpdate {
 // ── Legal Documents ─────────────────────────────────────────────────────────
 
 model LegalDocument {
-  id          String   @id @default(cuid())
-  title       String
-  description String?
-  category    String   // "agreement" | "policy" | "terms" | "notice" | "other"
-  fileUrl     String?  // S3 key or external URL
-  fileName    String?  // original filename
-  fileSize    Int?     // bytes
-  mimeType    String?  // "application/pdf", "image/png", etc.
-  isPublished Boolean  @default(true)
+  id           String   @id @default(cuid())
+  title        String
+  description  String?
+  category     String // "agreement" | "policy" | "terms" | "notice" | "other"
+  fileUrl      String? // S3 key or external URL
+  fileName     String? // original filename
+  fileSize     Int? // bytes
+  mimeType     String? // "application/pdf", "image/png", etc.
+  isPublished  Boolean  @default(true)
   uploadedById String
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  uploadedBy  User     @relation("LegalDocUploader", fields: [uploadedById], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  uploadedBy   User     @relation("LegalDocUploader", fields: [uploadedById], references: [id])
 
   @@index([category])
   @@index([uploadedById])

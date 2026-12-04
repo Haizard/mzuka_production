@@ -7,6 +7,10 @@ import {
   HeadObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { createReadStream, createWriteStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { pipeline } from "node:stream/promises";
+import { Transform } from "node:stream";
 import type { Readable } from "stream";
 
 // ── S3 client singleton ───────────────────────────────────────────────────────
@@ -69,7 +73,7 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 const MAX_IMAGE_BYTES = 100 * 1024 * 1024;  // 100 MB
-const MAX_VIDEO_BYTES = 500 * 1024 * 1024;  // 500 MB (configurable)
+export const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
 
 export interface FileValidation {
   valid: boolean;
@@ -273,6 +277,55 @@ export async function downloadS3Object(
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
   }
   return Buffer.concat(chunks);
+}
+
+export async function downloadS3ObjectToFile(
+  key: string,
+  destinationPath: string,
+  maxBytes?: number
+): Promise<number> {
+  const s3 = getS3Client();
+  const bucket = getBucket();
+  const response = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+
+  if (!response.Body) throw new Error(`Empty body for s3://${bucket}/${key}`);
+
+  let bytesRead = 0;
+  const byteLimit = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      bytesRead += chunk.length;
+      if (maxBytes !== undefined && bytesRead > maxBytes) {
+        callback(new Error("Downloaded video exceeds the worker's remaining source-size limit."));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
+  await pipeline(
+    response.Body as Readable,
+    byteLimit,
+    createWriteStream(destinationPath, { flags: "wx" })
+  );
+  return bytesRead;
+}
+
+export async function uploadFileToS3(
+  key: string,
+  filePath: string,
+  contentType: string
+): Promise<void> {
+  const s3 = getS3Client();
+  const bucket = getBucket();
+  const fileStats = await stat(filePath);
+
+  await s3.send(new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: createReadStream(filePath),
+    ContentLength: fileStats.size,
+    ContentType: contentType,
+  }));
 }
 
 // ── Upload buffer (for watermarked preview) ───────────────────────────────────

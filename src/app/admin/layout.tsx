@@ -57,9 +57,9 @@ type NavItem = { href: string; label: string; icon: React.ComponentType<{ classN
 
 type StaffRoleLike = string | null;
 
-function filterNav(staffRole: StaffRoleLike, isFounder: boolean): NavItem[] {
+function filterNav(staffRole: StaffRoleLike, isFounder: boolean, isAdmin: boolean): NavItem[] {
   const items: NavItem[] = ALL_NAV.filter((item) => {
-    if (isFounder) return true;
+    if (isFounder || isAdmin) return true;
     if (staffRole === "ADMIN") return true;
     // null staffRole = unassigned STAFF — show only universal items
     if (staffRole === null) return item.roles === null;
@@ -83,9 +83,10 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   }
 
   const isFounder = user?.role === "FOUNDER";
+  const isAdmin = user?.role === "ADMIN";
   const staffRole = user?.staffRole ?? null;
 
-  const navItems = filterNav(staffRole, isFounder);
+  const navItems = filterNav(staffRole, isFounder, isAdmin);
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-[var(--foreground)]">

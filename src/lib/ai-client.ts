@@ -174,6 +174,55 @@ export async function generateText(
   return result.content;
 }
 
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{ text?: unknown }>;
+    };
+  }>;
+}
+
+export async function generateGeminiText(
+  systemPrompt: string,
+  userPrompt: string,
+  options?: { maxTokens?: number; temperature?: number; model?: string }
+): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+
+  const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-2.5-flash";
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          maxOutputTokens: options?.maxTokens ?? 2048,
+          temperature: options?.temperature ?? 0.7,
+        },
+      }),
+      signal: AbortSignal.timeout(60_000),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
+  }
+
+  const result = await response.json() as GeminiResponse;
+  const text = result.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text)
+    .filter((part): part is string => typeof part === "string")
+    .join("") ?? "";
+  if (!text.trim()) throw new Error("Gemini returned no text for the video edit plan.");
+  return text;
+}
+
 // ── Health check ────────────────────────────────────────────────────────────
 
 export async function checkBedrockHealth(): Promise<{ ok: boolean; model: string; error?: string }> {

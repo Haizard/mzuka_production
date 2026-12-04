@@ -1,0 +1,231 @@
+import { createReadStream, createWriteStream } from "node:fs";
+import { constants } from "node:fs";
+import { copyFile, mkdir, rm, stat } from "node:fs/promises";
+import { dirname, join, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { Transform, type Readable as NodeReadable } from "node:stream";
+
+export type MediaStorageProvider = "S3" | "LOCAL";
+export type VideoEditAiProvider = "BEDROCK" | "GEMINI";
+
+const LOCAL_KEY_PATTERN = /^local:\/\/video-editor\/(uploads|outputs)\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function getVideoEditStorageProvider(): MediaStorageProvider {
+  const configured = process.env.VIDEO_EDIT_STORAGE_PROVIDER?.toLowerCase();
+  if (configured && configured !== "local" && configured !== "s3") {
+    throw new Error("VIDEO_EDIT_STORAGE_PROVIDER must be 'local' or 's3'.");
+  }
+  if (process.env.NODE_ENV === "production") {
+    if (configured === "local") {
+      throw new Error("Local video storage is disabled in production; use S3.");
+    }
+    return "S3";
+  }
+  return configured === "s3" ? "S3" : "LOCAL";
+}
+
+export function createLocalMediaKey(
+  category: "uploads" | "outputs",
+  filename: string
+): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(filename)) {
+    throw new Error("Invalid local media filename.");
+  }
+  return `local://video-editor/${category}/${filename}`;
+}
+
+export function getLocalMediaPath(key: string): string {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Local video storage is disabled in production; use S3.");
+  }
+  if (!LOCAL_KEY_PATTERN.test(key)) throw new Error("Invalid local media key.");
+
+  const root = join(/*turbopackIgnore: true*/ process.cwd(), ".local-media");
+  const path = join(root, key.slice("local://".length));
+  if (!path.startsWith(`${root}${sep}`)) throw new Error("Local media key is outside the configured directory.");
+  return path;
+}
+
+async function writeLimitedFile(
+  destinationPath: string,
+  source: NodeReadable,
+  maxBytes: number
+): Promise<number> {
+  await mkdir(dirname(destinationPath), { recursive: true });
+
+  let bytesWritten = 0;
+  let destinationCreated = false;
+  const destination = createWriteStream(destinationPath, { flags: "wx" });
+  const byteLimit = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      bytesWritten += chunk.length;
+      if (bytesWritten > maxBytes) {
+        callback(new Error("Uploaded media exceeds the allowed size limit."));
+        return;
+      }
+      callback(null, chunk);
+    },
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onOpen = () => {
+        destinationCreated = true;
+        cleanup();
+        resolve();
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      const cleanup = () => {
+        destination.off("open", onOpen);
+        destination.off("error", onError);
+      };
+      destination.once("open", onOpen);
+      destination.once("error", onError);
+    });
+    await pipeline(source, byteLimit, destination);
+    return bytesWritten;
+  } catch (error) {
+    if (destinationCreated) await rm(destinationPath, { force: true });
+    throw error;
+  }
+}
+
+export async function writeStreamToFile(
+  destinationPath: string,
+  source: NodeReadable,
+  maxBytes: number
+): Promise<number> {
+  return writeLimitedFile(destinationPath, source, maxBytes);
+}
+
+export async function writeLocalMediaStream(
+  key: string,
+  source: NodeReadable,
+  maxBytes: number
+): Promise<number> {
+  return writeLimitedFile(getLocalMediaPath(key), source, maxBytes);
+}
+
+export async function copyLocalMediaToFile(
+  key: string,
+  destinationPath: string,
+  maxBytes: number
+): Promise<number> {
+  return writeLimitedFile(
+    destinationPath,
+    createReadStream(getLocalMediaPath(key)),
+    maxBytes
+  );
+}
+
+export async function copyFileToLocalMedia(
+  sourcePath: string,
+  key: string,
+  maxBytes: number
+): Promise<number> {
+  const sourceStats = await stat(sourcePath);
+  if (!sourceStats.isFile() || sourceStats.size > maxBytes) {
+    throw new Error("Local media file is empty or exceeds the allowed size limit.");
+  }
+
+  const destinationPath = getLocalMediaPath(key);
+  await mkdir(dirname(destinationPath), { recursive: true });
+  await copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
+  return sourceStats.size;
+}
+
+export async function localMediaExists(key: string): Promise<boolean> {
+  try {
+    return (await stat(getLocalMediaPath(key))).isFile();
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export async function removeLocalMediaFile(key: string): Promise<void> {
+  await rm(getLocalMediaPath(key), { force: true });
+}
+
+function parseRange(rangeHeader: string | null, size: number) {
+  if (!rangeHeader) return null;
+  const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+  if (!match || (!match[1] && !match[2])) return false;
+
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[2] && match[1] ? Number(match[2]) : size - 1;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end < start ||
+    start >= size
+  ) {
+    return false;
+  }
+  return { start, end: Math.min(end, size - 1) };
+}
+
+export async function streamLocalMedia(
+  key: string,
+  contentType: string,
+  rangeHeader: string | null,
+  filename: string
+): Promise<Response> {
+  const path = getLocalMediaPath(key);
+  let fileStats: Awaited<ReturnType<typeof stat>>;
+  try {
+    fileStats = await stat(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return new Response("Media file not found.", { status: 404 });
+    }
+    throw error;
+  }
+  if (!fileStats.isFile() || fileStats.size <= 0) {
+    return new Response("Media file not found.", { status: 404 });
+  }
+
+  const range = parseRange(rangeHeader, fileStats.size);
+  if (range === false) {
+    return new Response(null, {
+      status: 416,
+      headers: { "Content-Range": `bytes */${fileStats.size}` },
+    });
+  }
+
+  const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_");
+  const headers = new Headers({
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, no-store",
+    "Content-Disposition": `inline; filename="${safeFilename}"`,
+    "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
+  });
+  const status = range ? 206 : 200;
+  const start = range ? range.start : 0;
+  const end = range ? range.end : fileStats.size - 1;
+  headers.set("Content-Length", String(end - start + 1));
+  if (range) headers.set("Content-Range", `bytes ${start}-${end}/${fileStats.size}`);
+
+  const fileStream = createReadStream(path, { start, end });
+  const iterator = fileStream[Symbol.asyncIterator]();
+  const body = new globalThis.ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await iterator.next();
+      if (done) controller.close();
+      else controller.enqueue(new Uint8Array(value));
+    },
+    cancel() {
+      fileStream.destroy();
+    },
+  });
+
+  return new Response(body, {
+    status,
+    headers,
+  });
+}
