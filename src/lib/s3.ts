@@ -5,6 +5,10 @@ import {
   ListObjectsV2Command,
   DeleteObjectCommand,
   HeadObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -36,6 +40,10 @@ function getBucket() {
   const bucket = process.env.AWS_S3_BUCKET;
   if (!bucket) throw new Error("AWS_S3_BUCKET not configured.");
   return bucket;
+}
+
+export function getS3BucketName() {
+  return getBucket();
 }
 
 // ── Key builders — booking-based folder structure ─────────────────────────────
@@ -313,19 +321,72 @@ export async function downloadS3ObjectToFile(
 export async function uploadFileToS3(
   key: string,
   filePath: string,
-  contentType: string
+  contentType: string,
+  options: { beforePart?: () => Promise<void> } = {}
 ): Promise<void> {
   const s3 = getS3Client();
   const bucket = getBucket();
   const fileStats = await stat(filePath);
 
-  await s3.send(new PutObjectCommand({
+  const multipartThreshold = 100 * 1024 * 1024;
+  if (fileStats.size <= multipartThreshold) {
+    await s3.send(new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: createReadStream(filePath),
+      ContentLength: fileStats.size,
+      ContentType: contentType,
+    }));
+    return;
+  }
+
+  const partSize = 64 * 1024 * 1024;
+  const started = await s3.send(new CreateMultipartUploadCommand({
     Bucket: bucket,
     Key: key,
-    Body: createReadStream(filePath),
-    ContentLength: fileStats.size,
     ContentType: contentType,
   }));
+  if (!started.UploadId) throw new Error("S3 did not return an upload ID for the video export.");
+
+  const completedParts: Array<{ ETag?: string; PartNumber: number }> = [];
+  try {
+    let offset = 0;
+    let partNumber = 1;
+    while (offset < fileStats.size) {
+      await options.beforePart?.();
+      const length = Math.min(partSize, fileStats.size - offset);
+      const response = await s3.send(new UploadPartCommand({
+        Bucket: bucket,
+        Key: key,
+        UploadId: started.UploadId,
+        PartNumber: partNumber,
+        Body: createReadStream(filePath, { start: offset, end: offset + length - 1 }),
+        ContentLength: length,
+      }));
+      if (!response.ETag) throw new Error(`S3 did not confirm video export part ${partNumber}.`);
+      completedParts.push({ ETag: response.ETag, PartNumber: partNumber });
+      offset += length;
+      partNumber += 1;
+    }
+
+    await s3.send(new CompleteMultipartUploadCommand({
+      Bucket: bucket,
+      Key: key,
+      UploadId: started.UploadId,
+      MultipartUpload: { Parts: completedParts },
+    }));
+  } catch (error) {
+    try {
+      await s3.send(new AbortMultipartUploadCommand({
+        Bucket: bucket,
+        Key: key,
+        UploadId: started.UploadId,
+      }));
+    } catch (abortError) {
+      console.error(`[s3] Could not abort multipart upload for ${key}:`, abortError);
+    }
+    throw error;
+  }
 }
 
 // ── Upload buffer (for watermarked preview) ───────────────────────────────────

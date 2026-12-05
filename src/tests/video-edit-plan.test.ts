@@ -9,7 +9,11 @@ import {
   buildTextOverlaySvg,
   buildFfmpegArgs,
   createManualVideoEditPlan,
+  getFfmpegFrameRate,
+  getFfmpegTimebase,
   getVideoEditDuration,
+  snapSecondsToFrame,
+  snapTransitionToFrame,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -17,6 +21,7 @@ import {
 const plan: VideoEditPlan = {
   title: "Wedding highlights",
   aspectRatio: "16:9",
+  frameRate: 30,
   quality: "preview",
   framing: "fit",
   style: "cinematic",
@@ -28,6 +33,7 @@ const plan: VideoEditPlan = {
     { clipNumber: 1, startSeconds: 1, endSeconds: 4, speed: 1, volume: 1 },
     { clipNumber: 2, startSeconds: 0, endSeconds: 2.5, speed: 1, volume: 1 },
   ],
+  videoLayers: [],
   overlays: [],
 };
 
@@ -56,16 +62,73 @@ describe("video edit plan", () => {
     expect(starter.segments).toEqual([
       { clipNumber: 1, startSeconds: 0, endSeconds: 3.5, speed: 1, volume: 1 },
       { clipNumber: 2, startSeconds: 0, endSeconds: 6, speed: 1, volume: 1 },
-      { clipNumber: 3, startSeconds: 0, endSeconds: 0.75, speed: 1, volume: 1 },
+      { clipNumber: 3, startSeconds: 0, endSeconds: 22 / 30, speed: 1, volume: 1 },
     ]);
-    expect(getVideoEditDuration(starter)).toBe(10.25);
+    expect(getVideoEditDuration(starter)).toBe(3.5 + 6 + 22 / 30);
     expect(() => createManualVideoEditPlan([0.3])).toThrow(/at least 0.5 seconds/);
     expect(() => createManualVideoEditPlan([])).toThrow(/between one and five/);
+  });
+
+  it("keeps a half-second source usable when its exact end is between output frames", () => {
+    const starter = validateVideoEditPlan({
+      ...plan,
+      frameRate: 23.976,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 0.5, speed: 1, volume: 1 }],
+    }, [0.5]);
+
+    expect(starter.segments[0].endSeconds).toBe(0.5);
   });
 
   it("accepts only ranges within selected clip durations", () => {
     expect(validateVideoEditPlan(plan, [8, 3])).toEqual(plan);
     expect(() => validateVideoEditPlan(plan, [3, 3])).toThrow(/exceeds its duration/);
+  });
+
+  it("snaps clip and overlay edit points to the selected frame rate", () => {
+    const framePlan = validateVideoEditPlan({
+      ...plan,
+      frameRate: 23.976,
+      segments: [{ clipNumber: 1, startSeconds: 0.1, endSeconds: 1.1, speed: 1, volume: 1 }],
+      overlays: [{ text: "Frame title", startSeconds: 0.1, endSeconds: 0.9, position: "center" }],
+    }, [2]);
+
+    expect(framePlan.segments[0].startSeconds).toBe(snapSecondsToFrame(0.1, 23.976));
+    expect(framePlan.segments[0].endSeconds).toBe(snapSecondsToFrame(1.1, 23.976));
+    expect(framePlan.overlays[0].startSeconds).toBe(snapSecondsToFrame(0.1, 23.976));
+    expect(framePlan.overlays[0].endSeconds).toBe(snapSecondsToFrame(0.9, 23.976));
+  });
+
+  it("renders at the selected project frame rate", () => {
+    const framePlan = validateVideoEditPlan({
+      ...plan,
+      frameRate: 24,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
+    }, [2]);
+    const args = buildFfmpegArgs(framePlan, ["/tmp/clip.mp4"], [false], "/tmp/film.mp4");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+
+    expect(graph).toContain("fps=24,settb=1/24");
+    expect(args.slice(args.indexOf("-r"), args.indexOf("-r") + 2)).toEqual(["-r", "24"]);
+  });
+
+  it("uses exact 1000/1001 broadcast frame rates in FFmpeg and timeline snapping", () => {
+    const broadcastPlan = validateVideoEditPlan({
+      ...plan,
+      frameRate: 29.97,
+    }, [8, 3]);
+    const args = buildFfmpegArgs(broadcastPlan, ["/tmp/clip.mp4", "/tmp/clip-2.mp4"], [false, false], "/tmp/film.mp4");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+
+    expect(snapSecondsToFrame(0.1, 29.97)).toBeCloseTo(0.1001, 6);
+    expect(getFfmpegFrameRate(29.97)).toBe("30000/1001");
+    expect(getFfmpegTimebase(29.97)).toBe("1001/30000");
+    expect(graph).toContain("fps=30000/1001,settb=1001/30000");
+    expect(args.slice(args.indexOf("-r"), args.indexOf("-r") + 2)).toEqual(["-r", "30000/1001"]);
+  });
+
+  it("keeps transitions inside the supported duration bounds after frame snapping", () => {
+    expect(snapTransitionToFrame(0.1, 23.976)).toBeCloseTo(3 * 1001 / 24000, 6);
+    expect(snapTransitionToFrame(1.5, 23.976)).toBeLessThanOrEqual(1.5);
   });
 
   it("accepts manually reordered segments and edited in/out points", () => {
@@ -80,16 +143,63 @@ describe("video edit plan", () => {
     expect(validateVideoEditPlan(editedPlan, [8, 3])).toEqual(editedPlan);
   });
 
-  it("rejects unselected clips and previews longer than two minutes", () => {
+  it("validates B-roll source ranges and timeline placement", () => {
+    const layeredPlan = validateVideoEditPlan({
+      ...plan,
+      videoLayers: [{
+        clipNumber: 2,
+        sourceStartSeconds: 0.5,
+        sourceEndSeconds: 2.5,
+        timelineStartSeconds: 1,
+        speed: 1,
+        scale: 0.35,
+        position: "bottom-right",
+      }],
+    }, [8, 3]);
+    expect(layeredPlan.videoLayers).toHaveLength(1);
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      videoLayers: [{
+        clipNumber: 3,
+        sourceStartSeconds: 0,
+        sourceEndSeconds: 1,
+        timelineStartSeconds: 0,
+        speed: 1,
+        scale: 0.3,
+        position: "top-right",
+      }],
+    }, [8, 3])).toThrow(/unavailable clip/);
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      videoLayers: [{
+        clipNumber: 1,
+        sourceStartSeconds: 0,
+        sourceEndSeconds: 2,
+        timelineStartSeconds: 4,
+        speed: 1,
+        scale: 0.3,
+        position: "top-right",
+      }],
+    }, [8, 3])).toThrow(/stay within the rendered video/);
+  });
+
+  it("allows exports up to 60 minutes and rejects longer timelines", () => {
     expect(() => validateVideoEditPlan({
       ...plan,
       segments: [{ clipNumber: 3, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
     }, [8, 3])).toThrow(/unavailable clip/);
 
+    expect(getVideoEditDuration(validateVideoEditPlan({
+      ...plan,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 3600, speed: 1, volume: 1 }],
+    }, [3600]))).toBe(3600);
+
     expect(() => validateVideoEditPlan({
       ...plan,
-      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 121, speed: 1, volume: 1 }],
-    }, [130])).toThrow(/120-second preview limit/);
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 3601, speed: 1, volume: 1 }],
+    }, [3700])).toThrow(/60-minute export limit/);
   });
 
   it("calculates speed and transition duration and validates timed overlays", () => {
@@ -126,6 +236,15 @@ describe("video edit plan", () => {
         { clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1.5, volume: 0.5 },
         { clipNumber: 2, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 },
       ],
+      videoLayers: [{
+        clipNumber: 2,
+        sourceStartSeconds: 0.25,
+        sourceEndSeconds: 1.25,
+        timelineStartSeconds: 0.5,
+        speed: 1,
+        scale: 0.3,
+        position: "bottom-right",
+      }],
       overlays: [{ text: "Muzuka", startSeconds: 0, endSeconds: 1, position: "center" }],
     }, [8, 3]);
     const args = buildFfmpegArgs(
@@ -138,11 +257,15 @@ describe("video edit plan", () => {
     const graph = args[args.indexOf("-filter_complex") + 1];
 
     expect(graph).toContain("xfade=transition=fade");
-    expect(graph).toContain("acrossfade=d=0.25");
+    expect(graph).toContain("acrossfade=d=0.266667");
     expect(graph).toContain("setpts=(PTS-STARTPTS)/1.500");
     expect(graph).toContain("volume=0.5");
     expect(graph).toContain("overlay=0:0");
+    expect(graph).toContain("setpts=PTS+0.500000/TB");
+    expect(graph).toContain("overlay=x=W-w-22:y=H-h-22");
     expect(args).toContain("/tmp/title.png");
+    expect(args.slice(args.indexOf("-progress"), args.indexOf("-progress") + 4))
+      .toEqual(["-progress", "pipe:1", "-stats_period", "1"]);
   });
 
   it("supports fill framing by cropping after scaling", () => {
@@ -249,6 +372,7 @@ describe("video edit plan", () => {
       const renderPlan = validateVideoEditPlan({
         title: "Test preview",
         aspectRatio: "16:9",
+        frameRate: 24,
         quality: "preview",
         framing: "fit",
         style: "natural",
@@ -265,6 +389,11 @@ describe("video edit plan", () => {
       await runFfmpeg(buildFfmpegArgs(renderPlan, inputs, [false, false], output));
       expect((await stat(output)).size).toBeGreaterThan(0);
       await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      const renderedMetadata = await runFfmpeg(
+        ["-hide_banner", "-i", output, "-t", "0", "-f", "null", "-"],
+        true
+      );
+      expect(renderedMetadata).toMatch(/24 fps/);
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
@@ -310,6 +439,15 @@ describe("video edit plan", () => {
           { clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1.25, volume: 0.5 },
           { clipNumber: 2, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 },
         ],
+        videoLayers: [{
+          clipNumber: 1,
+          sourceStartSeconds: 0.25,
+          sourceEndSeconds: 1.25,
+          timelineStartSeconds: 0.5,
+          speed: 1,
+          scale: 0.3,
+          position: "bottom-right",
+        }],
         overlays: [{ text: "Muzuka Gilbert", startSeconds: 0, endSeconds: 1, position: "bottom" }],
       }, [2, 2], { hasMusicTrack: true });
       const overlayPath = join(workspace, "title.png");

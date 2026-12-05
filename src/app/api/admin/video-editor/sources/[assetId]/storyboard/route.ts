@@ -6,6 +6,7 @@ import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
 import { getLocalMediaPath } from "@/lib/video-editor-storage";
+import { chooseStoryboardFrameTimes, parseSceneChangeTimes } from "@/lib/video-storyboard";
 
 export const runtime = "nodejs";
 
@@ -124,9 +125,16 @@ export async function GET(
       return NextResponse.json({ error: "The source video has an invalid duration." }, { status: 422 });
     }
 
-    const frameTimes = [0.05, 0.3, 0.55, 0.8].map((fraction) =>
-      Number(Math.min(durationSeconds * fraction, Math.max(0, durationSeconds - 0.05)).toFixed(2))
-    );
+    const sceneDetection = await runFfmpeg([
+      "-hide_banner", "-loglevel", "info", "-nostdin",
+      "-i", inputPath,
+      "-an",
+      "-vf", "select=gt(scene\\,0.3),showinfo",
+      "-f", "null",
+      "-",
+    ], 90_000);
+    const sceneTimes = parseSceneChangeTimes(sceneDetection.stderr, durationSeconds);
+    const frameTimes = chooseStoryboardFrameTimes(durationSeconds, sceneTimes);
     const args = ["-y", "-hide_banner", "-loglevel", "error", "-nostdin"];
     for (const time of frameTimes) {
       args.push("-ss", time.toFixed(2), "-i", inputPath);
@@ -135,7 +143,9 @@ export async function GET(
       `[${index}:v:0]scale=240:134:force_original_aspect_ratio=decrease:force_divisible_by=2,` +
       `pad=240:136:(ow-iw)/2:(oh-ih)/2,setsar=1[v${index}]`
     );
-    filters.push(`${frameTimes.map((_, index) => `[v${index}]`).join("")}hstack=inputs=4[out]`);
+    filters.push(frameTimes.length === 1
+      ? "[v0]null[out]"
+      : `${frameTimes.map((_, index) => `[v${index}]`).join("")}hstack=inputs=${frameTimes.length}[out]`);
     args.push(
       "-filter_complex", filters.join(";"),
       "-map", "[out]",
@@ -171,6 +181,7 @@ export async function GET(
     return NextResponse.json({
       durationSeconds,
       frameTimes,
+      sceneTimes,
       imageDataUrl: `data:image/jpeg;base64,${storyboard.stdout.toString("base64")}`,
       waveformDataUrl,
     }, {

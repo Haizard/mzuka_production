@@ -335,16 +335,19 @@ model MediaAsset {
 }
 
 model VideoEditJob {
-  id                    String               @id @default(cuid())
+  id                    String                @id @default(cuid())
   galleryId             String
   createdById           String
   sourceAssetIds        Json
-  prompt                String               @db.Text
+  prompt                String                @db.Text
   aiProvider            VideoEditAiProvider?
   planningMode          VideoEditPlanningMode @default(AI)
-  outputStorageProvider MediaStorageProvider @default(S3)
-  status                VideoEditJobStatus   @default(QUEUED)
-  progress              Int                  @default(0)
+  visualUnderstanding   Boolean               @default(false)
+  visualProvider        VideoEditAiProvider?
+  visualAnalysis        Json?
+  outputStorageProvider MediaStorageProvider  @default(S3)
+  status                VideoEditJobStatus    @default(QUEUED)
+  progress              Int                   @default(0)
   plan                  Json?
   revisionContext       Json?
   planCheckpoints       Json?
@@ -356,15 +359,15 @@ model VideoEditJob {
   musicSizeBytes        BigInt?
   outputKey             String?
   outputFilename        String?
-  outputMediaAssetId    String?              @unique
-  error                 String?              @db.Text
+  outputMediaAssetId    String?               @unique
+  error                 String?               @db.Text
   startedAt             DateTime?
   completedAt           DateTime?
-  createdAt             DateTime             @default(now())
-  updatedAt             DateTime             @updatedAt
-  gallery               Gallery              @relation(fields: [galleryId], references: [id], onDelete: Cascade)
-  createdBy             User                 @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
-  outputMediaAsset      MediaAsset?          @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  gallery               Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy             User                  @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
+  outputMediaAsset      MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])

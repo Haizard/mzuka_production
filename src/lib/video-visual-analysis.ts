@@ -1,0 +1,35 @@
+import { z } from "zod";
+
+export const VideoVisualAnalysisSchema = z.object({
+  summary: z.string().trim().min(1).max(2000),
+  clips: z.array(z.object({
+    clipNumber: z.number().int().min(1).max(5),
+    summary: z.string().trim().min(1).max(800),
+    highlights: z.array(z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      description: z.string().trim().min(1).max(400),
+    }).strict()).max(12),
+  }).strict()).min(1).max(5),
+}).strict();
+
+export type VideoVisualAnalysis = z.infer<typeof VideoVisualAnalysisSchema>;
+
+export function validateVideoVisualAnalysis(input: unknown, durations: number[]) {
+  const analysis = VideoVisualAnalysisSchema.parse(input);
+  const seenClips = new Set<number>();
+
+  for (const clip of analysis.clips) {
+    const duration = durations[clip.clipNumber - 1];
+    if (duration === undefined || seenClips.has(clip.clipNumber)) {
+      throw new Error("The video analysis references an unavailable or duplicate source clip.");
+    }
+    seenClips.add(clip.clipNumber);
+    for (const highlight of clip.highlights) {
+      if (highlight.endSeconds <= highlight.startSeconds || highlight.endSeconds > duration) {
+        throw new Error(`The video analysis returned invalid timestamps for clip ${clip.clipNumber}.`);
+      }
+    }
+  }
+  return analysis;
+}

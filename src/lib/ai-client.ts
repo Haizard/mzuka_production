@@ -21,7 +21,11 @@ import {
   ConverseCommand,
   type Message,
   type SystemContentBlock,
+  type VideoFormat,
 } from "@aws-sdk/client-bedrock-runtime";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 
 // ── Client singleton ────────────────────────────────────────────────────────
 
@@ -223,11 +227,250 @@ export async function generateGeminiText(
   return text;
 }
 
+interface GeminiFile {
+  name?: string;
+  uri?: string;
+  mimeType?: string;
+  state?: "PROCESSING" | "ACTIVE" | "FAILED" | string;
+  error?: { message?: string };
+}
+
+interface GeminiFileResponse {
+  file?: GeminiFile;
+}
+
+interface GeminiVideoInput {
+  path: string;
+  mimeType: string;
+  displayName: string;
+}
+
+async function uploadGeminiVideo(input: GeminiVideoInput): Promise<GeminiFile> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  const fileStats = await stat(input.path);
+  if (!fileStats.isFile() || fileStats.size <= 0) throw new Error("A source video is empty or unavailable.");
+
+  const start = await fetch("https://generativelanguage.googleapis.com/upload/v1beta/files", {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": apiKey,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(fileStats.size),
+      "X-Goog-Upload-Header-Content-Type": input.mimeType,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ file: { display_name: input.displayName } }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!start.ok) throw new Error(`Gemini video upload could not be started (HTTP ${start.status}).`);
+
+  const uploadUrl = start.headers.get("x-goog-upload-url");
+  if (!uploadUrl) throw new Error("Gemini did not return a resumable upload URL.");
+  const parsedUploadUrl = new URL(uploadUrl);
+  if (parsedUploadUrl.protocol !== "https:" || parsedUploadUrl.hostname !== "generativelanguage.googleapis.com") {
+    throw new Error("Gemini returned an unexpected video upload destination.");
+  }
+
+  const source = createReadStream(input.path);
+  const iterator = source[Symbol.asyncIterator]();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await iterator.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      source.destroy();
+      await iterator.return?.();
+    },
+  });
+  const uploadOptions: RequestInit & { duplex: "half" } = {
+    method: "POST",
+    headers: {
+      "Content-Length": String(fileStats.size),
+      "X-Goog-Upload-Offset": "0",
+      "X-Goog-Upload-Command": "upload, finalize",
+    },
+    body,
+    duplex: "half",
+    signal: AbortSignal.timeout(30 * 60_000),
+  };
+  const uploaded = await fetch(parsedUploadUrl, uploadOptions);
+  if (!uploaded.ok) throw new Error(`Gemini video upload failed (HTTP ${uploaded.status}).`);
+
+  const result = await uploaded.json() as GeminiFileResponse;
+  const file = result.file;
+  if (!file?.name || !file.uri || !file.mimeType) {
+    throw new Error("Gemini returned incomplete metadata for an uploaded video.");
+  }
+  if (!/^files\/[A-Za-z0-9-]+$/.test(file.name)) {
+    throw new Error("Gemini returned an invalid uploaded file identifier.");
+  }
+  return file;
+}
+
+async function waitForGeminiVideo(file: GeminiFile): Promise<GeminiFile> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || !file.name) throw new Error("Gemini video file metadata is incomplete.");
+  const deadline = Date.now() + 15 * 60_000;
+
+  while (Date.now() < deadline) {
+    if (file.state === "ACTIVE") return file;
+    if (file.state === "FAILED") {
+      throw new Error(file.error?.message || "Gemini could not process the uploaded video.");
+    }
+    await delay(5000);
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/${file.name}`,
+      {
+        headers: { "x-goog-api-key": apiKey },
+        signal: AbortSignal.timeout(30_000),
+      }
+    );
+    if (!response.ok) throw new Error(`Gemini video processing status failed (HTTP ${response.status}).`);
+    const result = await response.json() as GeminiFileResponse;
+    if (!result.file) throw new Error("Gemini returned no video processing status.");
+    file = result.file;
+  }
+
+  throw new Error("Gemini video processing exceeded its 15-minute limit.");
+}
+
+export async function generateGeminiVideoText(
+  systemPrompt: string,
+  userPrompt: string,
+  videos: GeminiVideoInput[],
+  options?: { maxTokens?: number; temperature?: number; model?: string }
+): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  if (videos.length < 1 || videos.length > 5) throw new Error("Video analysis requires between one and five source clips.");
+
+  const uploadedFiles: GeminiFile[] = [];
+  try {
+    for (let index = 0; index < videos.length; index += 1) {
+      uploadedFiles.push(await uploadGeminiVideo({
+        ...videos[index],
+        displayName: `video-edit-source-${index + 1}`,
+      }));
+    }
+    const readyFiles = await Promise.all(uploadedFiles.map(waitForGeminiVideo));
+    const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-2.5-flash";
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{
+            role: "user",
+            parts: [
+              { text: userPrompt },
+              ...readyFiles.map((file) => ({
+                file_data: { mime_type: file.mimeType, file_uri: file.uri },
+              })),
+            ],
+          }],
+          generationConfig: {
+            maxOutputTokens: options?.maxTokens ?? 3000,
+            temperature: options?.temperature ?? 0.2,
+            responseMimeType: "application/json",
+          },
+        }),
+        signal: AbortSignal.timeout(10 * 60_000),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`Gemini video analysis failed (HTTP ${response.status}). Check the model and API-key configuration.`);
+    }
+
+    const result = await response.json() as GeminiResponse;
+    const text = result.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text)
+      .filter((part): part is string => typeof part === "string")
+      .join("") ?? "";
+    if (!text.trim()) throw new Error("Gemini returned no video analysis.");
+    return text;
+  } finally {
+    await Promise.all(uploadedFiles.map(async (file) => {
+      if (!file.name) return;
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/${file.name}`,
+          {
+            method: "DELETE",
+            headers: { "x-goog-api-key": apiKey },
+            signal: AbortSignal.timeout(30_000),
+          }
+        );
+        if (!response.ok && response.status !== 404) {
+          console.error(`[ai] Gemini temporary video deletion failed (HTTP ${response.status}).`);
+        }
+      } catch (error) {
+        console.error("[ai] Gemini temporary video deletion failed.", error);
+      }
+    }));
+  }
+}
+
+export interface BedrockVideoInput {
+  format: VideoFormat;
+  bytes?: Uint8Array;
+  s3Uri?: string;
+}
+
+export async function generateBedrockVideoText(
+  systemPrompt: string,
+  userPrompt: string,
+  videos: BedrockVideoInput[],
+  options?: { maxTokens?: number; temperature?: number; model?: string }
+): Promise<string> {
+  if (videos.length < 1 || videos.length > 5) throw new Error("Video analysis requires between one and five source clips.");
+  const content: NonNullable<Message["content"]> = [
+    { text: userPrompt },
+    ...videos.map((video) => {
+      if (video.bytes) {
+        return { video: { format: video.format, source: { bytes: video.bytes } } };
+      }
+      if (video.s3Uri) {
+        return { video: { format: video.format, source: { s3Location: { uri: video.s3Uri } } } };
+      }
+      throw new Error("Bedrock video input is missing a source.");
+    }),
+  ];
+
+  const response = await getClient().send(new ConverseCommand({
+    modelId: options?.model || process.env.AWS_BEDROCK_VIDEO_MODEL_ID || "us.amazon.nova-lite-v1:0",
+    system: [{ text: systemPrompt }],
+    messages: [{ role: "user", content }],
+    inferenceConfig: {
+      maxTokens: options?.maxTokens ?? 3000,
+      temperature: options?.temperature ?? 0.2,
+    },
+  }));
+  const text = response.output?.message?.content
+    ?.filter((block): block is { text: string } => "text" in block)
+    .map((block) => block.text)
+    .join("") ?? "";
+  if (!text.trim()) throw new Error("Bedrock returned no video analysis.");
+  return text;
+}
+
 // ── Health check ────────────────────────────────────────────────────────────
 
 export async function checkBedrockHealth(): Promise<{ ok: boolean; model: string; error?: string }> {
   try {
-    const result = await chatCompletion({
+    await chatCompletion({
       messages: [
         { role: "system", content: "Reply with just 'OK'." },
         { role: "user", content: "Health check" },

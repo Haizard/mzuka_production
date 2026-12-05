@@ -35,7 +35,14 @@ import {
   submitVideoEditPlanAction,
 } from "./actions";
 import { SourceStoryboard } from "./source-storyboard";
-import { getVideoEditDuration } from "@/lib/video-edit-plan";
+import { TimelineOverview } from "./timeline-overview";
+import {
+  getFramesPerSecond,
+  getMinimumSegmentDuration,
+  getVideoEditDuration,
+  snapSecondsToFrame,
+  snapTransitionToFrame,
+} from "@/lib/video-edit-plan";
 
 interface VideoOption {
   id: string;
@@ -68,6 +75,7 @@ interface VideoEditWorkspace {
 interface EditPlan {
   title: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
+  frameRate: 23.976 | 24 | 25 | 29.97 | 30 | 50 | 59.94 | 60;
   quality: "preview" | "high" | "4k";
   framing: "fit" | "fill";
   style: "natural" | "warm" | "cinematic";
@@ -81,6 +89,15 @@ interface EditPlan {
     endSeconds: number;
     speed: number;
     volume: number;
+  }>;
+  videoLayers: Array<{
+    clipNumber: number;
+    sourceStartSeconds: number;
+    sourceEndSeconds: number;
+    timelineStartSeconds: number;
+    speed: number;
+    scale: number;
+    position: "top-left" | "top-right" | "bottom-left" | "bottom-right";
   }>;
   overlays: Array<{
     text: string;
@@ -96,6 +113,18 @@ interface VideoEditJobDetail {
   progress: number;
   error: string | null;
   plan: EditPlan | null;
+  visualAnalysis?: {
+    summary: string;
+    clips: Array<{
+      clipNumber: number;
+      summary: string;
+      highlights: Array<{
+        startSeconds: number;
+        endSeconds: number;
+        description: string;
+      }>;
+    }>;
+  } | null;
   sourceDurations: number[] | null;
   hasMusicTrack: boolean;
   outputFilename: string | null;
@@ -134,8 +163,11 @@ export default function AdminVideoEditorPage() {
   const [workspace, setWorkspace] = useState<VideoEditWorkspace | null>(null);
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
+  const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
+  const [visualProvider, setVisualProvider] = useState<"BEDROCK" | "GEMINI">("GEMINI");
+  const [useVisualUnderstanding, setUseVisualUnderstanding] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [revisionPrompt, setRevisionPrompt] = useState("");
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -162,6 +194,7 @@ export default function AdminVideoEditorPage() {
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [isControllingJob, setIsControllingJob] = useState(false);
   const planRef = useRef<EditPlan | null>(null);
+  const programVideoRef = useRef<HTMLVideoElement>(null);
   const planHistoryRef = useRef<{ past: EditPlan[]; future: EditPlan[] }>({ past: [], future: [] });
   const lastSavedPlanRef = useRef<string | null>(null);
   const autosaveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -317,13 +350,18 @@ export default function AdminVideoEditorPage() {
   }, [activeJobId, jobDetail?.status, loadWorkspace, resetPlanDraft]);
 
   const selectedGallery = workspace?.galleries.find((gallery) => gallery.id === selectedGalleryId);
+  const activeSourceVideo = selectedGallery?.videos.find((video) => video.id === activeSourceAssetId)
+    ?? selectedGallery?.videos[0]
+    ?? null;
 
   const handleGalleryChange = (galleryId: string) => {
     setSelectedGalleryId(galleryId);
     setSelectedVideoIds([]);
+    setActiveSourceAssetId(null);
   };
 
   const handleToggleVideo = (videoId: string) => {
+    const isSelected = selectedVideoIds.includes(videoId);
     setSelectedVideoIds((current) =>
       current.includes(videoId)
         ? current.filter((id) => id !== videoId)
@@ -331,6 +369,15 @@ export default function AdminVideoEditorPage() {
           ? [...current, videoId]
           : current
     );
+    if (!isSelected) {
+      setActiveSourceAssetId(videoId);
+    } else if (activeSourceAssetId === videoId) {
+      setActiveSourceAssetId(
+        selectedVideoIds.find((id) => id !== videoId)
+          ?? selectedGallery?.videos.find((video) => video.id !== videoId)?.id
+          ?? null
+      );
+    }
   };
 
   const uploadMusicFile = async (jobId: string, file: File) => {
@@ -393,6 +440,8 @@ export default function AdminVideoEditorPage() {
         planningMode,
         prompt: planningMode === "AI" ? prompt : "",
         aiProvider: planningMode === "AI" ? aiProvider : undefined,
+        visualUnderstanding: planningMode === "AI" && useVisualUnderstanding,
+        visualProvider: planningMode === "AI" && useVisualUnderstanding ? visualProvider : undefined,
         hasMusicTrack: Boolean(selectedMusicFile),
       });
       if (!result.success) {
@@ -416,6 +465,7 @@ export default function AdminVideoEditorPage() {
         previewUrl: null,
       });
       setPrompt("");
+      setUseVisualUnderstanding(false);
       if (selectedMusicFile) {
         const uploaded = await uploadMusicFile(result.jobId, selectedMusicFile);
         if (!uploaded) return;
@@ -478,6 +528,44 @@ export default function AdminVideoEditorPage() {
     });
   };
 
+  const reorderSegments = (from: number, to: number) => {
+    updatePlanDraft((current) => {
+      if (!current || from < 0 || to < 0 || from >= current.segments.length || to >= current.segments.length) {
+        return current;
+      }
+      const segments = [...current.segments];
+      const moved = segments[from];
+      if (!moved) return current;
+      segments.splice(from, 1);
+      segments.splice(to, 0, moved);
+      return { ...current, segments };
+    });
+  };
+
+  const trimSegment = (index: number, startSeconds: number, endSeconds: number) => {
+    const segment = editedPlan?.segments[index];
+    const sourceDuration = segment
+      ? jobDetail?.sourceDurations?.[segment.clipNumber - 1]
+      : undefined;
+    if (!segment || sourceDuration === undefined || !editedPlan) return;
+
+    const minLength = getMinimumSegmentDuration(editedPlan.frameRate);
+    const start = snapSecondsToFrame(
+      Math.max(0, Math.min(startSeconds, endSeconds - minLength)),
+      editedPlan.frameRate
+    );
+    const end = Math.min(
+      snapSecondsToFrame(Math.min(endSeconds, sourceDuration), editedPlan.frameRate),
+      Math.floor(sourceDuration * getFramesPerSecond(editedPlan.frameRate) + 1e-6) /
+        getFramesPerSecond(editedPlan.frameRate)
+    );
+    if (end - start < 0.5) {
+      setPageError("A timeline segment must be at least half a second long.");
+      return;
+    }
+    updateSegment(index, { startSeconds: start, endSeconds: end });
+  };
+
   const addSegment = () => {
     if (!editedPlan || !jobDetail?.sourceDurations?.length || editedPlan.segments.length >= 12) return;
     const endSeconds = Math.min(5, jobDetail.sourceDurations[0]);
@@ -515,6 +603,46 @@ export default function AdminVideoEditorPage() {
         startSeconds: 0,
         endSeconds,
         position: "bottom",
+      }],
+    });
+    setPageError(null);
+  };
+
+  const updateVideoLayer = (
+    index: number,
+    patch: Partial<EditPlan["videoLayers"][number]>
+  ) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      videoLayers: current.videoLayers.map((layer, layerIndex) =>
+        layerIndex === index ? { ...layer, ...patch } : layer
+      ),
+    } : current);
+  };
+
+  const addVideoLayer = () => {
+    if (!editedPlan || !jobDetail?.sourceDurations?.length || editedPlan.videoLayers.length >= 6) return;
+    const sourceDuration = jobDetail.sourceDurations[0];
+    let sourceEndSeconds = Math.min(
+      snapSecondsToFrame(Math.min(3, sourceDuration), editedPlan.frameRate),
+      Math.floor(sourceDuration * getFramesPerSecond(editedPlan.frameRate) + 1e-6) /
+        getFramesPerSecond(editedPlan.frameRate)
+    );
+    if (sourceEndSeconds < 0.5 && sourceDuration >= 0.5) sourceEndSeconds = sourceDuration;
+    if (sourceEndSeconds < 0.5) {
+      setPageError("The first source clip is too short to add a B-roll layer.");
+      return;
+    }
+    updatePlanDraft({
+      ...editedPlan,
+      videoLayers: [...editedPlan.videoLayers, {
+        clipNumber: 1,
+        sourceStartSeconds: 0,
+        sourceEndSeconds,
+        timelineStartSeconds: 0,
+        speed: 1,
+        scale: 0.3,
+        position: "top-right",
       }],
     });
     setPageError(null);
@@ -768,21 +896,34 @@ export default function AdminVideoEditorPage() {
   }
 
   return (
-    <div className="space-y-6 p-4 md:p-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
+    <div className="space-y-2 bg-[#181818] p-2 text-zinc-200 md:p-3">
+      <header className="flex min-h-11 flex-wrap items-center gap-x-6 gap-y-2 border border-zinc-700 bg-[#242424] px-3 py-2">
+        <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-white">
+          <span className="flex h-6 w-6 items-center justify-center rounded-sm bg-amber-500 text-[10px] font-black text-black">MG</span>
+          <span>VIDEO EDITOR</span>
+        </div>
+        <nav aria-label="Video editor workspaces" className="flex items-center gap-1 text-xs">
+          <a href="#video-sources" className="border-b-2 border-transparent px-3 py-2 text-zinc-400 hover:text-white">Import</a>
+          <a href="#video-timeline" className="border-b-2 border-sky-400 px-3 py-2 font-medium text-white">Edit</a>
+          <a href="#video-exports" className="border-b-2 border-transparent px-3 py-2 text-zinc-400 hover:text-white">Export</a>
+        </nav>
+        <div className="min-w-0 flex-1 truncate text-center text-xs text-zinc-300">
+          {jobDetail?.plan?.title ?? selectedGallery?.title ?? "Untitled video edit"}
+        </div>
+        <span className="text-[10px] uppercase tracking-wide text-zinc-500">Assembly</span>
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-700 px-1 pb-2">
         <div>
-          <div className="mb-2 flex items-center gap-2 text-sm font-medium text-amber-400">
-            <Sparkles className="h-4 w-4" /> MG AI WORKSPACE
-          </div>
-          <h1 className="text-2xl font-semibold text-white md:text-3xl">AI Video Editor</h1>
-          <p className="mt-2 max-w-2xl text-sm text-zinc-400">
-            Describe the cut you want. The worker creates a private preview for review; approval adds it to the gallery as a draft.
+          <h1 className="text-sm font-semibold text-white">AI editing workspace</h1>
+          <p className="text-[11px] text-zinc-500">
+            Prompt to private preview; an authorized admin approves the final gallery draft.
           </p>
         </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 px-4 py-3 text-xs text-zinc-400">
-          Your media stays in private storage and is processed by FFmpeg. AI receives your prompt and clip durations, never media bytes.
-        </div>
-      </header>
+        <p className="max-w-2xl text-[10px] text-zinc-500">
+          Source media stays private. Full-video analysis is opt-in and sends selected videos to the configured AI provider.
+        </p>
+      </div>
 
       {pageError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-900/70 bg-red-950/30 p-3 text-sm text-red-300">
@@ -790,10 +931,100 @@ export default function AdminVideoEditorPage() {
         </div>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.1fr)_minmax(340px,0.9fr)]">
-        <section className="space-y-5 rounded-xl border border-zinc-800 bg-zinc-950/70 p-5">
+      <div className="grid items-start gap-2 xl:grid-cols-[minmax(210px,0.68fr)_minmax(0,1.7fr)_minmax(270px,0.92fr)]">
+        <section
+          id="video-sources"
+          aria-label="Media bin and source monitor"
+          className="space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4"
+        >
+          <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Project media</h2>
+            <span className="text-[10px] text-zinc-500">{selectedVideoIds.length}/5 selected</span>
+          </div>
+
+          <label className="block space-y-1 text-[11px] text-zinc-400">
+            <span>Gallery bin</span>
+            <select
+              value={selectedGalleryId}
+              onChange={(event) => handleGalleryChange(event.target.value)}
+              className="w-full rounded-sm border border-zinc-700 bg-zinc-950 px-2 py-2 text-xs text-zinc-100 outline-none focus:border-amber-500"
+              disabled={!workspace?.galleries.length}
+            >
+              {workspace?.galleries.length ? workspace.galleries.map((gallery) => (
+                <option key={gallery.id} value={gallery.id}>{gallery.title}</option>
+              )) : <option value="">No galleries with video assets</option>}
+            </select>
+          </label>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-zinc-500">
+              <span>Video assets</span>
+              <span>{selectedGallery?.videos.length ?? 0}</span>
+            </div>
+            {selectedGallery?.videos.length ? (
+              <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
+                {selectedGallery.videos.map((video) => {
+                  const checked = selectedVideoIds.includes(video.id);
+                  const active = video.id === (activeSourceAssetId ?? selectedGallery.videos[0]?.id);
+                  return (
+                    <div
+                      key={video.id}
+                      className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-sm border px-2 py-1.5 ${
+                        active ? "border-sky-600/70 bg-sky-950/40" : "border-transparent bg-zinc-950/50 hover:border-zinc-700"
+                      }`}
+                    >
+                      <input
+                        id={`source-video-${video.id}`}
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleVideo(video.id)}
+                        disabled={!checked && selectedVideoIds.length >= 5}
+                        aria-label={`Add ${video.filename} to the edit`}
+                        className="h-3.5 w-3.5 accent-amber-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setActiveSourceAssetId(video.id)}
+                        title={video.filename}
+                        aria-current={active ? "true" : undefined}
+                        className="min-w-0 truncate text-left text-[11px] text-zinc-200 hover:text-white"
+                      >
+                        {video.filename}
+                      </button>
+                      <span className="text-[9px] text-zinc-500">{formatBytes(video.sizeBytes)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-sm border border-dashed border-zinc-700 p-3 text-center text-xs text-zinc-500">
+                Upload video assets to a gallery before creating an edit.
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 border-t border-zinc-700 pt-2">
+            <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-zinc-500">
+              <h3 className="font-semibold text-zinc-300">Source monitor</h3>
+              <span>LOCAL PREVIEW</span>
+            </div>
+            {activeSourceVideo ? (
+              <SourceStoryboard
+                key={activeSourceVideo.id}
+                assetId={activeSourceVideo.id}
+                filename={activeSourceVideo.filename}
+              />
+            ) : (
+              <div className="flex aspect-video items-center justify-center rounded-sm bg-black text-xs text-zinc-600">
+                Select a source clip
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section className="space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-3 xl:row-start-1">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Film className="h-4 w-4 text-amber-400" /> Create an edit
+            <Film className="h-4 w-4 text-amber-400" /> AI Inspector
           </div>
 
           <label className="block space-y-2 text-sm">
@@ -844,56 +1075,48 @@ export default function AdminVideoEditorPage() {
             </label>
           )}
 
-          <label className="block space-y-2 text-sm">
-            <span className="text-zinc-300">Gallery</span>
-            <select
-              value={selectedGalleryId}
-              onChange={(event) => handleGalleryChange(event.target.value)}
-              className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-white outline-none focus:border-amber-500"
-              disabled={!workspace?.galleries.length}
-            >
-              {workspace?.galleries.length ? workspace.galleries.map((gallery) => (
-                <option key={gallery.id} value={gallery.id}>{gallery.title}</option>
-              )) : <option value="">No galleries with video assets</option>}
-            </select>
-          </label>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-sm">
-              <span className="text-zinc-300">Source videos</span>
-              <span className="text-xs text-zinc-500">{selectedVideoIds.length}/5 selected</span>
+          {planningMode === "AI" && (
+            <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+              <label className="flex items-start gap-2 text-sm text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={useVisualUnderstanding}
+                  onChange={(event) => setUseVisualUnderstanding(event.target.checked)}
+                  className="mt-1 accent-amber-500"
+                />
+                <span>
+                  Analyze the selected videos with AI
+                  <span className="mt-1 block text-xs text-zinc-400">
+                    Sends the full video files, including audio, to the selected provider. The analysis is used to guide the edit plan.
+                  </span>
+                </span>
+              </label>
+              {useVisualUnderstanding && (
+                <label className="block space-y-2 text-sm">
+                  <span className="text-xs text-zinc-400">Video-understanding provider</span>
+                  <select
+                    value={visualProvider}
+                    onChange={(event) => {
+                      if (event.target.value === "BEDROCK" || event.target.value === "GEMINI") {
+                        setVisualProvider(event.target.value);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white outline-none focus:border-amber-500"
+                  >
+                    <option value="GEMINI" disabled={!workspace?.aiProviders.GEMINI}>
+                      Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — not configured"}
+                    </option>
+                    <option value="BEDROCK" disabled={!workspace?.aiProviders.BEDROCK}>
+                      AWS Bedrock (Nova Lite){workspace?.aiProviders.BEDROCK ? "" : " — not configured"}
+                    </option>
+                  </select>
+                  <span className="block text-xs text-amber-200">
+                    Provider processing may incur charges. Gemini receives a temporary upload that the app deletes after analysis. Bedrock uses the private S3 object when available.
+                  </span>
+                </label>
+              )}
             </div>
-            {selectedGallery?.videos.length ? (
-              <div className="max-h-[34rem] space-y-2 overflow-y-auto">
-                {selectedGallery.videos.map((video) => {
-                  const checked = selectedVideoIds.includes(video.id);
-                  return (
-                    <div key={video.id} className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3 hover:border-zinc-700">
-                      <div className="flex items-center gap-3">
-                        <input
-                          id={`source-video-${video.id}`}
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleVideo(video.id)}
-                          disabled={!checked && selectedVideoIds.length >= 5}
-                          className="h-4 w-4 accent-amber-500"
-                        />
-                        <label htmlFor={`source-video-${video.id}`} className="min-w-0 flex-1 cursor-pointer truncate text-sm text-zinc-200">
-                          {video.filename}
-                        </label>
-                        <span className="shrink-0 text-xs text-zinc-500">{formatBytes(video.sizeBytes)}</span>
-                      </div>
-                      {checked && <SourceStoryboard assetId={video.id} filename={video.filename} />}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="rounded-lg border border-dashed border-zinc-800 p-5 text-center text-sm text-zinc-500">
-                Upload video assets to a gallery before creating an edit.
-              </div>
-            )}
-          </div>
+          )}
 
           <label className="block space-y-2 text-sm">
             <span className="flex items-center gap-2 text-zinc-300">
@@ -928,7 +1151,7 @@ export default function AdminVideoEditorPage() {
           <button
             type="button"
             onClick={handleCreateEdit}
-            disabled={isSubmitting || (planningMode === "AI" && (!workspace?.aiProviders[aiProvider] || prompt.trim().length < 10)) || !selectedGalleryId || selectedVideoIds.length === 0}
+            disabled={isSubmitting || (planningMode === "AI" && (!workspace?.aiProviders[aiProvider] || prompt.trim().length < 10 || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]))) || !selectedGalleryId || selectedVideoIds.length === 0}
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSubmitting
@@ -938,9 +1161,17 @@ export default function AdminVideoEditorPage() {
           </button>
         </section>
 
-        <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-5">
+        <section
+          aria-label="Program monitor and edit timeline"
+          className="space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-2 xl:row-start-1 scroll-mt-4"
+        >
           <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-white">Edit status</h2>
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Program monitor</h2>
+              <p className="mt-0.5 truncate text-[10px] text-zinc-500">
+                {jobDetail?.plan?.title ?? "Rendered sequence output"}
+              </p>
+            </div>
             {jobDetail && (
               <span className="rounded-full border border-zinc-700 px-2.5 py-1 text-xs capitalize text-zinc-300">
                 {statusLabel(jobDetail.status)}
@@ -953,7 +1184,7 @@ export default function AdminVideoEditorPage() {
               {["QUEUED", "PROCESSING"].includes(jobDetail.status) && (
                 <div>
                   <div className="mb-2 flex justify-between text-xs text-zinc-400">
-                    <span>{jobDetail.status === "QUEUED" ? "Waiting for worker" : "Rendering preview"}</span>
+                    <span>{jobDetail.status === "QUEUED" ? "Waiting for worker" : "Preparing video edit"}</span>
                     <span>{jobDetail.progress}%</span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
@@ -1045,14 +1276,83 @@ export default function AdminVideoEditorPage() {
                 </div>
               )}
 
-              {jobDetail.previewUrl && (
-                <video
-                  key={jobDetail.previewUrl}
-                  controls
-                  preload="metadata"
-                  src={jobDetail.previewUrl}
-                  className="aspect-video w-full rounded-lg bg-black"
-                />
+              {jobDetail.previewUrl ? (
+                <div className="space-y-1">
+                  <video
+                    ref={programVideoRef}
+                    key={jobDetail.previewUrl}
+                    controls
+                    preload="metadata"
+                    src={jobDetail.previewUrl}
+                    className="aspect-video w-full rounded-sm border border-black bg-black"
+                  />
+                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                    <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const video = programVideoRef.current;
+                          if (video) video.currentTime = Math.max(
+                            0,
+                            video.currentTime - 1 / getFramesPerSecond(jobDetail.plan?.frameRate ?? 30)
+                          );
+                        }}
+                        className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
+                        aria-label="Step program video back one frame"
+                      >
+                        -1 frame
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const video = programVideoRef.current;
+                          if (video) video.currentTime = Math.min(
+                            video.duration || 0,
+                            video.currentTime + 1 / getFramesPerSecond(jobDetail.plan?.frameRate ?? 30)
+                          );
+                        }}
+                        className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
+                        aria-label="Step program video forward one frame"
+                      >
+                        +1 frame
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex aspect-video items-center justify-center border border-black bg-black text-center">
+                  <div>
+                    <Film className="mx-auto mb-2 h-6 w-6 text-zinc-700" />
+                    <p className="text-xs text-zinc-500">
+                      {jobDetail.status === "QUEUED" || jobDetail.status === "PROCESSING"
+                        ? "Rendering preview"
+                        : "Program output appears here"}
+                    </p>
+                    <p className="mt-1 font-mono text-[10px] text-zinc-700">
+                      {jobDetail.progress > 0 ? `${jobDetail.progress}%` : "00:00:00"}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {jobDetail.visualAnalysis && (
+                <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+                  <h3 className="font-medium text-white">AI video understanding</h3>
+                  <p className="text-sm text-zinc-300">{jobDetail.visualAnalysis.summary}</p>
+                  <div className="space-y-3">
+                    {jobDetail.visualAnalysis.clips.map((clip) => (
+                      <div key={clip.clipNumber} className="space-y-1.5">
+                        <p className="text-sm text-zinc-200">Clip {clip.clipNumber}: {clip.summary}</p>
+                        {clip.highlights.map((highlight, index) => (
+                          <p key={`${highlight.startSeconds}-${index}`} className="pl-3 text-xs text-zinc-400">
+                            {formatTime(highlight.startSeconds)}–{formatTime(highlight.endSeconds)} · {highlight.description}
+                          </p>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                </section>
               )}
 
               {jobDetail.plan && (
@@ -1066,7 +1366,7 @@ export default function AdminVideoEditorPage() {
                   {jobDetail.status === "AWAITING_PLAN_REVIEW" && editedPlan && jobDetail.sourceDurations ? (
                     <div className="space-y-3">
                       <p className="text-xs text-zinc-400">
-                        Adjust the cut, playback speed, transitions, soundtrack, and timed text before rendering. Preview limit: 120 seconds.
+                        Adjust the cut, playback speed, transitions, soundtrack, and timed text before rendering. Export limit: 60 minutes.
                       </p>
                       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
                         <button
@@ -1178,6 +1478,52 @@ export default function AdminVideoEditorPage() {
                           </select>
                         </label>
                         <label className="space-y-1 text-xs text-zinc-400">
+                          <span>Timeline frame rate</span>
+                          <select
+                            value={editedPlan.frameRate}
+                            onChange={(event) => {
+                              const frameRate = Number(event.target.value);
+                              if (frameRate === 23.976 || frameRate === 24 || frameRate === 25 || frameRate === 29.97 ||
+                                frameRate === 30 || frameRate === 50 || frameRate === 59.94 || frameRate === 60) {
+                                updatePlanDraft((current) => current ? {
+                                  ...current,
+                                  frameRate,
+                                  transitionDurationSeconds: snapTransitionToFrame(
+                                    current.transitionDurationSeconds,
+                                    frameRate
+                                  ),
+                                  segments: current.segments.map((segment) => ({
+                                    ...segment,
+                                    startSeconds: snapSecondsToFrame(segment.startSeconds, frameRate),
+                                    endSeconds: Math.min(
+                                      snapSecondsToFrame(segment.endSeconds, frameRate),
+                                      Math.floor(
+                                        (jobDetail.sourceDurations?.[segment.clipNumber - 1] ?? segment.endSeconds) *
+                                        getFramesPerSecond(frameRate) + 1e-6
+                                      ) / getFramesPerSecond(frameRate)
+                                    ),
+                                  })),
+                                  overlays: current.overlays.map((overlay) => ({
+                                    ...overlay,
+                                    startSeconds: snapSecondsToFrame(overlay.startSeconds, frameRate),
+                                    endSeconds: snapSecondsToFrame(overlay.endSeconds, frameRate),
+                                  })),
+                                } : current);
+                              }
+                            }}
+                            className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                          >
+                            <option value={23.976}>23.976 fps — film</option>
+                            <option value={24}>24 fps — film</option>
+                            <option value={25}>25 fps — PAL</option>
+                            <option value={29.97}>29.97 fps — broadcast</option>
+                            <option value={30}>30 fps — web</option>
+                            <option value={50}>50 fps</option>
+                            <option value={59.94}>59.94 fps</option>
+                            <option value={60}>60 fps — smooth motion</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1 text-xs text-zinc-400">
                           <span>Color grade</span>
                           <select
                             value={editedPlan.style}
@@ -1234,11 +1580,14 @@ export default function AdminVideoEditorPage() {
                               type="number"
                               min={0.1}
                               max={1.5}
-                              step={0.1}
+                              step={1 / getFramesPerSecond(editedPlan.frameRate)}
                               value={editedPlan.transitionDurationSeconds}
                               onChange={(event) => updatePlanDraft((current) => current ? {
                                 ...current,
-                                transitionDurationSeconds: Number(event.target.value),
+                                transitionDurationSeconds: snapTransitionToFrame(
+                                  Number(event.target.value),
+                                  current.frameRate
+                                ),
                               } : current)}
                               className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                             />
@@ -1317,9 +1666,11 @@ export default function AdminVideoEditorPage() {
                                   type="number"
                                   min={0}
                                   max={jobDetail.sourceDurations?.[segment.clipNumber - 1] ?? 0}
-                                  step={0.1}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
                                   value={segment.startSeconds}
-                                  onChange={(event) => updateSegment(index, { startSeconds: Number(event.target.value) })}
+                                  onChange={(event) => updateSegment(index, {
+                                    startSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
                                   className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                                 />
                               </label>
@@ -1329,9 +1680,11 @@ export default function AdminVideoEditorPage() {
                                   type="number"
                                   min={0}
                                   max={jobDetail.sourceDurations?.[segment.clipNumber - 1] ?? 0}
-                                  step={0.1}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
                                   value={segment.endSeconds}
-                                  onChange={(event) => updateSegment(index, { endSeconds: Number(event.target.value) })}
+                                  onChange={(event) => updateSegment(index, {
+                                    endSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
                                   className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                                 />
                               </label>
@@ -1409,18 +1762,22 @@ export default function AdminVideoEditorPage() {
                             <input
                               type="number"
                               min={0}
-                              step={0.1}
+                              step={1 / getFramesPerSecond(editedPlan.frameRate)}
                               value={overlay.startSeconds}
-                              onChange={(event) => updateOverlay(index, { startSeconds: Number(event.target.value) })}
+                              onChange={(event) => updateOverlay(index, {
+                                startSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                              })}
                               aria-label={`Caption start time ${index + 1}`}
                               className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
                             />
                             <input
                               type="number"
                               min={0.1}
-                              step={0.1}
+                              step={1 / getFramesPerSecond(editedPlan.frameRate)}
                               value={overlay.endSeconds}
-                              onChange={(event) => updateOverlay(index, { endSeconds: Number(event.target.value) })}
+                              onChange={(event) => updateOverlay(index, {
+                                endSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                              })}
                               aria-label={`Caption end time ${index + 1}`}
                               className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
                             />
@@ -1455,6 +1812,164 @@ export default function AdminVideoEditorPage() {
                         {editedPlan.overlays.length > 0 && (
                           <p className="text-xs text-zinc-500">Each text overlay has a maximum of 120 characters. Times are measured on the finished timeline.</p>
                         )}
+                      </div>
+                      <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <h4 className="text-xs font-medium text-zinc-300">B-roll / picture-in-picture</h4>
+                            <p className="mt-0.5 text-[10px] text-zinc-500">
+                              Add a source clip above the main sequence. Its source audio is not mixed into A1.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={addVideoLayer}
+                            disabled={editedPlan.videoLayers.length >= 6 || !jobDetail.sourceDurations?.length}
+                            className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Add B-roll
+                          </button>
+                        </div>
+                        {editedPlan.videoLayers.map((layer, index) => {
+                          const sourceDuration = jobDetail.sourceDurations?.[layer.clipNumber - 1] ?? 0;
+                          const layerDuration = (layer.sourceEndSeconds - layer.sourceStartSeconds) / layer.speed;
+                          const maxTimelineStart = Math.max(0, getVideoEditDuration(editedPlan) - layerDuration);
+                          return (
+                            <div
+                              key={`${index}-${layer.clipNumber}`}
+                              className="grid gap-2 rounded border border-zinc-800 bg-zinc-950/50 p-2 sm:grid-cols-2 xl:grid-cols-3"
+                            >
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Source clip</span>
+                                <select
+                                  value={layer.clipNumber}
+                                  onChange={(event) => {
+                                    const clipNumber = Number(event.target.value);
+                                    const duration = jobDetail.sourceDurations?.[clipNumber - 1] ?? 0;
+                                    const frameRate = editedPlan.frameRate;
+                                    const sourceEndSeconds = Math.min(
+                                      snapSecondsToFrame(Math.min(3, duration), frameRate),
+                                      Math.floor(duration * getFramesPerSecond(frameRate) + 1e-6) /
+                                        getFramesPerSecond(frameRate)
+                                    );
+                                    updateVideoLayer(index, {
+                                      clipNumber,
+                                      sourceStartSeconds: 0,
+                                      sourceEndSeconds: sourceEndSeconds >= 0.5 ? sourceEndSeconds : duration,
+                                    });
+                                  }}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                >
+                                  {(jobDetail.sourceDurations ?? []).map((duration, clipIndex) => (
+                                    <option key={clipIndex} value={clipIndex + 1}>
+                                      Clip {clipIndex + 1} ({formatTime(duration)})
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Source in (sec)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={sourceDuration}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={layer.sourceStartSeconds}
+                                  onChange={(event) => updateVideoLayer(index, {
+                                    sourceStartSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Source out (sec)</span>
+                                <input
+                                  type="number"
+                                  min={0.5}
+                                  max={sourceDuration}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={layer.sourceEndSeconds}
+                                  onChange={(event) => updateVideoLayer(index, {
+                                    sourceEndSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Timeline in (sec)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={maxTimelineStart}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={layer.timelineStartSeconds}
+                                  onChange={(event) => updateVideoLayer(index, {
+                                    timelineStartSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Playback speed</span>
+                                <input
+                                  type="number"
+                                  min={0.25}
+                                  max={2}
+                                  step={0.05}
+                                  value={layer.speed}
+                                  onChange={(event) => updateVideoLayer(index, {
+                                    speed: Number(event.target.value),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Frame size ({Math.round(layer.scale * 100)}%)</span>
+                                <input
+                                  type="range"
+                                  min={0.15}
+                                  max={0.65}
+                                  step={0.05}
+                                  value={layer.scale}
+                                  onChange={(event) => updateVideoLayer(index, {
+                                    scale: Number(event.target.value),
+                                  })}
+                                  className="w-full accent-amber-500"
+                                />
+                              </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Corner position</span>
+                                <select
+                                  value={layer.position}
+                                  onChange={(event) => {
+                                    const position = event.target.value;
+                                    if (position === "top-left" || position === "top-right" ||
+                                      position === "bottom-left" || position === "bottom-right") {
+                                      updateVideoLayer(index, { position });
+                                    }
+                                  }}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                >
+                                  <option value="top-left">Top left</option>
+                                  <option value="top-right">Top right</option>
+                                  <option value="bottom-left">Bottom left</option>
+                                  <option value="bottom-right">Bottom right</option>
+                                </select>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => updatePlanDraft((current) => current ? {
+                                  ...current,
+                                  videoLayers: current.videoLayers.filter((_, layerIndex) => layerIndex !== index),
+                                } : current)}
+                                aria-label={`Remove B-roll layer ${index + 1}`}
+                                className="self-end justify-self-end rounded p-1.5 text-red-300 hover:bg-zinc-800"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <button
@@ -1496,7 +2011,7 @@ export default function AdminVideoEditorPage() {
               )}
 
               {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW"].includes(jobDetail.status) && (editedPlan ?? jobDetail.plan) && (
-                <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+                <div id="video-exports" className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 scroll-mt-4">
                   <div>
                     <h3 className="text-sm font-medium text-white">Batch export profiles</h3>
                     <p className="mt-1 text-xs text-zinc-400">
@@ -1594,28 +2109,63 @@ export default function AdminVideoEditorPage() {
         </section>
       </div>
 
-      <section className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-5">
-        <h2 className="mb-4 text-sm font-semibold text-white">Recent edits</h2>
+      <section
+        id="video-timeline"
+        aria-label="Sequence timeline"
+        className="scroll-mt-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3"
+      >
+        <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Timeline</h2>
+          <span className="font-mono text-[10px] text-zinc-500">
+            {jobDetail?.plan ? formatTime(getVideoEditDuration(editedPlan ?? jobDetail.plan)) : "No active sequence"}
+          </span>
+        </div>
+        {jobDetail?.plan ? (
+          <TimelineOverview
+            plan={jobDetail.status === "AWAITING_PLAN_REVIEW"
+              ? editedPlan ?? jobDetail.plan
+              : jobDetail.plan}
+            editable={jobDetail.status === "AWAITING_PLAN_REVIEW" && Boolean(editedPlan)}
+            sourceDurations={jobDetail.sourceDurations ?? []}
+            onReorder={reorderSegments}
+            onTrim={trimSegment}
+            onSeek={(seconds) => {
+              const video = programVideoRef.current;
+              if (video) video.currentTime = Math.min(video.duration || seconds, seconds);
+            }}
+          />
+        ) : (
+          <div className="flex min-h-20 items-center justify-center rounded-sm border border-dashed border-zinc-700 text-xs text-zinc-500">
+            Queue an edit or open a recent project to populate the timeline.
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-md border border-zinc-700 bg-[#1d1d1d] p-3">
+        <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Recent projects</h2>
+          <span className="text-[10px] text-zinc-500">{workspace?.jobs.length ?? 0} recent</span>
+        </div>
         {workspace?.jobs.length ? (
-          <div className="divide-y divide-zinc-800">
+          <div className="divide-y divide-zinc-800/80">
             {workspace.jobs.map((job) => (
               <button
                 key={job.id}
                 type="button"
                 onClick={() => handleOpenJob(job)}
-                className="grid w-full gap-2 py-3 text-left transition hover:bg-zinc-900/60 sm:grid-cols-[1fr_auto_auto] sm:items-center sm:px-2"
+                className="grid w-full gap-2 py-2 text-left transition hover:bg-zinc-900/60 sm:grid-cols-[1fr_auto_auto] sm:items-center sm:px-2"
               >
                 <span className="min-w-0">
-                  <span className="block truncate text-sm text-zinc-200">{job.prompt}</span>
-                  <span className="mt-1 block text-xs text-zinc-500">{job.galleryTitle}</span>
+                  <span className="block truncate text-xs text-zinc-200">{job.prompt}</span>
+                  <span className="mt-0.5 block text-[10px] text-zinc-500">{job.galleryTitle}</span>
                 </span>
-                <span className="text-xs capitalize text-zinc-400">{statusLabel(job.status)}</span>
-                <span className="text-xs text-zinc-500">{new Date(job.createdAt).toLocaleString()}</span>
+                <span className="text-[10px] capitalize text-zinc-400">{statusLabel(job.status)}</span>
+                <span className="text-[10px] text-zinc-500">{new Date(job.createdAt).toLocaleString()}</span>
               </button>
             ))}
           </div>
         ) : (
-          <p className="text-sm text-zinc-500">No edits have been requested yet.</p>
+          <p className="py-2 text-xs text-zinc-500">No edits have been requested yet.</p>
         )}
       </section>
     </div>

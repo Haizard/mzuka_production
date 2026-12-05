@@ -9,6 +9,7 @@ import {
   VideoEditPlanSchema,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { getVideoEditStorageProvider } from "@/lib/video-editor-storage";
 
 const CreateJobSchema = z.object({
@@ -18,14 +19,18 @@ const CreateJobSchema = z.object({
   planningMode: z.enum(["AI", "MANUAL"]).default("AI"),
   prompt: z.string().trim().max(2000).default(""),
   aiProvider: z.enum(["BEDROCK", "GEMINI"]).optional(),
+  visualUnderstanding: z.boolean().default(false),
+  visualProvider: z.enum(["BEDROCK", "GEMINI"]).optional(),
   hasMusicTrack: z.boolean().default(false),
 }).superRefine((data, context) => {
-  if (data.planningMode !== "AI") return;
-  if (data.prompt.length < 10) {
+  if (data.planningMode === "AI" && data.prompt.length < 10) {
     context.addIssue({ code: "custom", path: ["prompt"], message: "Describe the edit in at least 10 characters." });
   }
-  if (!data.aiProvider) {
+  if (data.planningMode === "AI" && !data.aiProvider) {
     context.addIssue({ code: "custom", path: ["aiProvider"], message: "Choose an AI planner." });
+  }
+  if (data.visualUnderstanding && !data.visualProvider) {
+    context.addIssue({ code: "custom", path: ["visualProvider"], message: "Choose a provider for video understanding." });
   }
 });
 
@@ -157,6 +162,13 @@ export async function createVideoEditJobAction(input: unknown) {
       error: `${aiProvider === "GEMINI" ? "Gemini" : "Bedrock"} is not configured on the server.`,
     };
   }
+  const visualProvider = parsed.data.visualUnderstanding ? parsed.data.visualProvider : null;
+  if (visualProvider && !isAiProviderConfigured(visualProvider)) {
+    return {
+      success: false as const,
+      error: `${visualProvider === "GEMINI" ? "Gemini" : "Bedrock"} is not configured for video understanding.`,
+    };
+  }
 
   const videos = await prisma.mediaAsset.findMany({
     where: {
@@ -179,6 +191,8 @@ export async function createVideoEditJobAction(input: unknown) {
         prompt: parsed.data.prompt || "Manual starter cut",
         aiProvider,
         planningMode: parsed.data.planningMode,
+        visualUnderstanding: parsed.data.visualUnderstanding,
+        visualProvider,
         outputStorageProvider: getVideoEditStorageProvider(),
         status: parsed.data.hasMusicTrack ? "AWAITING_UPLOAD" : "QUEUED",
       },
@@ -195,6 +209,8 @@ export async function createVideoEditJobAction(input: unknown) {
           galleryId: gallery.id,
           sourceCount: videos.length,
           planningMode: parsed.data.planningMode,
+          visualUnderstanding: parsed.data.visualUnderstanding,
+          visualProvider,
         },
       },
     });
@@ -385,6 +401,9 @@ export async function createVideoEditBatchAction(input: unknown) {
       sourceAssetIds: true,
       prompt: true,
       outputStorageProvider: true,
+      visualUnderstanding: true,
+      visualProvider: true,
+      visualAnalysis: true,
       sourceDurations: true,
       musicStorageProvider: true,
       musicKey: true,
@@ -437,6 +456,9 @@ export async function createVideoEditBatchAction(input: unknown) {
           sourceAssetIds: sourceAssetIds.data,
           prompt: source.prompt,
           planningMode: "MANUAL",
+          visualUnderstanding: source.visualUnderstanding,
+          visualProvider: source.visualProvider,
+          visualAnalysis: source.visualAnalysis ?? undefined,
           outputStorageProvider: source.outputStorageProvider,
           status: "QUEUED",
           plan,
@@ -531,6 +553,7 @@ export async function getVideoEditJobAction(jobId: string) {
       progress: true,
       error: true,
       plan: true,
+      visualAnalysis: true,
       planCheckpoints: true,
       sourceDurations: true,
       musicKey: true,
@@ -544,6 +567,12 @@ export async function getVideoEditJobAction(jobId: string) {
   const checkpoints = PlanCheckpointsSchema.safeParse(job.planCheckpoints ?? []);
   if (!checkpoints.success) {
     return { success: false as const, error: "Stored timeline checkpoints are invalid." };
+  }
+  const visualAnalysis = job.visualAnalysis === null
+    ? null
+    : VideoVisualAnalysisSchema.safeParse(job.visualAnalysis);
+  if (visualAnalysis && !visualAnalysis.success) {
+    return { success: false as const, error: "Stored video analysis is invalid." };
   }
 
   const sourceDurations = SourceDurationsSchema.safeParse(job.sourceDurations);
@@ -572,6 +601,7 @@ export async function getVideoEditJobAction(jobId: string) {
       progress: job.progress,
       error: job.error,
       plan: job.plan ? VideoEditPlanSchema.parse(job.plan) : null,
+      visualAnalysis: visualAnalysis?.success ? visualAnalysis.data : null,
       checkpoints: checkpoints.data,
       sourceDurations: sourceDurations.success ? sourceDurations.data : null,
       hasMusicTrack: Boolean(job.musicKey),
@@ -673,6 +703,9 @@ export async function createVideoEditRevisionAction(jobId: string) {
       prompt: true,
       aiProvider: true,
       planningMode: true,
+      visualUnderstanding: true,
+      visualProvider: true,
+      visualAnalysis: true,
       outputStorageProvider: true,
       status: true,
       plan: true,
@@ -705,6 +738,9 @@ export async function createVideoEditRevisionAction(jobId: string) {
         prompt: source.prompt,
         aiProvider: source.aiProvider,
         planningMode: source.planningMode,
+        visualUnderstanding: source.visualUnderstanding,
+        visualProvider: source.visualProvider,
+        visualAnalysis: source.visualAnalysis ?? undefined,
         outputStorageProvider: source.outputStorageProvider,
         status: "AWAITING_PLAN_REVIEW",
         progress: 45,
@@ -754,6 +790,9 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
       id: true,
       galleryId: true,
       sourceAssetIds: true,
+      visualUnderstanding: true,
+      visualProvider: true,
+      visualAnalysis: true,
       outputStorageProvider: true,
       status: true,
       plan: true,
@@ -797,6 +836,9 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
         prompt: parsed.data.prompt,
         aiProvider: parsed.data.aiProvider,
         planningMode: "AI",
+        visualUnderstanding: source.visualUnderstanding,
+        visualProvider: source.visualProvider,
+        visualAnalysis: source.visualAnalysis ?? undefined,
         outputStorageProvider: source.outputStorageProvider,
         status: "QUEUED",
         revisionContext: plan,
