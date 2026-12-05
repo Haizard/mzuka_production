@@ -36,6 +36,7 @@ const plan: VideoEditPlan = {
   ],
   videoLayers: [],
   overlays: [],
+  markers: [],
 };
 
 function runFfmpeg(args: string[], acceptFailure = false) {
@@ -97,6 +98,24 @@ describe("video edit plan", () => {
     expect(framePlan.segments[0].endSeconds).toBe(snapSecondsToFrame(1.1, 23.976));
     expect(framePlan.overlays[0].startSeconds).toBe(snapSecondsToFrame(0.1, 23.976));
     expect(framePlan.overlays[0].endSeconds).toBe(snapSecondsToFrame(0.9, 23.976));
+  });
+
+  it("snaps sequence markers and rejects markers outside the finished timeline", () => {
+    const markedPlan = validateVideoEditPlan({
+      ...plan,
+      frameRate: 23.976,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 }],
+      markers: [{ timeSeconds: 1.1, label: "Beat drop" }],
+    }, [2]);
+
+    expect(markedPlan.markers[0]).toEqual({
+      timeSeconds: snapSecondsToFrame(1.1, 23.976),
+      label: "Beat drop",
+    });
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      markers: [{ timeSeconds: 6, label: "Too late" }],
+    }, [8, 3])).toThrow(/Sequence markers must stay within/);
   });
 
   it("renders at the selected project frame rate", () => {

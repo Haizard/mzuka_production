@@ -105,6 +105,10 @@ interface EditPlan {
     endSeconds: number;
     position: "top" | "center" | "bottom";
   }>;
+  markers: Array<{
+    timeSeconds: number;
+    label: string;
+  }>;
 }
 
 interface VideoEditJobDetail {
@@ -218,13 +222,14 @@ export default function AdminVideoEditorPage() {
   };
 
   const resetPlanDraft = useCallback((plan: EditPlan | null, checkpoints: PlanCheckpoint[] = []) => {
-    planRef.current = plan;
-    setEditedPlan(plan);
+    const normalizedPlan = plan ? { ...plan, markers: plan.markers ?? [] } : null;
+    planRef.current = normalizedPlan;
+    setEditedPlan(normalizedPlan);
     planHistoryRef.current = { past: [], future: [] };
     setCanUndo(false);
     setCanRedo(false);
     setPlanCheckpoints(checkpoints);
-    lastSavedPlanRef.current = plan ? JSON.stringify(plan) : null;
+    lastSavedPlanRef.current = normalizedPlan ? JSON.stringify(normalizedPlan) : null;
     setPlanSaveStatus("saved");
   }, []);
 
@@ -606,6 +611,38 @@ export default function AdminVideoEditorPage() {
       }],
     });
     setPageError(null);
+  };
+
+  const addTimelineMarker = (timeSeconds: number) => {
+    const current = planRef.current;
+    const markers = current?.markers ?? [];
+    if (!current || markers.length >= 50) return;
+    updatePlanDraft({
+      ...current,
+      markers: [
+        ...markers,
+        {
+          timeSeconds: snapSecondsToFrame(timeSeconds, current.frameRate),
+          label: `Marker ${markers.length + 1}`,
+        },
+      ],
+    });
+  };
+
+  const renameTimelineMarker = (index: number, label: string) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      markers: (current.markers ?? []).map((marker, markerIndex) =>
+        markerIndex === index ? { ...marker, label } : marker
+      ),
+    } : current);
+  };
+
+  const removeTimelineMarker = (index: number) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      markers: (current.markers ?? []).filter((_, markerIndex) => markerIndex !== index),
+    } : current);
   };
 
   const updateVideoLayer = (
@@ -2130,6 +2167,9 @@ export default function AdminVideoEditorPage() {
             onReorder={reorderSegments}
             onTrim={trimSegment}
             onMoveVideoLayer={(index, timelineStartSeconds) => updateVideoLayer(index, { timelineStartSeconds })}
+            onAddMarker={addTimelineMarker}
+            onRenameMarker={renameTimelineMarker}
+            onRemoveMarker={removeTimelineMarker}
             onSeek={(seconds) => {
               const video = programVideoRef.current;
               if (video) video.currentTime = Math.min(video.duration || seconds, seconds);

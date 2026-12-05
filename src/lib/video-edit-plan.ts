@@ -45,6 +45,10 @@ export const VideoEditPlanSchema = z.object({
     endSeconds: z.number().finite().positive(),
     position: z.enum(["top", "center", "bottom"]),
   }).strict()).max(8).default([]),
+  markers: z.array(z.object({
+    timeSeconds: z.number().finite().min(0),
+    label: z.string().trim().max(80),
+  }).strict()).max(50).default([]),
 }).strict();
 
 export type VideoEditPlan = z.infer<typeof VideoEditPlanSchema>;
@@ -215,6 +219,10 @@ export function validateVideoEditPlan(
       startSeconds: snapSecondsToFrame(overlay.startSeconds, parsedPlan.frameRate),
       endSeconds: snapSecondsToFrame(overlay.endSeconds, parsedPlan.frameRate),
     })),
+    markers: parsedPlan.markers.map((marker) => ({
+      ...marker,
+      timeSeconds: snapSecondsToFrame(marker.timeSeconds, parsedPlan.frameRate),
+    })),
   };
   const segmentDurations: number[] = [];
 
@@ -275,6 +283,12 @@ export function validateVideoEditPlan(
     }
   }
 
+  for (const marker of plan.markers) {
+    if (marker.timeSeconds > outputDuration) {
+      throw new Error("Sequence markers must stay within the rendered video.");
+    }
+  }
+
   return plan;
 }
 
@@ -311,6 +325,7 @@ export function createManualVideoEditPlan(clipDurations: number[]): VideoEditPla
     segments,
     videoLayers: [],
     overlays: [],
+    markers: [],
   }, clipDurations);
 }
 

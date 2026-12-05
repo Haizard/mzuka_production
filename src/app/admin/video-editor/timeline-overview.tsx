@@ -18,6 +18,9 @@ interface TimelineOverviewProps {
   onReorder?: (from: number, to: number) => void;
   onTrim?: (index: number, startSeconds: number, endSeconds: number) => void;
   onMoveVideoLayer?: (index: number, timelineStartSeconds: number) => void;
+  onAddMarker?: (timeSeconds: number) => void;
+  onRenameMarker?: (index: number, label: string) => void;
+  onRemoveMarker?: (index: number) => void;
   onSeek?: (seconds: number) => void;
 }
 
@@ -60,6 +63,9 @@ export function TimelineOverview({
   onReorder,
   onTrim,
   onMoveVideoLayer,
+  onAddMarker,
+  onRenameMarker,
+  onRemoveMarker,
   onSeek,
 }: TimelineOverviewProps) {
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
@@ -68,6 +74,7 @@ export function TimelineOverview({
   const trackRef = useRef<HTMLDivElement>(null);
   const videoLayerTrackRef = useRef<HTMLDivElement>(null);
   const duration = Math.max(0.1, getVideoEditDuration(plan));
+  const markers = plan.markers ?? [];
   const segments = plan.segments.map((segment, index) =>
     trimPreview?.index === index
       ? { ...segment, startSeconds: trimPreview.startSeconds, endSeconds: trimPreview.endSeconds }
@@ -86,6 +93,23 @@ export function TimelineOverview({
     return { start, duration: clipDuration, segment, index };
   });
   const ticks = Array.from({ length: 5 }, (_, index) => duration * index / 4);
+  const markerPins = markers.map((marker, index) => (
+    <button
+      key={`${marker.timeSeconds}-${index}`}
+      type="button"
+      aria-label={`Seek to ${marker.label || `Marker ${index + 1}`}`}
+      title={`${marker.label || `Marker ${index + 1}`} · ${formatTimecode(marker.timeSeconds, plan.frameRate)}`}
+      className="absolute bottom-0 z-10 -translate-x-1/2 px-1 text-[10px] leading-none text-amber-300 hover:text-white"
+      style={{ left: `${(marker.timeSeconds / duration) * 100}%` }}
+      onClick={(event) => {
+        event.stopPropagation();
+        setPlayheadSeconds(marker.timeSeconds);
+        onSeek?.(marker.timeSeconds);
+      }}
+    >
+      ◆
+    </button>
+  ));
 
   const startTrim = (event: PointerEvent<HTMLButtonElement>, index: number, edge: "in" | "out") => {
     if (!editable) return;
@@ -337,50 +361,65 @@ export function TimelineOverview({
             {plan.aspectRatio} · {plan.frameRate} fps · {plan.quality}
           </span>
         </div>
-        <span className="font-mono text-xs text-zinc-400">{formatTimecode(duration, plan.frameRate)}</span>
+        <div className="flex items-center gap-2">
+          {editable && (
+            <button
+              type="button"
+              onClick={() => onAddMarker?.(playheadSeconds)}
+              disabled={markers.length >= 50}
+              className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+            >
+              Add marker
+            </button>
+          )}
+          <span className="font-mono text-xs text-zinc-400">{formatTimecode(duration, plan.frameRate)}</span>
+        </div>
       </header>
 
       <div className="overflow-x-auto p-3">
         <div className="min-w-[700px]">
           <div className="grid grid-cols-[48px_minmax(0,1fr)] items-end gap-2 pb-1">
             <span />
-            <div
-              className="relative h-6 cursor-crosshair border-b border-zinc-600"
-              onClick={(event) => {
-                const bounds = event.currentTarget.getBoundingClientRect();
-                const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-                const time = snapSecondsToFrame(duration * ratio, plan.frameRate);
-                setPlayheadSeconds(time);
-                onSeek?.(time);
-              }}
-              aria-label="Timeline ruler; click to seek the program monitor"
-              role="slider"
-              aria-valuemin={0}
-              aria-valuemax={duration}
-              aria-valuenow={Math.min(duration, playheadSeconds)}
-              tabIndex={0}
-              onKeyDown={(event) => {
-                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                event.preventDefault();
-                const next = event.key === "Home"
-                  ? 0
-                  : event.key === "End"
-                    ? duration
-                    : playheadSeconds + (event.key === "ArrowRight" ? 1 : -1) / getFramesPerSecond(plan.frameRate);
-                const time = snapSecondsToFrame(Math.max(0, Math.min(duration, next)), plan.frameRate);
-                setPlayheadSeconds(time);
-                onSeek?.(time);
-              }}
-            >
-              {ticks.map((tick, index) => (
-                <span
-                  key={index}
-                  className="absolute bottom-1 font-mono text-[10px] text-zinc-500"
-                  style={{ left: `${(tick / duration) * 100}%`, transform: index === 0 ? undefined : "translateX(-50%)" }}
-                >
-                  {formatTimecode(tick, plan.frameRate)}
-                </span>
-              ))}
+            <div className="relative h-8">
+              <div
+                className="relative h-6 cursor-crosshair border-b border-zinc-600"
+                onClick={(event) => {
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
+                  const time = snapSecondsToFrame(duration * ratio, plan.frameRate);
+                  setPlayheadSeconds(time);
+                  onSeek?.(time);
+                }}
+                aria-label="Timeline ruler; click to seek the program monitor"
+                role="slider"
+                aria-valuemin={0}
+                aria-valuemax={duration}
+                aria-valuenow={Math.min(duration, playheadSeconds)}
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  event.preventDefault();
+                  const next = event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? duration
+                      : playheadSeconds + (event.key === "ArrowRight" ? 1 : -1) / getFramesPerSecond(plan.frameRate);
+                  const time = snapSecondsToFrame(Math.max(0, Math.min(duration, next)), plan.frameRate);
+                  setPlayheadSeconds(time);
+                  onSeek?.(time);
+                }}
+              >
+                {ticks.map((tick, index) => (
+                  <span
+                    key={index}
+                    className="absolute bottom-1 font-mono text-[10px] text-zinc-500"
+                    style={{ left: `${(tick / duration) * 100}%`, transform: index === 0 ? undefined : "translateX(-50%)" }}
+                  >
+                    {formatTimecode(tick, plan.frameRate)}
+                  </span>
+                ))}
+              </div>
+              <div className="absolute inset-x-0 bottom-0 h-3">{markerPins}</div>
             </div>
           </div>
 
@@ -441,6 +480,49 @@ export function TimelineOverview({
               </div>
             </div>
           </div>
+
+          {markers.length > 0 && (
+            <div aria-label="Sequence markers" className="mt-2 flex flex-wrap gap-1.5">
+              {markers.map((marker, index) => (
+                <div key={`${marker.timeSeconds}-${index}`} className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/5 px-1.5 py-1">
+                  {editable ? (
+                    <input
+                      aria-label={`Marker ${index + 1} label`}
+                      value={marker.label}
+                      maxLength={80}
+                      onChange={(event) => onRenameMarker?.(index, event.target.value)}
+                      className="w-24 bg-transparent text-[10px] text-amber-100 outline-none"
+                    />
+                  ) : (
+                    <span className="max-w-24 truncate text-[10px] text-amber-100">
+                      {marker.label || `Marker ${index + 1}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPlayheadSeconds(marker.timeSeconds);
+                      onSeek?.(marker.timeSeconds);
+                    }}
+                    className="font-mono text-[9px] text-zinc-400 hover:text-white"
+                    aria-label={`Seek to marker ${index + 1}`}
+                  >
+                    {formatTimecode(marker.timeSeconds, plan.frameRate)}
+                  </button>
+                  {editable && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveMarker?.(index)}
+                      className="px-0.5 text-[10px] text-red-300 hover:text-red-100"
+                      aria-label={`Remove marker ${index + 1}`}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           {editable && (
             <p className="mt-2 text-[10px] text-zinc-500">
