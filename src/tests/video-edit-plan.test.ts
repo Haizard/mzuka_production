@@ -14,6 +14,7 @@ import {
   getVideoEditDuration,
   snapSecondsToFrame,
   snapTransitionToFrame,
+  snapVideoLayerTimelineStart,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -183,6 +184,22 @@ describe("video edit plan", () => {
         position: "top-right",
       }],
     }, [8, 3])).toThrow(/stay within the rendered video/);
+  });
+
+  it("snaps and clamps B-roll timeline moves to valid frame boundaries", () => {
+    const layer = {
+      clipNumber: 1,
+      sourceStartSeconds: 0.5,
+      sourceEndSeconds: 2.5,
+      timelineStartSeconds: 0,
+      speed: 1,
+      scale: 0.3,
+      position: "top-right" as const,
+    };
+
+    expect(snapVideoLayerTimelineStart(layer, 0.567, 5.5, 30)).toBe(0.566667);
+    expect(snapVideoLayerTimelineStart(layer, -2, 5.5, 30)).toBe(0);
+    expect(snapVideoLayerTimelineStart(layer, 9, 5.5, 30)).toBe(3.5);
   });
 
   it("allows exports up to 60 minutes and rejects longer timelines", () => {

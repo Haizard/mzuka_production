@@ -94,6 +94,22 @@ export function snapTransitionToFrame(seconds: number, frameRate: number): numbe
   return Number((frames / exactFrameRate).toFixed(6));
 }
 
+export function snapVideoLayerTimelineStart(
+  layer: VideoEditPlan["videoLayers"][number],
+  requestedStartSeconds: number,
+  outputDurationSeconds: number,
+  frameRate: number
+): number {
+  const layerDuration = (layer.sourceEndSeconds - layer.sourceStartSeconds) / layer.speed;
+  const maximumStart = Math.max(0, outputDurationSeconds - layerDuration);
+  const exactFrameRate = getFramesPerSecond(frameRate);
+  const maximumFrameAlignedStart = Math.floor(maximumStart * exactFrameRate + 1e-6) / exactFrameRate;
+  return Math.min(
+    maximumFrameAlignedStart,
+    Math.max(0, snapSecondsToFrame(requestedStartSeconds, frameRate))
+  );
+}
+
 const OUTPUT_SIZES: Record<
   VideoEditPlan["quality"],
   Record<VideoEditPlan["aspectRatio"], [number, number]>

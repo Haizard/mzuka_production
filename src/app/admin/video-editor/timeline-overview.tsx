@@ -1,10 +1,11 @@
 "use client";
 
-import { useRef, useState, type DragEvent, type PointerEvent } from "react";
+import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent } from "react";
 import {
   getFramesPerSecond,
   getMinimumSegmentDuration,
   getVideoEditDuration,
+  snapVideoLayerTimelineStart,
   snapSecondsToFrame,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -16,6 +17,7 @@ interface TimelineOverviewProps {
   sourceDurations?: number[];
   onReorder?: (from: number, to: number) => void;
   onTrim?: (index: number, startSeconds: number, endSeconds: number) => void;
+  onMoveVideoLayer?: (index: number, timelineStartSeconds: number) => void;
   onSeek?: (seconds: number) => void;
 }
 
@@ -29,6 +31,15 @@ interface TrimPreview {
   initialEnd: number;
   startSeconds: number;
   endSeconds: number;
+}
+
+interface VideoLayerMovePreview {
+  pointerId: number;
+  index: number;
+  startX: number;
+  trackWidth: number;
+  initialStartSeconds: number;
+  timelineStartSeconds: number;
 }
 
 function formatTimecode(seconds: number, frameRate: number) {
@@ -48,11 +59,14 @@ export function TimelineOverview({
   sourceDurations = [],
   onReorder,
   onTrim,
+  onMoveVideoLayer,
   onSeek,
 }: TimelineOverviewProps) {
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
+  const [videoLayerMovePreview, setVideoLayerMovePreview] = useState<VideoLayerMovePreview | null>(null);
   const [playheadSeconds, setPlayheadSeconds] = useState(0);
   const trackRef = useRef<HTMLDivElement>(null);
+  const videoLayerTrackRef = useRef<HTMLDivElement>(null);
   const duration = Math.max(0.1, getVideoEditDuration(plan));
   const segments = plan.segments.map((segment, index) =>
     trimPreview?.index === index
@@ -132,6 +146,68 @@ export function TimelineOverview({
       onTrim?.(trimPreview.index, trimPreview.startSeconds, trimPreview.endSeconds);
     }
     setTrimPreview(null);
+  };
+
+  const startVideoLayerMove = (event: PointerEvent<HTMLDivElement>, index: number) => {
+    if (!editable) return;
+    event.preventDefault();
+    const trackWidth = videoLayerTrackRef.current?.getBoundingClientRect().width ?? 0;
+    const layer = plan.videoLayers[index];
+    if (!layer || trackWidth <= 0) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setVideoLayerMovePreview({
+      pointerId: event.pointerId,
+      index,
+      startX: event.clientX,
+      trackWidth,
+      initialStartSeconds: layer.timelineStartSeconds,
+      timelineStartSeconds: layer.timelineStartSeconds,
+    });
+  };
+
+  const moveVideoLayer = (event: PointerEvent<HTMLDivElement>) => {
+    if (!videoLayerMovePreview || videoLayerMovePreview.pointerId !== event.pointerId) return;
+    const layer = plan.videoLayers[videoLayerMovePreview.index];
+    if (!layer) return;
+    const deltaSeconds = (
+      (event.clientX - videoLayerMovePreview.startX) / videoLayerMovePreview.trackWidth
+    ) * duration;
+    setVideoLayerMovePreview({
+      ...videoLayerMovePreview,
+      timelineStartSeconds: snapVideoLayerTimelineStart(
+        layer,
+        videoLayerMovePreview.initialStartSeconds + deltaSeconds,
+        duration,
+        plan.frameRate
+      ),
+    });
+  };
+
+  const finishVideoLayerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!videoLayerMovePreview || videoLayerMovePreview.pointerId !== event.pointerId) return;
+    if (videoLayerMovePreview.timelineStartSeconds !== videoLayerMovePreview.initialStartSeconds) {
+      onMoveVideoLayer?.(videoLayerMovePreview.index, videoLayerMovePreview.timelineStartSeconds);
+    }
+    setVideoLayerMovePreview(null);
+  };
+
+  const nudgeVideoLayer = (event: KeyboardEvent<HTMLDivElement>, index: number) => {
+    if (!editable || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const layer = plan.videoLayers[index];
+    if (!layer) return;
+    const frameStep = (event.shiftKey ? 10 : 1) / getFramesPerSecond(plan.frameRate);
+    const requestedStart = event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? duration
+        : layer.timelineStartSeconds + (event.key === "ArrowRight" ? frameStep : -frameStep);
+    onMoveVideoLayer?.(index, snapVideoLayerTimelineStart(
+      layer,
+      requestedStart,
+      duration,
+      plan.frameRate
+    ));
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>, targetIndex: number) => {
@@ -216,15 +292,33 @@ export function TimelineOverview({
 
   const videoLayerBars = plan.videoLayers.map((layer, index) => {
     const layerDuration = (layer.sourceEndSeconds - layer.sourceStartSeconds) / layer.speed;
+    const timelineStartSeconds = videoLayerMovePreview?.index === index
+      ? videoLayerMovePreview.timelineStartSeconds
+      : layer.timelineStartSeconds;
+    const maximumStart = Math.max(0, duration - layerDuration);
     return (
       <div
         key={`${index}-${layer.clipNumber}`}
+        role={editable ? "slider" : "img"}
+        aria-label={`B-roll clip ${layer.clipNumber} timeline position`}
+        aria-valuemin={editable ? 0 : undefined}
+        aria-valuemax={editable ? maximumStart : undefined}
+        aria-valuenow={editable ? timelineStartSeconds : undefined}
+        aria-valuetext={editable ? formatTimecode(timelineStartSeconds, plan.frameRate) : undefined}
+        tabIndex={editable ? 0 : undefined}
+        onKeyDown={(event) => nudgeVideoLayer(event, index)}
+        onPointerDown={(event) => startVideoLayerMove(event, index)}
+        onPointerMove={moveVideoLayer}
+        onPointerUp={finishVideoLayerMove}
+        onPointerCancel={() => setVideoLayerMovePreview(null)}
         title={`B-roll clip ${layer.clipNumber} · ${formatTimecode(layer.sourceStartSeconds, plan.frameRate)}–${formatTimecode(layer.sourceEndSeconds, plan.frameRate)} · ${layer.position}`}
-        className="absolute inset-y-1 overflow-hidden rounded border border-violet-300/40 bg-violet-700/70 px-2 text-[10px] text-violet-50"
+        className={`absolute inset-y-1 overflow-hidden rounded border border-violet-300/40 bg-violet-700/70 px-2 text-[10px] text-violet-50 ${
+          editable ? "touch-none select-none cursor-grab active:cursor-grabbing focus:outline-none focus:ring-1 focus:ring-amber-300" : ""
+        }`}
         style={{
-          left: `${(layer.timelineStartSeconds / duration) * 100}%`,
+          left: `${(timelineStartSeconds / duration) * 100}%`,
           width: `${Math.min(
-            100 - (layer.timelineStartSeconds / duration) * 100,
+            100 - (timelineStartSeconds / duration) * 100,
             (layerDuration / duration) * 100
           )}%`,
         }}
@@ -304,7 +398,7 @@ export function TimelineOverview({
             </div>
             <div className="grid grid-cols-[48px_minmax(0,1fr)] items-center gap-2">
               <span className="text-[10px] font-bold text-violet-300">V2</span>
-              <div className="relative h-8 rounded-sm border border-zinc-700 bg-zinc-950/60">
+              <div ref={videoLayerTrackRef} className="relative h-8 rounded-sm border border-zinc-700 bg-zinc-950/60">
                 {videoLayerBars.length > 0 ? videoLayerBars : (
                   <span className="px-2 py-2 text-[10px] text-zinc-600">B-roll / picture-in-picture</span>
                 )}
@@ -350,7 +444,7 @@ export function TimelineOverview({
 
           {editable && (
             <p className="mt-2 text-[10px] text-zinc-500">
-          Drag clips to reorder; drag their edges to trim at frame precision. Click the ruler to seek the program preview.
+              Drag V1 clips to reorder and trim their edges. Drag V2 B-roll to reposition it; focus a layer and use arrow keys to nudge by frames. Click the ruler to seek the program preview.
             </p>
           )}
         </div>

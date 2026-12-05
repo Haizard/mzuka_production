@@ -2129,6 +2129,7 @@ export default function AdminVideoEditorPage() {
             sourceDurations={jobDetail.sourceDurations ?? []}
             onReorder={reorderSegments}
             onTrim={trimSegment}
+            onMoveVideoLayer={(index, timelineStartSeconds) => updateVideoLayer(index, { timelineStartSeconds })}
             onSeek={(seconds) => {
               const video = programVideoRef.current;
               if (video) video.currentTime = Math.min(video.duration || seconds, seconds);
