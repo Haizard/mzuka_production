@@ -28,6 +28,7 @@ export const VideoEditPlanSchema = z.object({
     endSeconds: z.number().finite().positive(),
     speed: z.number().finite().min(0.25).max(2).default(1),
     volume: z.number().finite().min(0).max(2).default(1),
+    hardCutAfter: z.boolean().default(false),
   }).strict()).min(1).max(12),
   videoLayers: z.array(z.object({
     clipNumber: z.number().int().min(1).max(5),
@@ -155,8 +156,69 @@ export function getVideoEditDuration(plan: VideoEditPlan): number {
   );
   const transitionOverlap = plan.transition === "cut"
     ? 0
-    : Math.max(0, plan.segments.length - 1) * plan.transitionDurationSeconds;
+    : plan.segments.slice(0, -1).reduce(
+      (total, segment) => total + (segment.hardCutAfter ? 0 : plan.transitionDurationSeconds),
+      0
+    );
   return segmentDuration - transitionOverlap;
+}
+
+export function getVideoSegmentStartSeconds(plan: VideoEditPlan, index: number): number {
+  if (!Number.isInteger(index) || index < 0 || index >= plan.segments.length) {
+    throw new Error("The requested timeline segment does not exist.");
+  }
+  return plan.segments.slice(0, index).reduce((start, segment) => {
+    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const overlap = plan.transition !== "cut" && !segment.hardCutAfter
+      ? plan.transitionDurationSeconds
+      : 0;
+    return start + duration - overlap;
+  }, 0);
+}
+
+export function splitVideoEditPlanAtTime(plan: VideoEditPlan, requestedTimeSeconds: number): VideoEditPlan {
+  if (plan.segments.length >= 12) {
+    throw new Error("A timeline can contain at most 12 segments.");
+  }
+  const timeSeconds = snapSecondsToFrame(requestedTimeSeconds, plan.frameRate);
+  let segmentIndex = -1;
+  let segmentStart = 0;
+  for (let index = plan.segments.length - 1; index >= 0; index -= 1) {
+    const start = getVideoSegmentStartSeconds(plan, index);
+    const segment = plan.segments[index];
+    if (!segment) continue;
+    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    if (timeSeconds >= start && timeSeconds < start + duration) {
+      segmentIndex = index;
+      segmentStart = start;
+      break;
+    }
+  }
+  const segment = plan.segments[segmentIndex];
+  if (!segment) {
+    throw new Error("Place the playhead inside a clip before splitting.");
+  }
+
+  const splitSourceSeconds = snapSecondsToFrame(
+    segment.startSeconds + (timeSeconds - segmentStart) * segment.speed,
+    plan.frameRate
+  );
+  const minimumDuration = getMinimumSegmentDuration(plan.frameRate);
+  if (
+    splitSourceSeconds - segment.startSeconds < minimumDuration - 1e-6 ||
+    segment.endSeconds - splitSourceSeconds < minimumDuration - 1e-6
+  ) {
+    throw new Error("Move the playhead at least half a second inside the clip before splitting.");
+  }
+
+  const segments = [...plan.segments];
+  segments.splice(
+    segmentIndex,
+    1,
+    { ...segment, endSeconds: splitSourceSeconds, hardCutAfter: true },
+    { ...segment, startSeconds: splitSourceSeconds }
+  );
+  return { ...plan, segments };
 }
 
 export function validateVideoEditPlan(
@@ -257,12 +319,16 @@ export function validateVideoEditPlan(
     throw new Error("Upload a music track before choosing music audio.");
   }
 
-  if (
-    plan.transition !== "cut" &&
-    segmentDurations.length > 1 &&
-    plan.transitionDurationSeconds >= Math.min(...segmentDurations)
-  ) {
-    throw new Error("Transition duration must be shorter than every segment.");
+  if (plan.transition !== "cut") {
+    for (let boundary = 1; boundary < plan.segments.length; boundary += 1) {
+      if (plan.segments[boundary - 1]?.hardCutAfter) continue;
+      if (
+        plan.transitionDurationSeconds >= segmentDurations[boundary - 1] ||
+        plan.transitionDurationSeconds >= segmentDurations[boundary]
+      ) {
+        throw new Error("Transition duration must be shorter than every segment it affects.");
+      }
+    }
   }
 
   const outputDuration = getVideoEditDuration(plan);
@@ -308,6 +374,7 @@ export function createManualVideoEditPlan(clipDurations: number[]): VideoEditPla
       endSeconds: Math.min(duration, 6),
       speed: 1,
       volume: 1,
+      hardCutAfter: false,
     };
   });
 
@@ -405,30 +472,41 @@ export function buildFfmpegArgs(
 
   let videoOutput = "v0";
   let audioOutput = "a0";
-  if (plan.segments.length > 1 && plan.transition === "cut") {
-    const concatInputs = plan.segments.map((_, index) => `[v${index}][a${index}]`).join("");
-    filters.push(`${concatInputs}concat=n=${plan.segments.length}:v=1:a=1[outv][outa]`);
-    videoOutput = "outv";
-    audioOutput = "outa";
-  } else if (plan.segments.length > 1) {
+  if (plan.segments.length > 1) {
     const transition = plan.transition === "fade" ? "fade" : "dissolve";
     let accumulatedDuration = (plan.segments[0].endSeconds - plan.segments[0].startSeconds) / plan.segments[0].speed;
     let currentVideo = "v0";
     let currentAudio = "a0";
     for (let index = 1; index < plan.segments.length; index += 1) {
       const duration = (plan.segments[index].endSeconds - plan.segments[index].startSeconds) / plan.segments[index].speed;
-      const offset = (accumulatedDuration - plan.transitionDurationSeconds).toFixed(3);
-      const videoLabel = `vx${index}`;
-      const audioLabel = `ax${index}`;
-      filters.push(
-        `[${currentVideo}][v${index}]xfade=transition=${transition}:duration=${plan.transitionDurationSeconds}:offset=${offset}[${videoLabel}]`
-      );
-      filters.push(
-        `[${currentAudio}][a${index}]acrossfade=d=${plan.transitionDurationSeconds}:c1=tri:c2=tri[${audioLabel}]`
-      );
-      currentVideo = videoLabel;
-      currentAudio = audioLabel;
-      accumulatedDuration += duration - plan.transitionDurationSeconds;
+      const previousSegment = plan.segments[index - 1];
+      if (plan.transition === "cut" || previousSegment.hardCutAfter) {
+        const concatVideoLabel = `vcr${index}`;
+        const videoLabel = `vc${index}`;
+        const audioLabel = `ac${index}`;
+        filters.push(
+          `[${currentVideo}][${currentAudio}][v${index}][a${index}]concat=n=2:v=1:a=1[${concatVideoLabel}][${audioLabel}]`
+        );
+        filters.push(
+          `[${concatVideoLabel}]settb=${getFfmpegTimebase(plan.frameRate)},setpts=PTS-STARTPTS[${videoLabel}]`
+        );
+        currentVideo = videoLabel;
+        currentAudio = audioLabel;
+        accumulatedDuration += duration;
+      } else {
+        const offset = (accumulatedDuration - plan.transitionDurationSeconds).toFixed(3);
+        const videoLabel = `vx${index}`;
+        const audioLabel = `ax${index}`;
+        filters.push(
+          `[${currentVideo}][v${index}]xfade=transition=${transition}:duration=${plan.transitionDurationSeconds}:offset=${offset}[${videoLabel}]`
+        );
+        filters.push(
+          `[${currentAudio}][a${index}]acrossfade=d=${plan.transitionDurationSeconds}:c1=tri:c2=tri[${audioLabel}]`
+        );
+        currentVideo = videoLabel;
+        currentAudio = audioLabel;
+        accumulatedDuration += duration - plan.transitionDurationSeconds;
+      }
     }
     videoOutput = currentVideo;
     audioOutput = currentAudio;

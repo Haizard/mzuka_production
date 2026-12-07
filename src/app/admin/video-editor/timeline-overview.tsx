@@ -17,6 +17,7 @@ interface TimelineOverviewProps {
   sourceDurations?: number[];
   onReorder?: (from: number, to: number) => void;
   onTrim?: (index: number, startSeconds: number, endSeconds: number) => void;
+  onSplitAtPlayhead?: (timeSeconds: number) => void;
   onMoveVideoLayer?: (index: number, timelineStartSeconds: number) => void;
   onAddMarker?: (timeSeconds: number) => void;
   onRenameMarker?: (index: number, label: string) => void;
@@ -62,6 +63,7 @@ export function TimelineOverview({
   sourceDurations = [],
   onReorder,
   onTrim,
+  onSplitAtPlayhead,
   onMoveVideoLayer,
   onAddMarker,
   onRenameMarker,
@@ -82,14 +84,13 @@ export function TimelineOverview({
   );
   const clips = segments.map((segment, index) => {
     const clipDuration = Math.max(0.1, (segment.endSeconds - segment.startSeconds) / segment.speed);
-    const overlap = index > 0 && plan.transition !== "cut"
-      ? index * plan.transitionDurationSeconds
-      : 0;
-    const elapsedBefore = segments.slice(0, index).reduce(
-      (total, previous) => total + (previous.endSeconds - previous.startSeconds) / previous.speed,
-      0
-    );
-    const start = Math.max(0, elapsedBefore - overlap);
+    const start = segments.slice(0, index).reduce((total, previous) => {
+      const previousDuration = (previous.endSeconds - previous.startSeconds) / previous.speed;
+      const overlap = plan.transition !== "cut" && !previous.hardCutAfter
+        ? plan.transitionDurationSeconds
+        : 0;
+      return total + previousDuration - overlap;
+    }, 0);
     return { start, duration: clipDuration, segment, index };
   });
   const ticks = Array.from({ length: 5 }, (_, index) => duration * index / 4);
@@ -362,6 +363,17 @@ export function TimelineOverview({
           </span>
         </div>
         <div className="flex items-center gap-2">
+          {editable && (
+            <button
+              type="button"
+              onClick={() => onSplitAtPlayhead?.(playheadSeconds)}
+              disabled={plan.segments.length >= 12}
+              className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+              title="Split the V1 clip under the playhead"
+            >
+              Split at playhead
+            </button>
+          )}
           {editable && (
             <button
               type="button"

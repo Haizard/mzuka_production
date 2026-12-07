@@ -40,6 +40,7 @@ import {
   getFramesPerSecond,
   getMinimumSegmentDuration,
   getVideoEditDuration,
+  splitVideoEditPlanAtTime,
   snapSecondsToFrame,
   snapTransitionToFrame,
 } from "@/lib/video-edit-plan";
@@ -89,6 +90,7 @@ interface EditPlan {
     endSeconds: number;
     speed: number;
     volume: number;
+    hardCutAfter: boolean;
   }>;
   videoLayers: Array<{
     clipNumber: number;
@@ -222,7 +224,14 @@ export default function AdminVideoEditorPage() {
   };
 
   const resetPlanDraft = useCallback((plan: EditPlan | null, checkpoints: PlanCheckpoint[] = []) => {
-    const normalizedPlan = plan ? { ...plan, markers: plan.markers ?? [] } : null;
+    const normalizedPlan = plan ? {
+      ...plan,
+      markers: plan.markers ?? [],
+      segments: plan.segments.map((segment) => ({
+        ...segment,
+        hardCutAfter: segment.hardCutAfter ?? false,
+      })),
+    } : null;
     planRef.current = normalizedPlan;
     setEditedPlan(normalizedPlan);
     planHistoryRef.current = { past: [], future: [] };
@@ -571,6 +580,17 @@ export default function AdminVideoEditorPage() {
     updateSegment(index, { startSeconds: start, endSeconds: end });
   };
 
+  const splitSegmentAtPlayhead = (timeSeconds: number) => {
+    const current = planRef.current;
+    if (!current) return;
+    try {
+      updatePlanDraft(splitVideoEditPlanAtTime(current, timeSeconds));
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not split the timeline clip.");
+    }
+  };
+
   const addSegment = () => {
     if (!editedPlan || !jobDetail?.sourceDurations?.length || editedPlan.segments.length >= 12) return;
     const endSeconds = Math.min(5, jobDetail.sourceDurations[0]);
@@ -580,7 +600,14 @@ export default function AdminVideoEditorPage() {
     }
     updatePlanDraft({
       ...editedPlan,
-      segments: [...editedPlan.segments, { clipNumber: 1, startSeconds: 0, endSeconds, speed: 1, volume: 1 }],
+      segments: [...editedPlan.segments, {
+        clipNumber: 1,
+        startSeconds: 0,
+        endSeconds,
+        speed: 1,
+        volume: 1,
+        hardCutAfter: false,
+      }],
     });
     setPageError(null);
   };
@@ -1749,6 +1776,19 @@ export default function AdminVideoEditorPage() {
                                   className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                                 />
                               </label>
+                              {index < editedPlan.segments.length - 1 && editedPlan.transition !== "cut" && (
+                                <label className="col-span-4 flex items-center gap-2 text-[10px] text-zinc-400">
+                                  <input
+                                    type="checkbox"
+                                    checked={segment.hardCutAfter}
+                                    onChange={(event) => updateSegment(index, {
+                                      hardCutAfter: event.currentTarget.checked,
+                                    })}
+                                    className="accent-amber-500"
+                                  />
+                                  Hard cut after this clip
+                                </label>
+                              )}
                             </div>
                             <div className="flex items-center justify-end gap-1">
                               <button type="button" aria-label={`Move segment ${index + 1} up`} onClick={() => moveSegment(index, -1)} disabled={index === 0} className="rounded p-1.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30">
@@ -2166,6 +2206,7 @@ export default function AdminVideoEditorPage() {
             sourceDurations={jobDetail.sourceDurations ?? []}
             onReorder={reorderSegments}
             onTrim={trimSegment}
+            onSplitAtPlayhead={splitSegmentAtPlayhead}
             onMoveVideoLayer={(index, timelineStartSeconds) => updateVideoLayer(index, { timelineStartSeconds })}
             onAddMarker={addTimelineMarker}
             onRenameMarker={renameTimelineMarker}

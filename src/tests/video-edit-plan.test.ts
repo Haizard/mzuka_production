@@ -15,6 +15,7 @@ import {
   snapSecondsToFrame,
   snapTransitionToFrame,
   snapVideoLayerTimelineStart,
+  splitVideoEditPlanAtTime,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -31,8 +32,8 @@ const plan: VideoEditPlan = {
   transition: "cut",
   transitionDurationSeconds: 0.3,
   segments: [
-    { clipNumber: 1, startSeconds: 1, endSeconds: 4, speed: 1, volume: 1 },
-    { clipNumber: 2, startSeconds: 0, endSeconds: 2.5, speed: 1, volume: 1 },
+    { clipNumber: 1, startSeconds: 1, endSeconds: 4, speed: 1, volume: 1, hardCutAfter: false },
+    { clipNumber: 2, startSeconds: 0, endSeconds: 2.5, speed: 1, volume: 1, hardCutAfter: false },
   ],
   videoLayers: [],
   overlays: [],
@@ -52,7 +53,7 @@ function runFfmpeg(args: string[], acceptFailure = false) {
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0 || acceptFailure) resolve(stderr);
-      else reject(new Error(`FFmpeg exited with code ${code}.`));
+      else reject(new Error(`FFmpeg exited with code ${code}: ${stderr}`));
     });
   });
 }
@@ -62,9 +63,9 @@ describe("video edit plan", () => {
     const starter = createManualVideoEditPlan([3.5, 12, 0.75]);
 
     expect(starter.segments).toEqual([
-      { clipNumber: 1, startSeconds: 0, endSeconds: 3.5, speed: 1, volume: 1 },
-      { clipNumber: 2, startSeconds: 0, endSeconds: 6, speed: 1, volume: 1 },
-      { clipNumber: 3, startSeconds: 0, endSeconds: 22 / 30, speed: 1, volume: 1 },
+      { clipNumber: 1, startSeconds: 0, endSeconds: 3.5, speed: 1, volume: 1, hardCutAfter: false },
+      { clipNumber: 2, startSeconds: 0, endSeconds: 6, speed: 1, volume: 1, hardCutAfter: false },
+      { clipNumber: 3, startSeconds: 0, endSeconds: 22 / 30, speed: 1, volume: 1, hardCutAfter: false },
     ]);
     expect(getVideoEditDuration(starter)).toBe(3.5 + 6 + 22 / 30);
     expect(() => createManualVideoEditPlan([0.3])).toThrow(/at least 0.5 seconds/);
@@ -155,12 +156,36 @@ describe("video edit plan", () => {
     const editedPlan = {
       ...plan,
       segments: [
-        { clipNumber: 2, startSeconds: 0.5, endSeconds: 2.5, speed: 1, volume: 1 },
-        { clipNumber: 1, startSeconds: 2, endSeconds: 5, speed: 1, volume: 1 },
+        { clipNumber: 2, startSeconds: 0.5, endSeconds: 2.5, speed: 1, volume: 1, hardCutAfter: false },
+        { clipNumber: 1, startSeconds: 2, endSeconds: 5, speed: 1, volume: 1, hardCutAfter: false },
       ],
     };
 
     expect(validateVideoEditPlan(editedPlan, [8, 3])).toEqual(editedPlan);
+  });
+
+  it("splits a clip at the playhead without changing existing transitions", () => {
+    const transitionedPlan = validateVideoEditPlan({
+      ...plan,
+      transition: "dissolve",
+      transitionDurationSeconds: 0.3,
+    }, [8, 3]);
+    const splitPlan = splitVideoEditPlanAtTime(transitionedPlan, 2.5);
+
+    expect(splitPlan.segments).toEqual([
+      { ...transitionedPlan.segments[0], endSeconds: 3.5, hardCutAfter: true },
+      { ...transitionedPlan.segments[0], startSeconds: 3.5 },
+      transitionedPlan.segments[1],
+    ]);
+    expect(getVideoEditDuration(splitPlan)).toBeCloseTo(getVideoEditDuration(transitionedPlan));
+    const args = buildFfmpegArgs(splitPlan, ["/tmp/clip-a.mp4", "/tmp/clip-b.mp4"], [false, false], "/tmp/split.mp4");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    expect(graph).toContain("concat=n=2:v=1:a=1");
+    expect(graph).toContain("xfade=transition=dissolve");
+  });
+
+  it("rejects splits too close to either clip edge", () => {
+    expect(() => splitVideoEditPlanAtTime(plan, 0.1)).toThrow(/at least half a second/);
   });
 
   it("validates B-roll source ranges and timeline placement", () => {
@@ -464,7 +489,7 @@ describe("video edit plan", () => {
         musicPath,
       ]);
 
-      const renderPlan = validateVideoEditPlan({
+      const baseRenderPlan = validateVideoEditPlan({
         ...plan,
         style: "natural",
         transition: "dissolve",
@@ -486,6 +511,7 @@ describe("video edit plan", () => {
         }],
         overlays: [{ text: "Muzuka Gilbert", startSeconds: 0, endSeconds: 1, position: "bottom" }],
       }, [2, 2], { hasMusicTrack: true });
+      const renderPlan = splitVideoEditPlanAtTime(baseRenderPlan, 0.8);
       const overlayPath = join(workspace, "title.png");
       await sharp(Buffer.from(buildTextOverlaySvg(
         renderPlan.overlays[0].text,
