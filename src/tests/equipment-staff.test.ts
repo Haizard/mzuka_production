@@ -19,14 +19,21 @@ function hashPwd(p: string) {
 }
 
 // Track created test IDs for cleanup
-const cleanup: { users: string[]; categories: string[]; items: string[]; assignments: string[]; returns: string[] } = {
-  users: [], categories: [], items: [], assignments: [], returns: [],
+const cleanup: {
+  users: string[]; categories: string[]; items: string[]; assignments: string[]; returns: string[];
+  bookings: string[]; projects: string[]; tasks: string[];
+} = {
+  users: [], categories: [], items: [], assignments: [], returns: [], bookings: [], projects: [], tasks: [],
 };
 
 afterAll(async () => {
-  // Clean up in dependency order
+  // Clean up in dependency order. Bookings must go before their client user:
+  // Booking_clientId_fkey is ON DELETE RESTRICT.
   if (cleanup.returns.length)     await prisma.equipmentReturn.deleteMany({ where: { id: { in: cleanup.returns } } });
   if (cleanup.assignments.length) await prisma.equipmentAssignment.deleteMany({ where: { id: { in: cleanup.assignments } } });
+  if (cleanup.tasks.length)       await prisma.projectTask.deleteMany({ where: { id: { in: cleanup.tasks } } });
+  if (cleanup.projects.length)    await prisma.project.deleteMany({ where: { id: { in: cleanup.projects } } });
+  if (cleanup.bookings.length)    await prisma.booking.deleteMany({ where: { id: { in: cleanup.bookings } } });
   if (cleanup.items.length)       await prisma.equipmentItem.deleteMany({ where: { id: { in: cleanup.items } } });
   if (cleanup.categories.length)  await prisma.equipmentCategory.deleteMany({ where: { id: { in: cleanup.categories } } });
   if (cleanup.users.length)       await prisma.user.deleteMany({ where: { id: { in: cleanup.users } } });
@@ -267,12 +274,15 @@ describe("Equipment assignment and return flow", () => {
       const booking = await prisma.booking.create({
         data: { id: cuid(), clientId: client.id, title: "E2E Test Booking", serviceType: "Photography", scheduledAt: new Date() },
       });
+      cleanup.bookings.push(booking.id);
 
       const project = await prisma.project.create({ data: { id: cuid(), bookingId: booking.id, stage: "SHOOTING" } });
+      cleanup.projects.push(project.id);
 
       const task = await prisma.projectTask.create({
         data: { id: cuid(), projectId: project.id, title: "E2E Test Task", assigneeId: photographer.id },
       });
+      cleanup.tasks.push(task.id);
       taskId = task.id;
     }
 

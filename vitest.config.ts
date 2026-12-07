@@ -11,6 +11,9 @@ export default defineConfig({
     sequence: {
       concurrent: false,
     },
+    // .migration-backup is a stale full copy of the project; collecting its tests
+    // would run duplicate suites against the live database.
+    exclude: ["**/node_modules/**", "**/.next/**", "**/.migration-backup/**", "**/filmcraft-main/**"],
   },
   resolve: {
     alias: {
