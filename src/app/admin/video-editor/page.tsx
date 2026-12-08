@@ -260,7 +260,7 @@ interface EditPlan {
     shadow?: boolean;
   }>;
   shapes?: Array<{
-    kind: "rect" | "ellipse" | "polygon";
+    kind: "rect" | "ellipse" | "polygon" | "path";
     x?: number;
     y?: number;
     width?: number;
@@ -3467,7 +3467,8 @@ export default function AdminVideoEditorPage() {
                                 >
                                   <option value="rect">Rectangle</option>
                                   <option value="ellipse">Ellipse</option>
-                                  <option value="polygon">Polygon</option>
+                                                                     <option value="polygon">Polygon</option>
+                                   <option value="path">SVG path</option>
                                 </select>
                               </label>
                               {(["x", "y", "width", "height"] as const).map((key) => (

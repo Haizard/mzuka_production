@@ -1123,7 +1123,7 @@ export const VideoEditPlanSchema = z.object({
     shadow: z.boolean().optional(),
   }).strict()).max(8).default([]),
   shapes: z.array(z.object({
-    kind: z.enum(["rect", "ellipse", "polygon"]),
+    kind: z.enum(["rect", "ellipse", "polygon", "path"]),
     x: z.number().finite().min(0).max(1).optional(),
     y: z.number().finite().min(0).max(1).optional(),
     width: z.number().finite().min(0.01).max(1).optional(),
@@ -1132,6 +1132,7 @@ export const VideoEditPlanSchema = z.object({
       x: z.number().finite().min(0).max(1),
       y: z.number().finite().min(0).max(1),
     })).min(3).max(24).optional(),
+    path: z.string().trim().min(1).max(4000).optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
     opacity: z.number().finite().min(0).max(1).default(1),
     rotation: z.number().finite().min(-180).max(180).default(0),
@@ -1140,7 +1141,9 @@ export const VideoEditPlanSchema = z.object({
   }).strict().refine((shape) =>
     shape.kind === "polygon"
       ? Array.isArray(shape.points) && shape.points.length >= 3
-      : shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined,
+      : shape.kind === "path"
+        ? typeof shape.path === "string" && shape.path.length > 0
+        : shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined,
     { message: "Shape geometry is incomplete for its kind." }
   )).max(8).optional(),
   markers: z.array(z.object({
@@ -1824,12 +1827,13 @@ export function buildTextOverlaySvg(
 /** Builds a transparent shape plate (rect or ellipse) for the timeline. */
 export function buildShapeOverlaySvg(
   shape: {
-    kind: "rect" | "ellipse" | "polygon";
+    kind: "rect" | "ellipse" | "polygon" | "path";
     x?: number;
     y?: number;
     width?: number;
     height?: number;
     points?: Array<{ x: number; y: number }>;
+    path?: string;
     color: string;
     opacity: number;
     rotation: number;
@@ -1839,6 +1843,13 @@ export function buildShapeOverlaySvg(
 ): string {
   const [width, height] = getOutputSize(aspectRatio, quality);
   const fill = `fill="${shape.color}" fill-opacity="${shape.opacity.toFixed(3)}"`;
+  if (shape.kind === "path" && shape.path) {
+    const transform = Math.abs(shape.rotation) > 1e-6
+      ? ` transform="scale(${width},${height}) rotate(${shape.rotation.toFixed(1)})"`
+      : ` transform="scale(${width},${height})"`;
+    const element = `<path d="${shape.path}" ${fill}${transform}/>`;
+    return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${element}</svg>`;
+  }
   if (shape.kind === "polygon" && shape.points && shape.points.length >= 3) {
     const scaledPoints = shape.points.map((point) => `${(point.x * width).toFixed(2)},${(point.y * height).toFixed(2)}`).join(" ");
     const xs = shape.points.map((point) => point.x * width);

@@ -242,7 +242,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "shape.add",
     "Add a rectangle or ellipse plate under the title cards.",
     z.object({
-      kind: z.enum(["rect", "ellipse", "polygon"]).default("rect"),
+      kind: z.enum(["rect", "ellipse", "polygon", "path"]).default("rect"),
       x: z.number().finite().min(0).max(1).optional(),
       y: z.number().finite().min(0).max(1).optional(),
       width: z.number().finite().min(0.01).max(1).optional(),
