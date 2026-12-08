@@ -34,6 +34,19 @@ import {
   saveVideoEditPlanDraftAction,
   submitVideoEditPlanAction,
 } from "./actions";
+import {
+  DEFAULT_VIDEO_EDITOR_LAYOUT,
+  LAYOUT_STORAGE_KEY,
+  VIDEO_EDITOR_PANELS,
+  VIDEO_EDITOR_WORKSPACES,
+  getWorkspaceLayout,
+  isPanelVisible,
+  parseStoredVideoEditorLayout,
+  serializeVideoEditorLayout,
+  toggleVideoEditorPanel,
+  type VideoEditorLayout,
+  type VideoEditorPanelId,
+} from "@/lib/video-editor-workspaces";
 import { AudioMixer } from "./audio-mixer";
 import { ColorGrading } from "./color-grading";
 import { LoudnessMeter } from "./loudness-meter";
@@ -400,6 +413,7 @@ export default function AdminVideoEditorPage() {
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [trackSources, setTrackSources] = useState<Record<string, number>>({});
   const [pageError, setPageError] = useState<string | null>(null);
+  const [editorLayout, setEditorLayout] = useState<VideoEditorLayout>(DEFAULT_VIDEO_EDITOR_LAYOUT);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
@@ -417,6 +431,25 @@ export default function AdminVideoEditorPage() {
   const programVideoRef = useRef<HTMLVideoElement>(null);
   const planHistoryRef = useRef<{ past: EditPlan[]; future: EditPlan[] }>({ past: [], future: [] });
   const lastSavedPlanRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      setEditorLayout(parseStoredVideoEditorLayout(window.localStorage.getItem(LAYOUT_STORAGE_KEY)));
+    } catch {
+      // Storage can be unavailable; the default workspace still applies.
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, serializeVideoEditorLayout(editorLayout));
+    } catch {
+      // Keep the in-memory layout when persistence is blocked.
+    }
+  }, [editorLayout]);
+
+  const panelClass = (panelId: VideoEditorPanelId, base: string) =>
+    isPanelVisible(editorLayout, panelId) ? base : `${base} hidden`;
   const autosaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const activeJobIdRef = useRef<string | null>(null);
 
@@ -1729,6 +1762,48 @@ export default function AdminVideoEditorPage() {
         <span className="text-[10px] uppercase tracking-wide text-zinc-500">Assembly</span>
       </header>
 
+      <div className="flex flex-wrap items-center gap-2 border border-zinc-700 bg-[#202020] px-2 py-1.5 text-[11px]">
+        <span className="text-zinc-500">Workspace</span>
+        {VIDEO_EDITOR_WORKSPACES.map((workspace) => (
+          <button
+            key={workspace.id}
+            type="button"
+            onClick={() => setEditorLayout(getWorkspaceLayout(workspace.id))}
+            aria-pressed={editorLayout.workspace === workspace.id}
+            title={workspace.description}
+            className={`rounded px-2 py-1 ${
+              editorLayout.workspace === workspace.id
+                ? "bg-sky-500/20 text-sky-200"
+                : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+            }`}
+          >
+            {workspace.label}
+          </button>
+        ))}
+        <details className="relative ml-auto">
+          <summary className="cursor-pointer rounded px-2 py-1 text-zinc-400 hover:text-white">
+            Panels
+          </summary>
+          <div className="absolute right-0 z-20 mt-1 w-60 space-y-1 rounded border border-zinc-700 bg-[#1d1d1d] p-2 shadow-lg">
+            {VIDEO_EDITOR_PANELS.map((panel) => (
+              <label key={panel.id} className="flex items-center gap-2 text-zinc-300">
+                <input
+                  type="checkbox"
+                  checked={isPanelVisible(editorLayout, panel.id)}
+                  disabled={panel.id === "monitor"}
+                  onChange={() => setEditorLayout((current) => toggleVideoEditorPanel(current, panel.id))}
+                  className="accent-sky-500"
+                />
+                <span>{panel.label}</span>
+              </label>
+            ))}
+            <p className="pt-1 text-[10px] text-zinc-500">
+              Hidden panels keep their state and reappear exactly as they were.
+            </p>
+          </div>
+        </details>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-700 px-1 pb-2">
         <div>
           <h1 className="text-sm font-semibold text-white">AI editing workspace</h1>
@@ -1751,7 +1826,7 @@ export default function AdminVideoEditorPage() {
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
-          className="space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4"
+          className={panelClass("media", "space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4")}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Project media</h2>
@@ -1838,7 +1913,7 @@ export default function AdminVideoEditorPage() {
           </div>
         </section>
 
-        <section className="space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-3 xl:row-start-1">
+        <section className={panelClass("inspector", "space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-3 xl:row-start-1")}>
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Film className="h-4 w-4 text-amber-400" /> AI Inspector
           </div>
@@ -1979,7 +2054,7 @@ export default function AdminVideoEditorPage() {
 
         <section
           aria-label="Program monitor and edit timeline"
-          className="space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-2 xl:row-start-1 scroll-mt-4"
+          className={panelClass("monitor", "space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-2 xl:row-start-1 scroll-mt-4")}
         >
           <div className="flex items-center justify-between">
             <div>
@@ -4207,7 +4282,7 @@ export default function AdminVideoEditorPage() {
       <section
         id="video-timeline"
         aria-label="Sequence timeline"
-        className="scroll-mt-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3"
+        className={panelClass("timeline", "scroll-mt-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")}
       >
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Timeline</h2>
@@ -4241,7 +4316,7 @@ export default function AdminVideoEditorPage() {
         )}
       </section>
 
-      <section className="rounded-md border border-zinc-700 bg-[#1d1d1d] p-3">
+      <section className={panelClass("recent", "rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")}>
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Recent projects</h2>
           <span className="text-[10px] text-zinc-500">{workspace?.jobs.length ?? 0} recent</span>
