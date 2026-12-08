@@ -320,6 +320,26 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "marker.update",
+    "Move or relabel an existing marker.",
+    z.object({
+      index: z.number().int().min(0).max(49),
+      timeSeconds: z.number().finite().min(0).optional(),
+      label: z.string().trim().max(80).optional(),
+    }).strict(),
+    (plan, params) => {
+      const marker = plan.markers[params.index];
+      if (!marker) throw new Error(`Marker ${params.index + 1} does not exist.`);
+      const { index, ...patch } = params;
+      return {
+        ...plan,
+        markers: plan.markers.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, ...patch } : item
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "export.range",
     "Render only part of the finished timeline.",
     z.object({
