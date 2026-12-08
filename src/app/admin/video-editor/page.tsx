@@ -228,6 +228,31 @@ interface EditPlan {
     startSeconds: number;
     endSeconds: number;
     position: "top" | "center" | "bottom";
+    fontFamily?: "sans" | "serif" | "mono";
+    fontSizeRatio?: number;
+    fontWeight?: 400 | 600 | 700 | 900;
+    color?: string;
+    uppercase?: boolean;
+    align?: "left" | "center" | "right";
+    offsetX?: number;
+    offsetY?: number;
+    outlineColor?: string;
+    outlineWidth?: number;
+    backgroundColor?: string;
+    backgroundOpacity?: number;
+    shadow?: boolean;
+  }>;
+  shapes?: Array<{
+    kind: "rect" | "ellipse";
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color: string;
+    opacity: number;
+    rotation: number;
+    startSeconds: number;
+    endSeconds: number;
   }>;
   markers: Array<{
     timeSeconds: number;
@@ -827,6 +852,46 @@ export default function AdminVideoEditorPage() {
       overlays: current.overlays.map((overlay, overlayIndex) =>
         overlayIndex === index ? { ...overlay, ...patch } : overlay
       ),
+    } : current);
+  };
+
+  const updateShape = (index: number, patch: Partial<NonNullable<EditPlan["shapes"]>[number]>) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      shapes: (current.shapes ?? []).map((shape, shapeIndex) =>
+        shapeIndex === index ? { ...shape, ...patch } : shape
+      ),
+    } : current);
+  };
+
+  const addShape = () => {
+    const current = planRef.current;
+    if (!current) return;
+    const shapes = current.shapes ?? [];
+    if (shapes.length >= 8) return;
+    const duration = getVideoEditDuration(current);
+    updatePlanDraft({
+      ...current,
+      shapes: [...shapes, {
+        kind: "rect",
+        x: 0.1,
+        y: 0.62,
+        width: 0.4,
+        height: 0.14,
+        color: "#000000",
+        opacity: 0.5,
+        rotation: 0,
+        startSeconds: 0,
+        endSeconds: Math.min(3, duration),
+      }],
+    });
+    setPageError(null);
+  };
+
+  const removeShape = (index: number) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      shapes: (current.shapes ?? []).filter((_, shapeIndex) => shapeIndex !== index),
     } : current);
   };
 
@@ -2950,7 +3015,8 @@ export default function AdminVideoEditorPage() {
                           </button>
                         </div>
                         {editedPlan.overlays.map((overlay, index) => (
-                          <div key={index} className="grid gap-2 sm:grid-cols-[minmax(120px,1fr)_75px_75px_100px_auto]">
+                          <div key={index} className="space-y-1 rounded border border-zinc-800 bg-zinc-950/40 p-2">
+                          <div className="grid gap-2 sm:grid-cols-[minmax(120px,1fr)_75px_75px_100px_auto]">
                             <input
                               type="text"
                               maxLength={120}
@@ -3009,7 +3075,290 @@ export default function AdminVideoEditorPage() {
                               <Trash2 className="h-4 w-4" />
                             </button>
                           </div>
+                            <details className="text-[10px] text-zinc-400">
+                              <summary className="cursor-pointer text-zinc-500">Style</summary>
+                              <div className="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                <label className="space-y-0.5">
+                                  <span>Font</span>
+                                  <select
+                                    value={overlay.fontFamily ?? "sans"}
+                                    onChange={(event) => updateOverlay(index, {
+                                      fontFamily: event.target.value as "sans" | "serif" | "mono",
+                                    })}
+                                    aria-label={`Title font ${index + 1}`}
+                                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-white"
+                                  >
+                                    <option value="sans">Sans</option>
+                                    <option value="serif">Serif</option>
+                                    <option value="mono">Mono</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Weight</span>
+                                  <select
+                                    value={overlay.fontWeight ?? 600}
+                                    onChange={(event) => updateOverlay(index, {
+                                      fontWeight: Number(event.target.value) as 400 | 600 | 700 | 900,
+                                    })}
+                                    aria-label={`Title weight ${index + 1}`}
+                                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-white"
+                                  >
+                                    <option value={400}>Regular</option>
+                                    <option value={600}>Semibold</option>
+                                    <option value={700}>Bold</option>
+                                    <option value={900}>Black</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Size {Math.round((overlay.fontSizeRatio ?? 0.055) * 1000) / 10}%</span>
+                                  <input
+                                    type="range"
+                                    min={0.02}
+                                    max={0.12}
+                                    step={0.005}
+                                    value={overlay.fontSizeRatio ?? 0.055}
+                                    onChange={(event) => updateOverlay(index, { fontSizeRatio: Number(event.target.value) })}
+                                    aria-label={`Title size ${index + 1}`}
+                                    className="w-full accent-amber-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Align</span>
+                                  <select
+                                    value={overlay.align ?? "center"}
+                                    onChange={(event) => updateOverlay(index, {
+                                      align: event.target.value as "left" | "center" | "right",
+                                    })}
+                                    aria-label={`Title align ${index + 1}`}
+                                    className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-white"
+                                  >
+                                    <option value="left">Left</option>
+                                    <option value="center">Center</option>
+                                    <option value="right">Right</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Text color</span>
+                                  <input
+                                    type="color"
+                                    value={overlay.color ?? "#ffffff"}
+                                    onChange={(event) => updateOverlay(index, { color: event.target.value })}
+                                    aria-label={`Title color ${index + 1}`}
+                                    className="h-7 w-full rounded border border-zinc-700 bg-zinc-950"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Outline</span>
+                                  <div className="flex gap-1">
+                                    <input
+                                      type="color"
+                                      value={overlay.outlineColor ?? "#000000"}
+                                      onChange={(event) => updateOverlay(index, { outlineColor: event.target.value })}
+                                      aria-label={`Title outline color ${index + 1}`}
+                                      className="h-7 w-10 rounded border border-zinc-700 bg-zinc-950"
+                                    />
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={6}
+                                      step={0.5}
+                                      value={overlay.outlineWidth ?? 0}
+                                      onChange={(event) => updateOverlay(index, { outlineWidth: Number(event.target.value) })}
+                                      aria-label={`Title outline width ${index + 1}`}
+                                      className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-white"
+                                    />
+                                  </div>
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Plate</span>
+                                  <div className="flex gap-1">
+                                    <input
+                                      type="color"
+                                      value={overlay.backgroundColor ?? "#000000"}
+                                      onChange={(event) => updateOverlay(index, { backgroundColor: event.target.value })}
+                                      aria-label={`Title plate color ${index + 1}`}
+                                      className="h-7 w-10 rounded border border-zinc-700 bg-zinc-950"
+                                    />
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={1}
+                                      step={0.05}
+                                      value={overlay.backgroundOpacity ?? 0.5}
+                                      onChange={(event) => updateOverlay(index, { backgroundOpacity: Number(event.target.value) })}
+                                      aria-label={`Title plate opacity ${index + 1}`}
+                                      className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-white"
+                                    />
+                                  </div>
+                                </label>
+                                <label className="flex items-center gap-1 pt-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={overlay.uppercase ?? false}
+                                    onChange={(event) => updateOverlay(index, { uppercase: event.target.checked })}
+                                    className="accent-amber-500"
+                                  />
+                                  Uppercase
+                                </label>
+                                <label className="flex items-center gap-1 pt-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={overlay.shadow ?? false}
+                                    onChange={(event) => updateOverlay(index, { shadow: event.target.checked })}
+                                    className="accent-amber-500"
+                                  />
+                                  Shadow
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Offset X</span>
+                                  <input
+                                    type="range"
+                                    min={-0.4}
+                                    max={0.4}
+                                    step={0.01}
+                                    value={overlay.offsetX ?? 0}
+                                    onChange={(event) => updateOverlay(index, { offsetX: Number(event.target.value) })}
+                                    aria-label={`Title horizontal offset ${index + 1}`}
+                                    className="w-full accent-amber-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Offset Y</span>
+                                  <input
+                                    type="range"
+                                    min={-0.4}
+                                    max={0.4}
+                                    step={0.01}
+                                    value={overlay.offsetY ?? 0}
+                                    onChange={(event) => updateOverlay(index, { offsetY: Number(event.target.value) })}
+                                    aria-label={`Title vertical offset ${index + 1}`}
+                                    className="w-full accent-amber-500"
+                                  />
+                                </label>
+                              </div>
+                            </details>
+                          </div>
                         ))}
+                        <div className="space-y-2 border-t border-zinc-800 pt-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h4 className="text-xs font-medium text-zinc-300">Shapes</h4>
+                              <p className="mt-0.5 text-[10px] text-zinc-500">
+                                Rectangle and ellipse plates for lower thirds, bars and highlight blocks.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={addShape}
+                              disabled={(editedPlan.shapes ?? []).length >= 8}
+                              className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Add shape
+                            </button>
+                          </div>
+                          {(editedPlan.shapes ?? []).map((shape, index) => (
+                            <div
+                              key={index}
+                              className="grid gap-2 rounded border border-zinc-800 bg-zinc-950/50 p-2 sm:grid-cols-3 xl:grid-cols-6"
+                            >
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>Kind</span>
+                                <select
+                                  value={shape.kind}
+                                  onChange={(event) => updateShape(index, { kind: event.target.value as "rect" | "ellipse" })}
+                                  aria-label={`Shape ${index + 1} kind`}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-1 text-[10px] text-white"
+                                >
+                                  <option value="rect">Rectangle</option>
+                                  <option value="ellipse">Ellipse</option>
+                                </select>
+                              </label>
+                              {(["x", "y", "width", "height"] as const).map((key) => (
+                                <label key={key} className="space-y-0.5 text-[9px] text-zinc-500">
+                                  <span>{key === "width" ? "Width" : key === "height" ? "Height" : key.toUpperCase()}</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={1}
+                                    step={0.01}
+                                    value={shape[key]}
+                                    onChange={(event) => updateShape(index, { [key]: Number(event.target.value) } as Partial<NonNullable<EditPlan["shapes"]>[number]>)}
+                                    aria-label={`Shape ${index + 1} ${key}`}
+                                    className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                  />
+                                </label>
+                              ))}
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>Opacity</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  value={shape.opacity}
+                                  onChange={(event) => updateShape(index, { opacity: Number(event.target.value) })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                />
+                              </label>
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>Color</span>
+                                <input
+                                  type="color"
+                                  value={shape.color}
+                                  onChange={(event) => updateShape(index, { color: event.target.value })}
+                                  aria-label={`Shape ${index + 1} color`}
+                                  className="h-7 w-full rounded border border-zinc-700 bg-zinc-950"
+                                />
+                              </label>
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>Rotation</span>
+                                <input
+                                  type="number"
+                                  min={-180}
+                                  max={180}
+                                  step={1}
+                                  value={shape.rotation}
+                                  onChange={(event) => updateShape(index, { rotation: Number(event.target.value) })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                />
+                              </label>
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>Start</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={shape.startSeconds}
+                                  onChange={(event) => updateShape(index, {
+                                    startSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                />
+                              </label>
+                              <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                <span>End</span>
+                                <input
+                                  type="number"
+                                  min={0.1}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={shape.endSeconds}
+                                  onChange={(event) => updateShape(index, {
+                                    endSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                  })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => removeShape(index)}
+                                aria-label={`Remove shape ${index + 1}`}
+                                className="self-end justify-self-end rounded p-1.5 text-red-300 hover:bg-zinc-800"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
                         {editedPlan.overlays.length > 0 && (
                           <p className="text-xs text-zinc-500">Each text overlay has a maximum of 120 characters. Times are measured on the finished timeline.</p>
                         )}

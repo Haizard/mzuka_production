@@ -15,6 +15,7 @@ import {
 } from "@/lib/ai-client";
 import {
   buildFfmpegArgs,
+  buildShapeOverlaySvg,
   buildTextOverlaySvg,
   createManualVideoEditPlan,
   getVideoEditDuration,
@@ -472,9 +473,34 @@ async function processClaimedJob(jobId: string) {
       const overlay = plan.overlays[index];
       const overlayPath = join(workspace, `overlay-${index}.png`);
       await sharp(Buffer.from(
-        buildTextOverlaySvg(overlay.text, overlay.position, plan.aspectRatio, plan.quality)
+        buildTextOverlaySvg(overlay.text, overlay.position, plan.aspectRatio, plan.quality, {
+          fontFamily: overlay.fontFamily,
+          fontSizeRatio: overlay.fontSizeRatio,
+          fontWeight: overlay.fontWeight,
+          color: overlay.color,
+          uppercase: overlay.uppercase,
+          align: overlay.align,
+          offsetX: overlay.offsetX,
+          offsetY: overlay.offsetY,
+          outlineColor: overlay.outlineColor,
+          outlineWidth: overlay.outlineWidth,
+          backgroundColor: overlay.backgroundColor,
+          backgroundOpacity: overlay.backgroundOpacity,
+          shadow: overlay.shadow,
+        })
       )).png().toFile(overlayPath);
       overlayPaths.push(overlayPath);
+    }
+
+    const shapePaths: string[] = [];
+    for (let index = 0; index < (plan.shapes ?? []).length; index += 1) {
+      const shape = plan.shapes?.[index];
+      if (!shape) continue;
+      const shapePath = join(workspace, `shape-${index}.png`);
+      await sharp(Buffer.from(
+        buildShapeOverlaySvg(shape, plan.aspectRatio, plan.quality)
+      )).png().toFile(shapePath);
+      shapePaths.push(shapePath);
     }
 
     const captionPaths: string[] = [];
@@ -498,7 +524,7 @@ async function processClaimedJob(jobId: string) {
         inputPaths,
         mediaInfo.map((item) => item.hasAudio),
         outputPath,
-        { musicPath, overlayPaths, captionPaths }
+        { musicPath, overlayPaths, captionPaths, shapePaths }
       ),
       {
         timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),

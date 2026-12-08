@@ -833,7 +833,32 @@ export const VideoEditPlanSchema = z.object({
     startSeconds: z.number().finite().min(0),
     endSeconds: z.number().finite().positive(),
     position: z.enum(["top", "center", "bottom"]),
+    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
+    fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    uppercase: z.boolean().optional(),
+    align: z.enum(["left", "center", "right"]).optional(),
+    offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
+    offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
+    outlineColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    outlineWidth: z.number().finite().min(0).max(6).optional(),
+    backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    backgroundOpacity: z.number().finite().min(0).max(1).optional(),
+    shadow: z.boolean().optional(),
   }).strict()).max(8).default([]),
+  shapes: z.array(z.object({
+    kind: z.enum(["rect", "ellipse"]),
+    x: z.number().finite().min(0).max(1),
+    y: z.number().finite().min(0).max(1),
+    width: z.number().finite().min(0.01).max(1),
+    height: z.number().finite().min(0.01).max(1),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
+    opacity: z.number().finite().min(0).max(1).default(1),
+    rotation: z.number().finite().min(-180).max(180).default(0),
+    startSeconds: z.number().finite().min(0),
+    endSeconds: z.number().finite().positive(),
+  }).strict()).max(8).optional(),
   markers: z.array(z.object({
     timeSeconds: z.number().finite().min(0),
     label: z.string().trim().max(80),
@@ -1318,6 +1343,15 @@ export function validateVideoEditPlan(
     }
   }
 
+  for (const shape of plan.shapes ?? []) {
+    if (shape.endSeconds <= shape.startSeconds) {
+      throw new Error("Each shape must end after it starts.");
+    }
+    if (shape.endSeconds > outputDuration) {
+      throw new Error("Shapes must stay within the rendered video.");
+    }
+  }
+
   for (const caption of plan.captions ?? []) {
     if (caption.endSeconds <= caption.startSeconds) {
       throw new Error("Each caption cue must end after it starts.");
@@ -1382,19 +1416,114 @@ function escapeXmlText(text: string): string {
     .replaceAll("'", "&apos;");
 }
 
+export const VIDEO_EDIT_FONT_STACKS: Record<"sans" | "serif" | "mono", string> = {
+  sans: "Arial, Helvetica, sans-serif",
+  serif: "Georgia, 'Times New Roman', serif",
+  mono: "'Courier New', monospace",
+};
+
+export interface VideoEditTextStyle {
+  fontFamily?: "sans" | "serif" | "mono";
+  fontSizeRatio?: number;
+  fontWeight?: 400 | 600 | 700 | 900;
+  color?: string;
+  uppercase?: boolean;
+  align?: "left" | "center" | "right";
+  offsetX?: number;
+  offsetY?: number;
+  outlineColor?: string;
+  outlineWidth?: number;
+  backgroundColor?: string;
+  backgroundOpacity?: number;
+  shadow?: boolean;
+}
+
+/**
+ * Builds the transparent title card for one overlay. Every style is optional so
+ * the original centred white-on-black card stays the default.
+ */
 export function buildTextOverlaySvg(
   text: string,
   position: VideoEditPlan["overlays"][number]["position"],
   aspectRatio: VideoEditPlan["aspectRatio"],
+  quality: VideoEditPlan["quality"] = "preview",
+  style: VideoEditTextStyle = {}
+): string {
+  const [width, height] = getOutputSize(aspectRatio, quality);
+  const align = style.align ?? "center";
+  const rawText = (style.uppercase ? text.toUpperCase() : text).replace(/\s+/g, " ").trim();
+  const safeText = escapeXmlText(rawText);
+  const baseFontSize = height * (style.fontSizeRatio ?? 0.055);
+  const maxTextWidth = width * 0.88;
+  const fittedSize = maxTextWidth / (Math.max(1, rawText.length) * 0.58);
+  const fontSize = Math.round(Math.max(height * 0.02, Math.min(baseFontSize, fittedSize)));
+
+  const anchorRatio = position === "top" ? 0.14 : position === "center" ? 0.5 : 0.86;
+  const y = Math.round(height * Math.min(0.96, Math.max(0.04, anchorRatio + (style.offsetY ?? 0))));
+  const baseX = align === "left" ? width * 0.06 : align === "right" ? width * 0.94 : width / 2;
+  const x = Math.round(Math.min(width * 0.98, Math.max(width * 0.02, baseX + (style.offsetX ?? 0) * width)));
+  const textAnchor = align === "left" ? "start" : align === "right" ? "end" : "middle";
+
+  const boxHeight = Math.round(fontSize * 1.8);
+  const padX = Math.round(fontSize * 0.6);
+  const boxWidth = Math.min(
+    width * 0.96,
+    Math.max(width * 0.1, Math.round(rawText.length * fontSize * 0.58 + padX * 2))
+  );
+  const boxX = align === "left" ? x - padX : align === "right" ? x - boxWidth + padX : x - boxWidth / 2;
+  const backgroundOpacity = style.backgroundOpacity ?? 0.5;
+  const background = backgroundOpacity <= 0
+    ? ""
+    : `<rect x="${boxX}" y="${y - boxHeight / 2}" width="${boxWidth}" height="${boxHeight}" rx="${Math.round(fontSize * 0.3)}" fill="${style.backgroundColor ?? "#000000"}" fill-opacity="${backgroundOpacity.toFixed(2)}"/>`;
+
+  const outlineWidth = style.outlineWidth ?? 0;
+  const outline = outlineWidth > 0
+    ? ` paint-order="stroke" stroke="${style.outlineColor ?? "#000000"}" stroke-width="${outlineWidth.toFixed(1)}" stroke-linejoin="round"`
+    : "";
+  const shadowDefs = style.shadow
+    ? `<defs><filter id="title-shadow" x="-20%" y="-20%" width="140%" height="140%">` +
+      `<feDropShadow dx="0" dy="${Math.round(fontSize * 0.06)}" stdDeviation="${Math.round(fontSize * 0.08)}" flood-color="#000000" flood-opacity="0.6"/>` +
+      `</filter></defs>`
+    : "";
+  const shadowAttribute = style.shadow ? " filter=\"url(#title-shadow)\"" : "";
+
+  return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${shadowDefs}` +
+    `${background}<text x="${x}" y="${y}" text-anchor="${textAnchor}" dominant-baseline="middle" ` +
+    `font-family="${VIDEO_EDIT_FONT_STACKS[style.fontFamily ?? "sans"]}" font-size="${fontSize}" ` +
+    `font-weight="${style.fontWeight ?? 600}" fill="${style.color ?? "#ffffff"}"${outline}${shadowAttribute}>` +
+    `${safeText}</text></svg>`;
+}
+
+/** Builds a transparent shape plate (rect or ellipse) for the timeline. */
+export function buildShapeOverlaySvg(
+  shape: {
+    kind: "rect" | "ellipse";
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    color: string;
+    opacity: number;
+    rotation: number;
+  },
+  aspectRatio: VideoEditPlan["aspectRatio"],
   quality: VideoEditPlan["quality"] = "preview"
 ): string {
   const [width, height] = getOutputSize(aspectRatio, quality);
-  const y = position === "top" ? height * 0.14 : position === "center" ? height * 0.5 : height * 0.86;
-  const safeText = escapeXmlText(text.replace(/\s+/g, " ").trim());
-  const fontSize = Math.round(height * 0.055);
-  const boxHeight = Math.round(fontSize * 1.8);
-
-  return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg"><rect x="${width * 0.05}" y="${y - boxHeight / 2}" width="${width * 0.9}" height="${boxHeight}" rx="${Math.round(fontSize * 0.3)}" fill="#000" fill-opacity="0.5"/><text x="${width / 2}" y="${y}" text-anchor="middle" dominant-baseline="middle" textLength="${width * 0.84}" lengthAdjust="spacingAndGlyphs" font-family="Arial,sans-serif" font-size="${fontSize}" font-weight="600" fill="#fff">${safeText}</text></svg>`;
+  const boxWidth = shape.width * width;
+  const boxHeight = shape.height * height;
+  const x = shape.x * width;
+  const y = shape.y * height;
+  const centreX = x + boxWidth / 2;
+  const centreY = y + boxHeight / 2;
+  const transform = Math.abs(shape.rotation) > 1e-6
+    ? ` transform="rotate(${shape.rotation.toFixed(1)} ${centreX.toFixed(2)} ${centreY.toFixed(2)})"`
+    : "";
+  const fill = `fill="${shape.color}" fill-opacity="${shape.opacity.toFixed(3)}"`;
+  const element = shape.kind === "ellipse"
+    ? `<ellipse cx="${centreX.toFixed(2)}" cy="${centreY.toFixed(2)}" rx="${(boxWidth / 2).toFixed(2)}" ry="${(boxHeight / 2).toFixed(2)}" ${fill}${transform}/>`
+    : `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${boxWidth.toFixed(2)}" height="${boxHeight.toFixed(2)}" ${fill}${transform}/>`;
+  return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${element}</svg>`;
 }
 
 export function buildFfmpegArgs(
@@ -1402,7 +1531,12 @@ export function buildFfmpegArgs(
   inputPaths: string[],
   audioPresence: boolean[],
   outputPath: string,
-  options: { musicPath?: string; overlayPaths?: string[]; captionPaths?: string[] } = {}
+  options: {
+    musicPath?: string;
+    overlayPaths?: string[];
+    captionPaths?: string[];
+    shapePaths?: string[];
+  } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
     throw new Error("Video input and audio metadata do not match.");
@@ -1417,6 +1551,10 @@ export function buildFfmpegArgs(
   const captionPaths = options.captionPaths ?? [];
   if (captionPaths.length !== (plan.captions?.length ?? 0)) {
     throw new Error("Caption images do not match the edit plan.");
+  }
+  const shapePaths = options.shapePaths ?? [];
+  if (shapePaths.length !== (plan.shapes?.length ?? 0)) {
+    throw new Error("Shape images do not match the edit plan.");
   }
 
   const [width, height] = getOutputSize(plan.aspectRatio, plan.quality);
@@ -1631,6 +1769,7 @@ export function buildFfmpegArgs(
   if (options.musicPath) args.push("-stream_loop", "-1", "-i", options.musicPath);
   for (const overlayPath of overlayPaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", overlayPath);
   for (const captionPath of captionPaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", captionPath);
+  for (const shapePath of shapePaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", shapePath);
 
   let outputAudio = audioOutput;
   const audioBuses = plan.audioBuses ?? [];
@@ -1817,6 +1956,19 @@ export function buildFfmpegArgs(
       filters.push(`[${audioOutput}][music]amix=inputs=2:duration=first:dropout_transition=2[amixed]`);
       outputAudio = "amixed";
     }
+  }
+
+  const shapes = plan.shapes ?? [];
+  for (let index = 0; index < shapes.length; index += 1) {
+    const shape = shapes[index];
+    const shapeInputIndex = inputPaths.length + (options.musicPath ? 1 : 0) +
+      overlayPaths.length + captionPaths.length + index;
+    const label = `vs${index}`;
+    filters.push(
+      `[${videoOutput}][${shapeInputIndex}:v]overlay=0:0:eof_action=pass:` +
+      `enable='between(t\\,${shape.startSeconds}\\,${shape.endSeconds})'[${label}]`
+    );
+    videoOutput = label;
   }
 
   for (let index = 0; index < plan.overlays.length; index += 1) {

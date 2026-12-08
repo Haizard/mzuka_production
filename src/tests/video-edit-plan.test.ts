@@ -15,6 +15,7 @@ import {
   buildSegmentLookFilters,
   buildSegmentMotionFilters,
   buildSegmentOpacityFilter,
+  buildShapeOverlaySvg,
   buildTextOverlaySvg,
   buildFfmpegArgs,
   createManualVideoEditPlan,
@@ -1142,6 +1143,132 @@ describe("video edit motion, captions and interchange", () => {
     expect(filters).toBe(
       "huesaturation=colors=r+y:hue=12.0:saturation=0.200:intensity=-0.100"
     );
+  });
+
+  it("styles title cards and builds shape plates", () => {
+    const svg = buildTextOverlaySvg("Grand Opening", "bottom", "16:9", "preview", {
+      fontFamily: "serif",
+      fontWeight: 900,
+      uppercase: true,
+      align: "left",
+      color: "#ffcc00",
+      outlineColor: "#000000",
+      outlineWidth: 3,
+      backgroundColor: "#111111",
+      backgroundOpacity: 0.8,
+      shadow: true,
+      offsetY: -0.1,
+    });
+    expect(svg).toContain("Georgia");
+    expect(svg).toContain('font-weight="900"');
+    expect(svg).toContain("GRAND OPENING");
+    expect(svg).toContain('text-anchor="start"');
+    expect(svg).toContain('stroke-width="3.0"');
+    expect(svg).toContain('fill-opacity="0.80"');
+    expect(svg).toContain("feDropShadow");
+    expect(buildTextOverlaySvg("x", "center", "16:9", "preview", { backgroundOpacity: 0 }))
+      .not.toContain("<rect");
+
+    const rect = buildShapeOverlaySvg({
+      kind: "rect", x: 0.1, y: 0.2, width: 0.3, height: 0.4,
+      color: "#ff0000", opacity: 0.5, rotation: 0,
+    }, "16:9");
+    expect(rect).toContain("<rect");
+    expect(rect).toContain('fill-opacity="0.500"');
+
+    const ellipse = buildShapeOverlaySvg({
+      kind: "ellipse", x: 0, y: 0, width: 0.5, height: 0.5,
+      color: "#00ff00", opacity: 1, rotation: 45,
+    }, "16:9");
+    expect(ellipse).toContain("<ellipse");
+    expect(ellipse).toContain("rotate(45.0");
+  });
+
+  it("renders a styled title and a shape plate", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-title-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1",
+        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        input,
+      ]);
+
+      const styled = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mute",
+        segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
+        overlays: [{
+          text: "Grand Opening",
+          startSeconds: 0,
+          endSeconds: 1,
+          position: "bottom",
+          fontFamily: "serif",
+          fontWeight: 900,
+          uppercase: true,
+          color: "#ffcc00",
+          outlineColor: "#000000",
+          outlineWidth: 2,
+          backgroundOpacity: 0.2,
+          shadow: true,
+        }],
+        shapes: [{
+          kind: "ellipse",
+          x: 0.05,
+          y: 0.1,
+          width: 0.3,
+          height: 0.3,
+          color: "#ff0000",
+          opacity: 0.4,
+          rotation: 20,
+          startSeconds: 0,
+          endSeconds: 1,
+        }],
+      }, [1]);
+
+      const overlayPath = join(workspace, "title.png");
+      const shapePath = join(workspace, "shape.png");
+      await sharp(Buffer.from(buildTextOverlaySvg(
+        styled.overlays[0].text,
+        styled.overlays[0].position,
+        styled.aspectRatio,
+        styled.quality,
+        styled.overlays[0]
+      ))).png().toFile(overlayPath);
+      await sharp(Buffer.from(buildShapeOverlaySvg(
+        styled.shapes![0],
+        styled.aspectRatio,
+        styled.quality
+      ))).png().toFile(shapePath);
+
+      const output = join(workspace, "titled.mp4");
+      const args = buildFfmpegArgs(styled, [input], [false], output, {
+        overlayPaths: [overlayPath],
+        shapePaths: [shapePath],
+      });
+      const graph = args[args.indexOf("-filter_complex") + 1];
+      expect(graph).toContain("[vs0]");
+      expect(graph).toContain("[vo0]");
+      await runFfmpeg(args);
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects shape timing outside the sequence", () => {
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      shapes: [{
+        kind: "rect", x: 0, y: 0, width: 0.2, height: 0.2,
+        color: "#000000", opacity: 1, rotation: 0,
+        startSeconds: 2, endSeconds: 9,
+      }],
+    }, [8, 3])).toThrow(/within the rendered video/);
   });
 
   it("renders wheels, a curve and an HSL secondary together", async () => {
