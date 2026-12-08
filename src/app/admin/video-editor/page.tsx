@@ -176,6 +176,7 @@ interface EditPlan {
   transition: VideoEditTransition;
   transitionDurationSeconds: number;
   codec?: VideoEditCodec;
+  exportRange?: { startSeconds: number; endSeconds: number };
   masterVolume?: number;
   normalizeLoudness?: boolean;
   captions?: Array<{
@@ -2479,6 +2480,85 @@ export default function AdminVideoEditorPage() {
                             ))}
                           </select>
                         </label>
+                        <div className="space-y-1 text-xs text-zinc-400 sm:col-span-2">
+                          <div className="flex items-center justify-between">
+                            <span>Export range</span>
+                            <span className="text-[10px] text-zinc-500">
+                              {editedPlan.exportRange
+                                ? `${editedPlan.exportRange.startSeconds.toFixed(2)}s – ${editedPlan.exportRange.endSeconds.toFixed(2)}s ` +
+                                  `(${(editedPlan.exportRange.endSeconds - editedPlan.exportRange.startSeconds).toFixed(2)}s) of ` +
+                                  `${getVideoEditDuration(editedPlan).toFixed(2)}s`
+                                : `Full sequence · ${getVideoEditDuration(editedPlan).toFixed(2)}s`}
+                            </span>
+                          </div>
+                          <div className="flex items-end gap-2">
+                            <label className="flex-1 space-y-1 text-[10px]">
+                              <span>In</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                value={editedPlan.exportRange?.startSeconds ?? 0}
+                                onChange={(event) => {
+                                  const startSeconds = Math.max(
+                                    0,
+                                    snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate)
+                                  );
+                                  updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    exportRange: {
+                                      startSeconds,
+                                      endSeconds: Math.max(
+                                        startSeconds + 0.2,
+                                        current.exportRange?.endSeconds ?? getVideoEditDuration(current)
+                                      ),
+                                    },
+                                  } : current);
+                                }}
+                                aria-label="Export range in point"
+                                className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                              />
+                            </label>
+                            <label className="flex-1 space-y-1 text-[10px]">
+                              <span>Out</span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                value={editedPlan.exportRange?.endSeconds ?? getVideoEditDuration(editedPlan)}
+                                onChange={(event) => {
+                                  const endSeconds = Math.max(
+                                    0.2,
+                                    snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate)
+                                  );
+                                  updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    exportRange: {
+                                      startSeconds: Math.min(current.exportRange?.startSeconds ?? 0, endSeconds - 0.2),
+                                      endSeconds,
+                                    },
+                                  } : current);
+                                }}
+                                aria-label="Export range out point"
+                                className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => updatePlanDraft((current) => current ? {
+                                ...current,
+                                exportRange: undefined,
+                              } : current)}
+                              disabled={!editedPlan.exportRange}
+                              className="rounded border border-zinc-700 px-2 py-1.5 text-[10px] text-zinc-300 disabled:opacity-40"
+                            >
+                              Full sequence
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-zinc-500">
+                            Renders only this span of the finished timeline; overlays, captions, grades and audio inside it are kept.
+                          </p>
+                        </div>
                         {editedPlan.audio !== "mute" && (
                           <label className="flex items-start gap-2 text-xs text-zinc-300 sm:col-span-2">
                             <input

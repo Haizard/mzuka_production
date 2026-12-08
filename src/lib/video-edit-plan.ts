@@ -872,6 +872,11 @@ export const VideoEditPlanSchema = z.object({
   codec: z.enum(VIDEO_EDIT_CODECS).optional(),
   masterVolume: z.number().finite().min(0).max(2).optional(),
   normalizeLoudness: z.boolean().optional(),
+  /** Render only part of the sequence, measured on the finished timeline. */
+  exportRange: z.object({
+    startSeconds: z.number().finite().min(0),
+    endSeconds: z.number().finite().positive(),
+  }).strict().optional(),
   audioChain: z.object({
     highpassHz: z.number().finite().min(20).max(2000).optional(),
     lowpassHz: z.number().finite().min(1000).max(20000).optional(),
@@ -1004,6 +1009,12 @@ export function getVideoEditDuration(plan: VideoEditPlan): number {
       0
     );
   return segmentDuration - transitionOverlap;
+}
+
+/** Length of the file the renderer will actually write, honouring an export range. */
+export function getVideoEditExportDuration(plan: VideoEditPlan): number {
+  if (!plan.exportRange) return getVideoEditDuration(plan);
+  return plan.exportRange.endSeconds - plan.exportRange.startSeconds;
 }
 
 export function getVideoSegmentStartSeconds(plan: VideoEditPlan, index: number): number {
@@ -1364,6 +1375,19 @@ export function validateVideoEditPlan(
   for (const marker of plan.markers) {
     if (marker.timeSeconds > outputDuration) {
       throw new Error("Sequence markers must stay within the rendered video.");
+    }
+  }
+
+  if (plan.exportRange) {
+    const { startSeconds, endSeconds } = plan.exportRange;
+    if (endSeconds <= startSeconds) {
+      throw new Error("The export range must end after it starts.");
+    }
+    if (endSeconds - startSeconds < 0.2) {
+      throw new Error("The export range must be at least 0.2 seconds long.");
+    }
+    if (endSeconds > outputDuration + 1e-6) {
+      throw new Error("The export range must stay within the rendered video.");
     }
   }
 
@@ -2023,6 +2047,13 @@ export function buildFfmpegArgs(
     args.push("-map", `[${outputAudio}]`, ...codec.audioArgs);
   } else {
     args.push("-an");
+  }
+
+  if (plan.exportRange) {
+    args.push(
+      "-ss", plan.exportRange.startSeconds.toFixed(3),
+      "-t", (plan.exportRange.endSeconds - plan.exportRange.startSeconds).toFixed(3)
+    );
   }
 
   args.push(outputPath);

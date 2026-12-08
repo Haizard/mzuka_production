@@ -24,6 +24,7 @@ import {
   getFfmpegTimebase,
   getVideoEditDuration,
   getVideoEditOutputExtension,
+  getVideoEditExportDuration,
   getVideoEditOutputMimeType,
   parseCaptions,
   rippleDeleteVideoEditSegment,
@@ -1269,6 +1270,79 @@ describe("video edit motion, captions and interchange", () => {
         startSeconds: 2, endSeconds: 9,
       }],
     }, [8, 3])).toThrow(/within the rendered video/);
+  });
+
+  it("validates and applies an export range", () => {
+    const ranged = validateVideoEditPlan({
+      ...plan,
+      exportRange: { startSeconds: 1, endSeconds: 4 },
+    }, [8, 3]);
+    expect(getVideoEditExportDuration(ranged)).toBeCloseTo(3, 5);
+    expect(getVideoEditExportDuration(validateVideoEditPlan(plan, [8, 3])))
+      .toBeCloseTo(getVideoEditDuration(validateVideoEditPlan(plan, [8, 3])), 5);
+
+    const args = buildFfmpegArgs(ranged, ["source.mp4"], [false], "out.mp4");
+    const outputAt = args.indexOf("out.mp4");
+    expect(args.slice(0, outputAt)).toContain("1.000");
+    expect(args[args.indexOf("-ss") + 1]).toBe("1.000");
+    expect(args[args.indexOf("-t") + 1]).toBe("3.000");
+    expect(args.indexOf("-ss")).toBeLessThan(outputAt);
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      exportRange: { startSeconds: 3, endSeconds: 2 },
+    }, [8, 3])).toThrow(/end after it starts/);
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      exportRange: { startSeconds: 0, endSeconds: 0.1 },
+    }, [8, 3])).toThrow(/at least 0.2 seconds/);
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      exportRange: { startSeconds: 2, endSeconds: 99 },
+    }, [8, 3])).toThrow(/within the rendered video/);
+  });
+
+  it("renders only the export range", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-range-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=2",
+        "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        input,
+      ]);
+
+      const ranged = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mute",
+        transition: "cut",
+        segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 }],
+        overlays: [],
+        shapes: [],
+        exportRange: { startSeconds: 0.5, endSeconds: 1.5 },
+      }, [2]);
+
+      const output = join(workspace, "range.mp4");
+      await runFfmpeg(buildFfmpegArgs(ranged, [input], [false], output));
+
+      const stderr = await new Promise<string>((resolve, reject) => {
+        const child = spawn(ffmpegPath!, ["-hide_banner", "-i", output], { stdio: ["ignore", "ignore", "pipe"] });
+        let text = "";
+        child.stderr.on("data", (chunk: Buffer) => { text += chunk.toString(); });
+        child.on("error", reject);
+        child.on("close", () => resolve(text));
+      });
+      const match = stderr.match(/Duration:\s*(\d+):(\d+):([\d.]+)/i);
+      expect(match).toBeTruthy();
+      const seconds = Number(match![1]) * 3600 + Number(match![2]) * 60 + Number(match![3]);
+      expect(seconds).toBeGreaterThan(0.75);
+      expect(seconds).toBeLessThan(1.35);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
   });
 
   it("renders wheels, a curve and an HSL secondary together", async () => {

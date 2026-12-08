@@ -18,7 +18,7 @@ import {
   buildShapeOverlaySvg,
   buildTextOverlaySvg,
   createManualVideoEditPlan,
-  getVideoEditDuration,
+  getVideoEditExportDuration,
   getVideoEditOutputExtension,
   getVideoEditOutputMimeType,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
@@ -516,7 +516,7 @@ async function processClaimedJob(jobId: string) {
 
     await updateProcessingJob(job.id, { progress: 55, plan, sourceDurations: clipDurations });
 
-    const renderDuration = getVideoEditDuration(plan);
+    const renderDuration = getVideoEditExportDuration(plan);
     let lastProgress = 55;
     await runFfmpeg(
       buildFfmpegArgs(
