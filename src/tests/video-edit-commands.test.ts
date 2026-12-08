@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import {
+  VIDEO_EDIT_COMMAND_NAMES,
+  applyVideoEditCommand,
+  applyVideoEditCommands,
+  listVideoEditCommands,
+  type VideoEditCommandContext,
+} from "../lib/video-edit-commands";
+import { createManualVideoEditPlan, validateVideoEditPlan } from "../lib/video-edit-plan";
+
+const durations = [8, 3];
+const context: VideoEditCommandContext = { durations, hasMusicTrack: false };
+const base = validateVideoEditPlan(createManualVideoEditPlan(durations), durations);
+
+function run(name: string, params: unknown) {
+  return applyVideoEditCommand(base, name, params, context);
+}
+
+describe("video edit commands", () => {
+  it("publishes a self-describing catalogue", () => {
+    expect(VIDEO_EDIT_COMMAND_NAMES).toEqual(expect.arrayContaining([
+      "segment.split",
+      "segment.rippleDelete",
+      "segment.trim",
+      "segment.grade",
+      "overlay.add",
+      "shape.add",
+      "marker.add",
+      "export.range",
+      "transition.set",
+    ]));
+
+    const catalogue = listVideoEditCommands();
+    const split = catalogue.find((command) => command.name === "segment.split");
+    expect(split?.summary).toMatch(/Split/);
+    expect(JSON.stringify(split?.params)).toContain("timeSeconds");
+
+    const overlay = catalogue.find((command) => command.name === "overlay.add");
+    expect(JSON.stringify(overlay?.params)).toContain("fontFamily");
+  });
+
+  it("edits the cut, timing and look", () => {
+    const split = run("segment.split", { timeSeconds: 1 });
+    expect(split.segments.length).toBe(base.segments.length + 1);
+
+    const deleted = run("segment.rippleDelete", { index: 0 });
+    expect(deleted.segments.length).toBe(base.segments.length - 1);
+
+    expect(run("segment.speed", { index: 0, speed: 1.5 }).segments[0].speed).toBe(1.5);
+    expect(run("segment.volume", { index: 0, volume: 0.5 }).segments[0].volume).toBe(0.5);
+
+    const trimmed = run("segment.trim", { index: 0, startSeconds: 1, endSeconds: 2.5 });
+    expect(trimmed.segments[0]).toMatchObject({ startSeconds: 1, endSeconds: 2.5 });
+
+    const graded = run("segment.grade", { index: 0, grade: { contrast: 1.4, saturation: 0.8 } });
+    expect(graded.segments[0].grade).toMatchObject({ contrast: 1.4, saturation: 0.8 });
+    expect(graded.segments[0].grade?.exposure).toBe(base.segments[0].grade?.exposure ?? 0);
+
+    const effected = run("segment.effect", { index: 0, effect: "mono", intensity: 0.6 });
+    expect(effected.segments[0].effect).toBe("mono");
+    expect(effected.segments[0].effectIntensity).toBe(0.6);
+
+    const transitioned = run("transition.set", { transition: "dissolve", durationSeconds: 0.75 });
+    expect(transitioned.transition).toBe("dissolve");
+    expect(transitioned.transitionDurationSeconds).toBe(0.75);
+
+    expect(run("plan.style", { style: "cinematic" }).style).toBe("cinematic");
+  });
+
+  it("adds titles, plates, markers and an export range", () => {
+    const titled = run("overlay.add", {
+      text: "Chapter one",
+      startSeconds: 0,
+      endSeconds: 2,
+      fontFamily: "serif",
+      uppercase: true,
+      outlineWidth: 2,
+    });
+    expect(titled.overlays).toHaveLength(1);
+    expect(titled.overlays[0]).toMatchObject({
+      text: "Chapter one",
+      position: "bottom",
+      fontFamily: "serif",
+      uppercase: true,
+    });
+
+    const plated = run("shape.add", {
+      kind: "ellipse",
+      x: 0.1,
+      y: 0.6,
+      width: 0.3,
+      height: 0.2,
+      startSeconds: 0,
+      endSeconds: 2,
+    });
+    expect(plated.shapes?.[0]).toMatchObject({ kind: "ellipse", color: "#000000", opacity: 1, rotation: 0 });
+
+    const marked = run("marker.add", { timeSeconds: 2, label: "Chorus" });
+    expect(marked.markers.at(-1)).toEqual({ timeSeconds: 2, label: "Chorus" });
+
+    const ranged = run("export.range", { startSeconds: 1, endSeconds: 3 });
+    expect(ranged.exportRange).toEqual({ startSeconds: 1, endSeconds: 3 });
+    expect(run("export.rangeClear", {}).exportRange).toBeUndefined();
+  });
+
+  it("rejects unknown commands and bad parameters with a usable message", () => {
+    expect(() => run("segment.explode", {})).toThrow(/Unknown command "segment\.explode"/);
+    expect(() => run("segment.split", { timeSeconds: "soon" })).toThrow(/Command segment\.split is invalid: timeSeconds/);
+    expect(() => run("segment.rippleDelete", { index: 99 })).toThrow(/index/);
+    expect(() => run("segment.trim", { index: 0, startSeconds: 3, endSeconds: 1 }))
+      .toThrow(/must end after it starts/);
+    expect(() => run("segment.grade", { index: 0, grade: { contrast: 9 } })).toThrow(/grade\.contrast/);
+  });
+
+  it("applies a sequence and validates the result against the sources", () => {
+    const next = applyVideoEditCommands(
+      base,
+      [
+        { name: "segment.split", params: { timeSeconds: 2 } },
+        { name: "transition.set", params: { transition: "dissolve", durationSeconds: 0.5 } },
+        { name: "overlay.add", params: { text: "Hello", startSeconds: 0, endSeconds: 1.5 } },
+        { name: "export.range", params: { startSeconds: 0.5, endSeconds: 2.5 } },
+      ],
+      context
+    );
+    expect(next.segments.length).toBe(base.segments.length + 1);
+    expect(next.overlays).toHaveLength(1);
+    expect(next.exportRange).toEqual({ startSeconds: 0.5, endSeconds: 2.5 });
+
+    expect(() => applyVideoEditCommands(base, [], context)).toThrow(/at least one command/);
+    expect(() => applyVideoEditCommands(
+      base,
+      [{ name: "export.range", params: { startSeconds: 0, endSeconds: 600 } }],
+      context
+    )).toThrow(/within the rendered video/);
+  });
+});

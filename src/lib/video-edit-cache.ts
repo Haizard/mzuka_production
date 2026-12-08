@@ -87,9 +87,15 @@ export async function storeVideoEditCacheEntry(
 ): Promise<void> {
   if (process.env.VIDEO_EDIT_CACHE_DISABLED === "1") return;
   const path = entryPath(cacheKey, extension);
+  let info;
   try {
-    const info = await stat(sourcePath);
-    if (!info.isFile() || info.size <= 0) return;
+    info = await stat(sourcePath);
+  } catch {
+    // Nothing was rendered; there is nothing worth caching.
+    return;
+  }
+  if (!info.isFile() || info.size <= 0) return;
+  try {
     await mkdir(getVideoEditCacheDir(), { recursive: true });
     await copyFile(sourcePath, path);
     await pruneVideoEditCache();

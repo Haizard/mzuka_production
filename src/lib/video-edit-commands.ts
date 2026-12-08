@@ -1,0 +1,323 @@
+import { z } from "zod";
+import {
+  NEUTRAL_VIDEO_EDIT_GRADE,
+  VIDEO_EDIT_EFFECTS,
+  VIDEO_EDIT_TRANSITIONS,
+  rippleDeleteVideoEditSegment,
+  splitVideoEditPlanAtTime,
+  validateVideoEditPlan,
+  type VideoEditPlan,
+} from "@/lib/video-edit-plan";
+
+/**
+ * Command registry for the video editor.
+ *
+ * Every editing action is a named, schema-described transform of a plan, so the
+ * same surface can be driven by the editor, an automation script or a JSON
+ * caller without duplicating rules. Commands never touch storage or the
+ * database; the caller validates and persists the returned plan.
+ */
+
+export interface VideoEditCommandContext {
+  durations: number[];
+  hasMusicTrack: boolean;
+}
+
+export interface VideoEditCommandDefinition {
+  name: string;
+  summary: string;
+  params: z.ZodType;
+  run: (plan: VideoEditPlan, params: unknown, context: VideoEditCommandContext) => VideoEditPlan;
+}
+
+export interface VideoEditCommandInvocation {
+  name: string;
+  params?: unknown;
+}
+
+const POSITION = z.enum(["top", "center", "bottom"]);
+const HEX_COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const EFFECTS = z.enum([...VIDEO_EDIT_EFFECTS] as [string, ...string[]]);
+const TRANSITIONS = z.enum([...VIDEO_EDIT_TRANSITIONS] as [string, ...string[]]);
+
+function defineCommand<S extends z.ZodType>(
+  name: string,
+  summary: string,
+  params: S,
+  run: (plan: VideoEditPlan, params: z.infer<S>, context: VideoEditCommandContext) => VideoEditPlan
+): VideoEditCommandDefinition {
+  return {
+    name,
+    summary,
+    params,
+    run: (plan, rawParams, context) => run(plan, rawParams as z.infer<S>, context),
+  };
+}
+
+function segmentAt(plan: VideoEditPlan, index: number) {
+  const segment = plan.segments[index];
+  if (!segment) throw new Error(`Timeline segment ${index + 1} does not exist.`);
+  return segment;
+}
+
+function replaceSegment(plan: VideoEditPlan, index: number, patch: Partial<VideoEditPlan["segments"][number]>): VideoEditPlan {
+  segmentAt(plan, index);
+  return {
+    ...plan,
+    segments: plan.segments.map((segment, segmentIndex) =>
+      segmentIndex === index ? { ...segment, ...patch } : segment
+    ),
+  };
+}
+
+const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
+  defineCommand(
+    "segment.split",
+    "Split the segment under a timeline time into two segments.",
+    z.object({ timeSeconds: z.number().finite().min(0) }).strict(),
+    (plan, params) => splitVideoEditPlanAtTime(plan, params.timeSeconds)
+  ),
+  defineCommand(
+    "segment.rippleDelete",
+    "Remove a segment and close the gap it leaves on the timeline.",
+    z.object({ index: z.number().int().min(0).max(11) }).strict(),
+    (plan, params) => rippleDeleteVideoEditSegment(plan, params.index)
+  ),
+  defineCommand(
+    "segment.speed",
+    "Retime a segment between quarter speed and double speed.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      speed: z.number().finite().min(0.25).max(2),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, { speed: params.speed })
+  ),
+  defineCommand(
+    "segment.trim",
+    "Set the source in and out points of a segment.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+    }).strict(),
+    (plan, params) => {
+      if (params.endSeconds <= params.startSeconds) {
+        throw new Error("A trimmed segment must end after it starts.");
+      }
+      return replaceSegment(plan, params.index, {
+        startSeconds: params.startSeconds,
+        endSeconds: params.endSeconds,
+      });
+    }
+  ),
+  defineCommand(
+    "segment.volume",
+    "Set a segment's clip gain from silent to +6 dB.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      volume: z.number().finite().min(0).max(2),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, { volume: params.volume })
+  ),
+  defineCommand(
+    "segment.grade",
+    "Merge colour grade values into a segment, keeping fields not supplied.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      grade: z.object({
+        exposure: z.number().finite().min(-2).max(2).optional(),
+        contrast: z.number().finite().min(0.5).max(2).optional(),
+        saturation: z.number().finite().min(0).max(2).optional(),
+        temperature: z.number().finite().min(-1).max(1).optional(),
+        tint: z.number().finite().min(-1).max(1).optional(),
+        highlights: z.number().finite().min(-1).max(1).optional(),
+        shadows: z.number().finite().min(-1).max(1).optional(),
+        vignette: z.number().finite().min(0).max(1).optional(),
+        vibrance: z.number().finite().min(-1).max(1).optional(),
+        whites: z.number().finite().min(-1).max(1).optional(),
+        blacks: z.number().finite().min(-1).max(1).optional(),
+      }).strict(),
+    }).strict(),
+    (plan, params) => {
+      const segment = segmentAt(plan, params.index);
+      return replaceSegment(plan, params.index, {
+        grade: { ...NEUTRAL_VIDEO_EDIT_GRADE, ...segment.grade, ...params.grade },
+      });
+    }
+  ),
+  defineCommand(
+    "segment.effect",
+    "Apply a look to a segment, optionally at a custom intensity.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      effect: EFFECTS,
+      intensity: z.number().finite().min(0).max(1).optional(),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, {
+      effect: params.effect as VideoEditPlan["segments"][number]["effect"],
+      ...(params.intensity === undefined ? {} : { effectIntensity: params.intensity }),
+    })
+  ),
+  defineCommand(
+    "transition.set",
+    "Choose the transition between segments and its duration.",
+    z.object({
+      transition: TRANSITIONS,
+      durationSeconds: z.number().finite().min(0.1).max(1.5).optional(),
+    }).strict(),
+    (plan, params) => ({
+      ...plan,
+      transition: params.transition as VideoEditPlan["transition"],
+      ...(params.durationSeconds === undefined
+        ? {}
+        : { transitionDurationSeconds: params.durationSeconds }),
+    })
+  ),
+  defineCommand(
+    "overlay.add",
+    "Add a styled title card to the finished timeline.",
+    z.object({
+      text: z.string().trim().min(1).max(120),
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      position: POSITION.default("bottom"),
+      fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+      fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
+      fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+      color: HEX_COLOR.optional(),
+      uppercase: z.boolean().optional(),
+      align: z.enum(["left", "center", "right"]).optional(),
+      offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
+      offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
+      outlineColor: HEX_COLOR.optional(),
+      outlineWidth: z.number().finite().min(0).max(6).optional(),
+      backgroundColor: HEX_COLOR.optional(),
+      backgroundOpacity: z.number().finite().min(0).max(1).optional(),
+      shadow: z.boolean().optional(),
+    }).strict(),
+    (plan, params) => ({
+      ...plan,
+      overlays: [...plan.overlays, params as VideoEditPlan["overlays"][number]],
+    })
+  ),
+  defineCommand(
+    "overlay.remove",
+    "Remove a title card by its position in the overlay list.",
+    z.object({ index: z.number().int().min(0).max(7) }).strict(),
+    (plan, params) => {
+      if (!plan.overlays[params.index]) throw new Error(`Title ${params.index + 1} does not exist.`);
+      return { ...plan, overlays: plan.overlays.filter((_, index) => index !== params.index) };
+    }
+  ),
+  defineCommand(
+    "shape.add",
+    "Add a rectangle or ellipse plate under the title cards.",
+    z.object({
+      kind: z.enum(["rect", "ellipse"]).default("rect"),
+      x: z.number().finite().min(0).max(1),
+      y: z.number().finite().min(0).max(1),
+      width: z.number().finite().min(0.01).max(1),
+      height: z.number().finite().min(0.01).max(1),
+      color: HEX_COLOR.default("#000000"),
+      opacity: z.number().finite().min(0).max(1).default(1),
+      rotation: z.number().finite().min(-180).max(180).default(0),
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+    }).strict(),
+    (plan, params) => ({
+      ...plan,
+      shapes: [...(plan.shapes ?? []), params as NonNullable<VideoEditPlan["shapes"]>[number]],
+    })
+  ),
+  defineCommand(
+    "marker.add",
+    "Drop a labelled marker on the timeline.",
+    z.object({
+      timeSeconds: z.number().finite().min(0),
+      label: z.string().trim().max(80).default("Marker"),
+    }).strict(),
+    (plan, params) => ({
+      ...plan,
+      markers: [...plan.markers, params],
+    })
+  ),
+  defineCommand(
+    "export.range",
+    "Render only part of the finished timeline.",
+    z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+    }).strict(),
+    (plan, params) => ({ ...plan, exportRange: params })
+  ),
+  defineCommand(
+    "export.rangeClear",
+    "Render the whole sequence again.",
+    z.object({}).strict(),
+    (plan) => ({ ...plan, exportRange: undefined })
+  ),
+  defineCommand(
+    "plan.style",
+    "Choose the overall look of the sequence.",
+    z.object({ style: z.enum(["natural", "warm", "cinematic"]) }).strict(),
+    (plan, params) => ({ ...plan, style: params.style })
+  ),
+];
+
+export const VIDEO_EDIT_COMMAND_NAMES = VIDEO_EDIT_COMMANDS.map((command) => command.name);
+
+export interface VideoEditCommandDescription {
+  name: string;
+  summary: string;
+  params: unknown;
+}
+
+/** Machine-readable catalogue for UI pickers, scripts and JSON callers. */
+export function listVideoEditCommands(): VideoEditCommandDescription[] {
+  return VIDEO_EDIT_COMMANDS.map((command) => {
+    let params: unknown = null;
+    try {
+      params = z.toJSONSchema(command.params, { io: "input" });
+    } catch {
+      params = null;
+    }
+    return { name: command.name, summary: command.summary, params };
+  });
+}
+
+export function applyVideoEditCommand(
+  plan: VideoEditPlan,
+  name: string,
+  rawParams: unknown,
+  context: VideoEditCommandContext
+): VideoEditPlan {
+  const command = VIDEO_EDIT_COMMANDS.find((entry) => entry.name === name);
+  if (!command) {
+    throw new Error(`Unknown command "${name}". Available: ${VIDEO_EDIT_COMMAND_NAMES.join(", ")}.`);
+  }
+  const parsed = command.params.safeParse(rawParams ?? {});
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue?.path.length ? issue.path.join(".") : "params";
+    throw new Error(`Command ${name} is invalid: ${path} ${issue?.message ?? "is not valid"}.`);
+  }
+  return command.run(plan, parsed.data, context);
+}
+
+/**
+ * Applies commands in order and validates the result against the real source
+ * durations, so an automation run cannot produce an unrunnable plan.
+ */
+export function applyVideoEditCommands(
+  plan: VideoEditPlan,
+  commands: VideoEditCommandInvocation[],
+  context: VideoEditCommandContext
+): VideoEditPlan {
+  if (commands.length === 0) throw new Error("Supply at least one command.");
+  if (commands.length > 20) throw new Error("Apply at most 20 commands at once.");
+  let next = plan;
+  for (const command of commands) {
+    next = applyVideoEditCommand(next, command.name, command.params, context);
+  }
+  return validateVideoEditPlan(next, context.durations, { hasMusicTrack: context.hasMusicTrack });
+}
