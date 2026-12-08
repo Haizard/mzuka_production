@@ -320,6 +320,28 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "caption.add",
+    "Add a caption cue to the finished timeline.",
+    z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      text: z.string().trim().min(1).max(200),
+    }).strict(),
+    (plan, params) => ({
+      ...plan,
+      captions: [...(plan.captions ?? []), params],
+    })
+  ),
+  defineCommand(
+    "caption.remove",
+    "Remove a caption cue by position.",
+    z.object({ index: z.number().int().min(0).max(199) }).strict(),
+    (plan, params) => {
+      if (!(plan.captions ?? [])[params.index]) throw new Error(`Caption ${params.index + 1} does not exist.`);
+      return { ...plan, captions: (plan.captions ?? []).filter((_, index) => index !== params.index) };
+    }
+  ),
+  defineCommand(
     "marker.update",
     "Move or relabel an existing marker.",
     z.object({
