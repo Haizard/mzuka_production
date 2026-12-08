@@ -1,12 +1,14 @@
 import { z } from "zod";
 import {
   NEUTRAL_VIDEO_EDIT_GRADE,
+  NEUTRAL_VIDEO_EDIT_MOTION,
   VIDEO_EDIT_EFFECTS,
   VIDEO_EDIT_TRANSITIONS,
   rippleDeleteVideoEditSegment,
   splitVideoEditPlanAtTime,
   validateVideoEditPlan,
   type VideoEditEffect,
+  type VideoEditMotion,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 
@@ -365,6 +367,27 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
             : item
         ),
       };
+    }
+  ),
+  defineCommand(
+    "segment.motion",
+    "Merge motion settings into a segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      motion: z.object({
+        push: z.number().finite().min(0).max(0.4).optional(),
+        panX: z.number().finite().min(-0.5).max(0.5).optional(),
+        panY: z.number().finite().min(-0.5).max(0.5).optional(),
+        rotate: z.number().finite().min(-45).max(45).optional(),
+        opacity: z.number().finite().min(0).max(1).optional(),
+      }).strict(),
+    }).strict(),
+    (plan, params) => {
+      const segment = plan.segments[params.index];
+      if (!segment) throw new Error(`Segment ${params.index + 1} does not exist.`);
+      return replaceSegment(plan, params.index, {
+        motion: { ...NEUTRAL_VIDEO_EDIT_MOTION, ...segment.motion, ...params.motion },
+      });
     }
   ),
   defineCommand(
