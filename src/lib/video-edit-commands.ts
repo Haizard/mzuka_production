@@ -6,6 +6,7 @@ import {
   rippleDeleteVideoEditSegment,
   splitVideoEditPlanAtTime,
   validateVideoEditPlan,
+  type VideoEditEffect,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 
@@ -317,6 +318,53 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     (plan, params) => {
       if (!plan.markers[params.index]) throw new Error(`Marker ${params.index + 1} does not exist.`);
       return { ...plan, markers: plan.markers.filter((_, index) => index !== params.index) };
+    }
+  ),
+  defineCommand(
+    "segment.update",
+    "Merge grade, effect, motion or audio changes into an existing segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      speed: z.number().finite().min(0.25).max(4).optional(),
+      volume: z.number().finite().min(0).max(2).optional(),
+      effect: EFFECTS.optional(),
+      effectIntensity: z.number().finite().min(0).max(1).optional(),
+      grade: z.object({
+        exposure: z.number().finite().min(-2).max(2).optional(),
+        contrast: z.number().finite().min(0.5).max(2).optional(),
+        saturation: z.number().finite().min(0).max(2).optional(),
+        temperature: z.number().finite().min(-1).max(1).optional(),
+        tint: z.number().finite().min(-1).max(1).optional(),
+        highlights: z.number().finite().min(-1).max(1).optional(),
+        shadows: z.number().finite().min(-1).max(1).optional(),
+        vignette: z.number().finite().min(0).max(1).optional(),
+        vibrance: z.number().finite().min(-1).max(1).optional(),
+        whites: z.number().finite().min(-1).max(1).optional(),
+        blacks: z.number().finite().min(-1).max(1).optional(),
+      }).strict().optional(),
+    }).strict(),
+    (plan, params) => {
+      const segment = plan.segments[params.index];
+      if (!segment) throw new Error(`Segment ${params.index + 1} does not exist.`);
+      const { index, grade, effect, effectIntensity, speed, volume } = params;
+      const mergedGrade = grade
+        ? { ...NEUTRAL_VIDEO_EDIT_GRADE, ...plan.segments[index].grade, ...grade }
+        : plan.segments[index].grade;
+      return {
+        ...plan,
+        segments: plan.segments.map((item, itemIndex) =>
+          itemIndex === index
+            ? {
+                ...item,
+                ...(speed !== undefined ? { speed } : {}),
+                ...(volume !== undefined ? { volume } : {}),
+                ...(effect !== undefined ? { effect: effect as VideoEditEffect } : {}),
+                ...(effectIntensity !== undefined ? { effectIntensity } : {}),
+                grade: mergedGrade,
+              }
+            : item
+        ),
+      };
     }
   ),
   defineCommand(
