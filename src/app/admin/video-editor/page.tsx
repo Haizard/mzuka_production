@@ -95,6 +95,8 @@ import {
   buildOtio,
   buildScc,
   buildXmeml,
+  parseEdl,
+  edlSegmentsToPlanSegments,
   type VideoEditInterchangeSource,
 } from "@/lib/video-edit-interchange";
 
@@ -454,6 +456,7 @@ export default function AdminVideoEditorPage() {
     isPanelVisible(editorLayout, panelId) ? base : `${base} hidden`;
   const autosaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const activeJobIdRef = useRef<string | null>(null);
+  const edlInputRef = useRef<HTMLInputElement>(null);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -471,6 +474,22 @@ export default function AdminVideoEditorPage() {
     setCanRedo(planHistoryRef.current.future.length > 0);
     setPlanSaveStatus("unsaved");
   };
+
+  const handleImportEdl = useCallback(async (file: File) => {
+    if (!editedPlan || !jobDetail?.sourceDurations?.length) return;
+    try {
+      const text = await file.text();
+      const parsed = parseEdl(text, editedPlan.frameRate);
+      const segments = edlSegmentsToPlanSegments(parsed, jobDetail.sourceDurations);
+      if (segments.length === 0) {
+        setPageError("No EDL events found in the selected file.");
+        return;
+      }
+      updatePlanDraft({ ...editedPlan, segments });
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not import the EDL file.");
+    }
+  }, [editedPlan, jobDetail?.sourceDurations, updatePlanDraft]);
 
   const resetPlanDraft = useCallback((plan: EditPlan | null, checkpoints: PlanCheckpoint[] = []) => {
     const normalizedPlan = plan ? {
@@ -1833,6 +1852,26 @@ export default function AdminVideoEditorPage() {
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Project media</h2>
             <span className="text-[10px] text-zinc-500">{selectedVideoIds.length}/5 selected</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => edlInputRef.current?.click()}
+              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
+            >
+              Import EDL
+            </button>
+            <input
+              ref={edlInputRef}
+              type="file"
+              accept=".edl,text/plain"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImportEdl(file);
+                event.target.value = "";
+              }}
+            />
           </div>
 
           <label className="block space-y-1 text-[11px] text-zinc-400">
