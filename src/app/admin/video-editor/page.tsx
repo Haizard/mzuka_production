@@ -96,6 +96,7 @@ import {
   buildOtio,
   buildScc,
   buildXmeml,
+  formatTimecode,
   parseEdl,
   edlSegmentsToPlanSegments,
   type VideoEditInterchangeSource,
@@ -399,6 +400,7 @@ export default function AdminVideoEditorPage() {
   const [workspace, setWorkspace] = useState<VideoEditWorkspace | null>(null);
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
+  const [trimMonitorIndex, setTrimMonitorIndex] = useState<number | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
@@ -3145,6 +3147,15 @@ export default function AdminVideoEditorPage() {
                               </button>
                               <button
                                 type="button"
+                                title="Open trim and slip monitor"
+                                aria-label={`Open trim monitor for segment ${index + 1}`}
+                                onClick={() => setTrimMonitorIndex(index)}
+                                className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                              >
+                                monitor
+                              </button>
+                              <button
+                                type="button"
                                 title="Slip source 0.5s earlier"
                                 aria-label={`Slip segment ${index + 1} earlier`}
                                 onClick={() => handleSlipSegment(index, -0.5)}
@@ -4387,6 +4398,73 @@ export default function AdminVideoEditorPage() {
           <p className="py-2 text-xs text-zinc-500">No edits have been requested yet.</p>
         )}
       </section>
+
+      {trimMonitorIndex !== null && editedPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Trim and slip monitor">
+          <div className="w-full max-w-3xl rounded-lg border border-zinc-700 bg-[#1d1d1d] p-4 shadow-2xl">
+            {(() => {
+              const segment = editedPlan.segments[trimMonitorIndex];
+              const assetId = selectedVideoIds[segment?.clipNumber ? segment.clipNumber - 1 : -1];
+              const sourceDuration = jobDetail?.sourceDurations?.[segment?.clipNumber ? segment.clipNumber - 1 : -1] ?? 0;
+              if (!segment) return null;
+              return (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-zinc-100">Trim monitor · Clip {segment.clipNumber}</h2>
+                    <button type="button" onClick={() => setTrimMonitorIndex(null)} className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800">Close</button>
+                  </div>
+                  {assetId ? (
+                    <video
+                      controls
+                      preload="metadata"
+                      src={`/api/admin/video-editor/sources/${encodeURIComponent(assetId)}`}
+                      className="aspect-video w-full rounded-sm border border-black bg-black"
+                    />
+                  ) : (
+                    <div className="rounded border border-dashed border-zinc-700 p-6 text-center text-xs text-zinc-500">Source preview unavailable.</div>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1 text-xs text-zinc-300">
+                      <span>In point (seconds)</span>
+                      <input
+                        type="number"
+                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                        min={0}
+                        max={Math.max(0, sourceDuration - getMinimumSegmentDuration(editedPlan.frameRate))}
+                        value={segment.startSeconds}
+                        onChange={(event) => trimSegment(trimMonitorIndex, Number(event.target.value), segment.endSeconds)}
+                        className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
+                      />
+                    </label>
+                    <label className="space-y-1 text-xs text-zinc-300">
+                      <span>Out point (seconds)</span>
+                      <input
+                        type="number"
+                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                        min={segment.startSeconds + getMinimumSegmentDuration(editedPlan.frameRate)}
+                        max={sourceDuration}
+                        value={segment.endSeconds}
+                        onChange={(event) => trimSegment(trimMonitorIndex, segment.startSeconds, Number(event.target.value))}
+                        className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
+                    <span>Source: {formatTimecode(0, editedPlan.frameRate)}–{formatTimecode(sourceDuration, editedPlan.frameRate)}</span>
+                    <span>Selected: {formatTimecode(segment.startSeconds, editedPlan.frameRate)}–{formatTimecode(segment.endSeconds, editedPlan.frameRate)}</span>
+                    <span>Duration: {(segment.endSeconds - segment.startSeconds).toFixed(2)}s</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => handleSlipSegment(trimMonitorIndex, -0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s earlier</button>
+                    <button type="button" onClick={() => handleSlipSegment(trimMonitorIndex, 0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s later</button>
+                    <button type="button" onClick={() => setTrimMonitorIndex(null)} className="ml-auto rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Done</button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

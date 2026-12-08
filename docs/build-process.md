@@ -1122,3 +1122,8 @@ Replaced all UI logos with the new company mark (`public/brand/company-logo.jpg`
 - Login/register, admin, staff, receipts now use the landscape company logo
 - Regenerated `mg-logo-192.png`, `mg-logo-512.png`, apple-touch icon, maskable icons, and favicon
 
+
+
+## Trim/slip monitor UI
+
+Added a modal trim monitor opened from each V1 segment. It shows the source clip preview, editable in/out points, source/selected durations, and slip controls, applying through the existing `trimSegment` and `handleSlipSegment` handlers.
