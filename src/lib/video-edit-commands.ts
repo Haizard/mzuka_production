@@ -276,6 +276,29 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "shape.update",
+    "Merge geometry or style changes into an existing shape plate.",
+    z.object({
+      index: z.number().int().min(0).max(7),
+      color: HEX_COLOR.optional(),
+      opacity: z.number().finite().min(0).max(1).optional(),
+      rotation: z.number().finite().min(-180).max(180).optional(),
+      startSeconds: z.number().finite().min(0).optional(),
+      endSeconds: z.number().finite().positive().optional(),
+    }).strict(),
+    (plan, params) => {
+      const shape = (plan.shapes ?? [])[params.index];
+      if (!shape) throw new Error(`Shape ${params.index + 1} does not exist.`);
+      const { index, ...patch } = params;
+      return {
+        ...plan,
+        shapes: (plan.shapes ?? []).map((item, itemIndex) =>
+          itemIndex === index ? { ...item, ...patch } : item
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "marker.add",
     "Drop a labelled marker on the timeline.",
     z.object({
