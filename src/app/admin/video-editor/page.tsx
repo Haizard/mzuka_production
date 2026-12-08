@@ -87,6 +87,8 @@ import {
 import {
   addEditAt,
   createTrack,
+  flattenNestedSequence,
+  nestTrackRange,
   threePointEdit,
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
@@ -420,6 +422,7 @@ export default function AdminVideoEditorPage() {
   const [canRedo, setCanRedo] = useState(false);
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [trackSources, setTrackSources] = useState<Record<string, number>>({});
+  const [nestRanges, setNestRanges] = useState<Record<string, { start: number; end: number }>>({});
   const [pageError, setPageError] = useState<string | null>(null);
   const [editorLayout, setEditorLayout] = useState<VideoEditorLayout>(DEFAULT_VIDEO_EDITOR_LAYOUT);
   const [isLoading, setIsLoading] = useState(true);
@@ -1363,6 +1366,48 @@ export default function AdminVideoEditorPage() {
       tracks: (current.tracks ?? []).filter((track) => track.id !== trackId),
       nestedSequences: (current.nestedSequences ?? []).filter((nest) => nest.trackId !== trackId),
     } : current);
+  };
+
+  const nestTrackRangeAt = (trackId: string, startSeconds: number, endSeconds: number) => {
+    const current = planRef.current;
+    if (!current) return;
+    const track = (current.tracks ?? []).find((item) => item.id === trackId);
+    if (!track) return;
+    try {
+      const { sequence, remaining } = nestTrackRange(track.clips, {
+        trackId,
+        name: `${track.name} nest`,
+        startSeconds,
+        endSeconds,
+        frameRate: current.frameRate,
+      });
+      updatePlanDraft({
+        ...current,
+        tracks: (current.tracks ?? []).map((item) => item.id === trackId ? { ...item, clips: remaining } : item),
+        nestedSequences: [...(current.nestedSequences ?? []), sequence],
+      });
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not nest this track range.");
+    }
+  };
+
+  const unnestSequence = (sequenceId: string) => {
+    const current = planRef.current;
+    if (!current) return;
+    const sequence = (current.nestedSequences ?? []).find((item) => item.id === sequenceId);
+    if (!sequence) return;
+    const track = (current.tracks ?? []).find((item) => item.id === sequence.trackId);
+    if (!track) return;
+    const restored = flattenNestedSequence(sequence, current.frameRate);
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((item) => item.id === sequence.trackId
+        ? { ...item, clips: [...item.clips, ...restored].sort((left, right) => left.timelineStartSeconds - right.timelineStartSeconds) }
+        : item),
+      nestedSequences: (current.nestedSequences ?? []).filter((item) => item.id !== sequenceId),
+    });
+    setPageError(null);
   };
 
   const updateTrackClip = (
@@ -4040,6 +4085,50 @@ export default function AdminVideoEditorPage() {
                               >
                                 Cut to angle
                               </button>
+                              <div className="flex items-center gap-1 rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200">
+                                <span>Nest</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={nestRanges[track.id]?.start ?? 0}
+                                  onChange={(event) => setNestRanges((current) => ({
+                                    ...current,
+                                    [track.id]: { start: Number(event.target.value), end: current[track.id]?.end ?? 0 },
+                                  }))}
+                                  className="w-14 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-white"
+                                />
+                                <span>to</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                  value={nestRanges[track.id]?.end ?? 0}
+                                  onChange={(event) => setNestRanges((current) => ({
+                                    ...current,
+                                    [track.id]: { start: current[track.id]?.start ?? 0, end: Number(event.target.value) },
+                                  }))}
+                                  className="w-14 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-white"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={track.locked}
+                                  onClick={() => nestTrackRangeAt(track.id, nestRanges[track.id]?.start ?? 0, nestRanges[track.id]?.end ?? 0)}
+                                  className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                >
+                                  Nest
+                                </button>
+                              </div>
+                              {(editedPlan.nestedSequences ?? []).filter((nest) => nest.trackId === track.id).map((nest) => (
+                                <button
+                                  key={nest.id}
+                                  type="button"
+                                  onClick={() => unnestSequence(nest.id)}
+                                  className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
+                                >
+                                  Unnest {nest.name}
+                                </button>
+                              ))}
                               <button
                                 type="button"
                                 onClick={() => removeTrack(track.id)}
