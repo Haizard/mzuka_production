@@ -73,12 +73,33 @@ export function rawKeyToPreviewKey(rawKey: string): string {
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/jpeg", "image/jpg", "image/png", "image/webp",
 ]);
+
+/**
+ * Import matrix for source video. The editor never transcodes on import: each of
+ * these containers is decoded by the bundled FFmpeg, so widening this list is
+ * what lets a ProRes, DNxHR, MPEG-TS or WebM camera file straight into a project.
+ */
 const ALLOWED_VIDEO_TYPES = new Set([
-  "video/mp4", "video/quicktime", "video/x-matroska",
+  "video/mp4",
+  "video/quicktime",
+  "video/x-matroska",
+  "video/webm",
+  "video/x-msvideo",
+  "video/mpeg",
+  "video/mp2t",
+  "video/x-m4v",
+  "application/mxf",
 ]);
-const ALLOWED_EXTENSIONS = new Set([
-  "jpg", "jpeg", "png", "webp", "mp4", "mov", "mkv",
-]);
+
+const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"] as const;
+const VIDEO_EXTENSIONS = [
+  "mp4", "mov", "m4v", "mkv", "webm", "avi",
+  "mpg", "mpeg", "ts", "m2ts", "mts", "mxf",
+] as const;
+const ALLOWED_EXTENSIONS = new Set<string>([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
+
+/** Browsers and some S3 clients send no useful MIME type for these containers. */
+const GENERIC_MIME_TYPES = new Set(["", "application/octet-stream", "binary/octet-stream"]);
 
 const MAX_IMAGE_BYTES = 100 * 1024 * 1024;  // 100 MB
 export const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
@@ -95,19 +116,27 @@ export function validateMediaFile(
   sizeBytes?: number
 ): FileValidation {
   const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+  const normalizedMime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
 
   if (!ALLOWED_EXTENSIONS.has(ext)) {
-    return { valid: false, error: `File extension .${ext} not allowed. Allowed: jpg, jpeg, png, webp, mp4, mov, mkv` };
+    return {
+      valid: false,
+      error: `File extension .${ext} not allowed. Allowed: ${[...ALLOWED_EXTENSIONS].join(", ")}`,
+    };
   }
 
-  if (ALLOWED_IMAGE_TYPES.has(mimeType)) {
+  if (ALLOWED_IMAGE_TYPES.has(normalizedMime)) {
     if (sizeBytes && sizeBytes > MAX_IMAGE_BYTES) {
       return { valid: false, error: `Image too large. Max ${MAX_IMAGE_BYTES / 1024 / 1024}MB` };
     }
     return { valid: true, kind: "PHOTO" };
   }
 
-  if (ALLOWED_VIDEO_TYPES.has(mimeType)) {
+  const videoByMime = ALLOWED_VIDEO_TYPES.has(normalizedMime);
+  const videoByExtension = (VIDEO_EXTENSIONS as readonly string[]).includes(ext) &&
+    GENERIC_MIME_TYPES.has(normalizedMime);
+
+  if (videoByMime || videoByExtension) {
     if (sizeBytes && sizeBytes > MAX_VIDEO_BYTES) {
       return { valid: false, error: `Video too large. Max ${MAX_VIDEO_BYTES / 1024 / 1024}MB` };
     }

@@ -307,7 +307,7 @@ export default function AdminGalleriesPage() {
                                     <input
                                       key={`trailer-${asset.id}`}
                                       type="file"
-                                      accept="video/mp4,video/quicktime"
+                                      accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf"
                                       onChange={(e) => handleTrailerUpload(e, asset.id)}
                                       disabled={trailerUploadingId === asset.id}
                                       className="hidden"
@@ -351,7 +351,7 @@ export default function AdminGalleriesPage() {
                       <input
                         key={`upload-${gallery.id}`}
                         type="file"
-                        accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska"
+                        accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mpg,.mpeg,.ts,.m2ts,.mts,.mxf"
                         onChange={(e) => handleFileUpload(e, gallery.id)}
                         disabled={uploadingId !== null}
                         className="hidden"

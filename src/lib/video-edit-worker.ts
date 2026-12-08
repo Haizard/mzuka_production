@@ -262,7 +262,7 @@ function bedrockVideoFormat(mimeType: string) {
   if (mimeType === "video/mp4") return "mp4" as const;
   if (mimeType === "video/quicktime") return "mov" as const;
   if (mimeType === "video/x-matroska") return "mkv" as const;
-  throw new Error(`Bedrock video understanding does not support ${mimeType}. Choose Gemini or convert the source video.`);
+  throw new Error(`Bedrock video understanding only accepts MP4, MOV or MKV sources, not ${mimeType}. Choose Gemini for this clip or convert it first.`);
 }
 
 async function analyzeSourceVideos(
