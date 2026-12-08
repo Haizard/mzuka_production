@@ -5,6 +5,10 @@ import {
   VIDEO_EDIT_EFFECTS,
   VIDEO_EDIT_TRANSITIONS,
   rippleDeleteVideoEditSegment,
+  rollVideoEditCut,
+  rollVideoEditLayer,
+  slipVideoEditLayer,
+  slipVideoEditSegment,
   splitVideoEditPlanAtTime,
   validateVideoEditPlan,
   type VideoEditEffect,
@@ -473,6 +477,43 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "Choose the overall look of the sequence.",
     z.object({ style: z.enum(["natural", "warm", "cinematic"]) }).strict(),
     (plan, params) => ({ ...plan, style: params.style })
+  ),
+  defineCommand(
+    "segment.slip",
+    "Slip a segment's source in/out points without moving it on the timeline.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      deltaSeconds: z.number().finite(),
+    }).strict(),
+    (plan, params, context) => slipVideoEditSegment(plan, params.index, params.deltaSeconds, context.durations)
+  ),
+  defineCommand(
+    "segment.rollCut",
+    "Roll the cut between two adjacent segments by moving their shared boundary.",
+    z.object({
+      boundaryIndex: z.number().int().min(0).max(98),
+      deltaSeconds: z.number().finite(),
+    }).strict(),
+    (plan, params, context) => rollVideoEditCut(plan, params.boundaryIndex, params.deltaSeconds, context.durations)
+  ),
+  defineCommand(
+    "layer.slip",
+    "Slip a B-roll layer's source in/out points without moving it on the timeline.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      deltaSeconds: z.number().finite(),
+    }).strict(),
+    (plan, params, context) => slipVideoEditLayer(plan, params.index, params.deltaSeconds, context.durations)
+  ),
+  defineCommand(
+    "layer.roll",
+    "Roll a B-roll layer's in or out point.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      edge: z.enum(["in", "out"]),
+      deltaSeconds: z.number().finite(),
+    }).strict(),
+    (plan, params, context) => rollVideoEditLayer(plan, params.index, params.edge, params.deltaSeconds, context.durations)
   ),
 ];
 
