@@ -556,6 +556,7 @@ export async function getVideoEditJobAction(jobId: string) {
       visualAnalysis: true,
       planCheckpoints: true,
       sourceDurations: true,
+      sourceAssetIds: true,
       musicKey: true,
       outputKey: true,
       outputFilename: true,
@@ -576,6 +577,7 @@ export async function getVideoEditJobAction(jobId: string) {
   }
 
   const sourceDurations = SourceDurationsSchema.safeParse(job.sourceDurations);
+  const sourceAssetIds = SourceAssetIdsSchema.safeParse(job.sourceAssetIds);
   if (job.status === "AWAITING_PLAN_REVIEW" && !sourceDurations.success) {
     return { success: false as const, error: "Source clip durations are unavailable; queue a new edit." };
   }
@@ -604,6 +606,7 @@ export async function getVideoEditJobAction(jobId: string) {
       visualAnalysis: visualAnalysis?.success ? visualAnalysis.data : null,
       checkpoints: checkpoints.data,
       sourceDurations: sourceDurations.success ? sourceDurations.data : null,
+      sourceAssetIds: sourceAssetIds.success ? sourceAssetIds.data : null,
       hasMusicTrack: Boolean(job.musicKey),
       outputFilename: job.outputFilename,
       outputMediaAssetId: job.outputMediaAssetId,

@@ -299,6 +299,7 @@ interface VideoEditJobDetail {
     }>;
   } | null;
   sourceDurations: number[] | null;
+  sourceAssetIds: string[] | null;
   hasMusicTrack: boolean;
   outputFilename: string | null;
   outputMediaAssetId: string | null;
@@ -765,6 +766,7 @@ export default function AdminVideoEditorPage() {
         error: null,
         plan: null,
         sourceDurations: null,
+        sourceAssetIds: null,
         hasMusicTrack: false,
         outputFilename: null,
         outputMediaAssetId: null,
@@ -796,6 +798,7 @@ export default function AdminVideoEditorPage() {
       error: null,
       plan: null,
       sourceDurations: null,
+      sourceAssetIds: null,
       hasMusicTrack: false,
       outputFilename: null,
       outputMediaAssetId: null,
@@ -1661,6 +1664,7 @@ export default function AdminVideoEditorPage() {
         error: null,
         plan: result.plan,
         sourceDurations: result.sourceDurations,
+        sourceAssetIds: selectedVideoIds,
         hasMusicTrack: jobDetail?.hasMusicTrack ?? false,
         outputFilename: null,
         outputMediaAssetId: null,
@@ -1723,6 +1727,7 @@ export default function AdminVideoEditorPage() {
         error: null,
         plan: null,
         sourceDurations: null,
+        sourceAssetIds: null,
         hasMusicTrack: jobDetail?.hasMusicTrack ?? false,
         outputFilename: null,
         outputMediaAssetId: null,
@@ -4404,7 +4409,7 @@ export default function AdminVideoEditorPage() {
           <div className="w-full max-w-3xl rounded-lg border border-zinc-700 bg-[#1d1d1d] p-4 shadow-2xl">
             {(() => {
               const segment = editedPlan.segments[trimMonitorIndex];
-              const assetId = selectedVideoIds[segment?.clipNumber ? segment.clipNumber - 1 : -1];
+              const assetId = jobDetail?.sourceAssetIds?.[segment?.clipNumber ? segment.clipNumber - 1 : -1];
               const sourceDuration = jobDetail?.sourceDurations?.[segment?.clipNumber ? segment.clipNumber - 1 : -1] ?? 0;
               if (!segment) return null;
               return (
