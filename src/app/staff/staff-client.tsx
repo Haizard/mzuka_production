@@ -306,7 +306,7 @@ export default function StaffDashboardClient({ userName, staffRole }: Props) {
                             key={`file-${task.id}`}
                             type="file"
                             ref={(el) => { fileInputRefs.current[task.id] = el; }}
-                            accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mpg,.mpeg,.ts,.m2ts,.mts,.mxf"
+                            accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf,video/ogg,video/x-flv,video/3gpp,video/3gpp2,video/x-ms-wmv,video/av1,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mpg,.mpeg,.ts,.m2ts,.mts,.mxf,.ogg,.ogv,.flv,.f4v,.3gp,.3g2,.wmv,.asf,.av1,.ivf"
                             onChange={(e) => {
                               const file = e.target.files?.[0];
                               e.target.value = "";

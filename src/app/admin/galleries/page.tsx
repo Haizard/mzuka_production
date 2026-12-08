@@ -351,7 +351,7 @@ export default function AdminGalleriesPage() {
                       <input
                         key={`upload-${gallery.id}`}
                         type="file"
-                        accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mpg,.mpeg,.ts,.m2ts,.mts,.mxf"
+                        accept="image/jpeg,image/jpg,image/png,image/webp,video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,video/mpeg,video/mp2t,application/mxf,video/ogg,video/x-flv,video/3gpp,video/3gpp2,video/x-ms-wmv,video/av1,.mp4,.mov,.m4v,.mkv,.webm,.avi,.mpg,.mpeg,.ts,.m2ts,.mts,.mxf,.ogg,.ogv,.flv,.f4v,.3gp,.3g2,.wmv,.asf,.av1,.ivf"
                         onChange={(e) => handleFileUpload(e, gallery.id)}
                         disabled={uploadingId !== null}
                         className="hidden"

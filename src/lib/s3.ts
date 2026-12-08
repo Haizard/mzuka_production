@@ -89,12 +89,28 @@ const ALLOWED_VIDEO_TYPES = new Set([
   "video/mp2t",
   "video/x-m4v",
   "application/mxf",
+  "video/ogg",
+  "application/ogg",
+  "video/x-flv",
+  "video/3gpp",
+  "video/3gpp2",
+  "video/x-ms-wmv",
+  "video/x-ms-asf",
+  "video/mp4v-es",
+  "video/av1",
+  "video/x-av1",
+  "video/x-f4v",
+  "application/x-mpegURL",
+  "video/x-matroska-3d",
 ]);
 
 const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"] as const;
 const VIDEO_EXTENSIONS = [
   "mp4", "mov", "m4v", "mkv", "webm", "avi",
   "mpg", "mpeg", "ts", "m2ts", "mts", "mxf",
+  "ogg", "ogv", "flv", "f4v", "3gp", "3g2",
+  "wmv", "asf", "av1", "ivf", "vob", "m2v",
+  "mp2", "mpe", "m1v", "m4p", "m4b",
 ] as const;
 const ALLOWED_EXTENSIONS = new Set<string>([...IMAGE_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 
