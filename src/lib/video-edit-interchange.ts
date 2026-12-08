@@ -489,3 +489,45 @@ export function buildScc(
 
   return `${lines.join("\n")}\n`;
 }
+
+export interface ParsedEdlSegment {
+  eventNumber: number;
+  clipNumber: number;
+  sourceStartSeconds: number;
+  sourceEndSeconds: number;
+  recordStartSeconds: number;
+  recordEndSeconds: number;
+}
+
+function edlTimecodeToSeconds(timecode: string, frameRate: number): number {
+  const parts = timecode.trim().split(":");
+  if (parts.length !== 4) return 0;
+  const [hours, minutes, seconds, frames] = parts.map((part) => Number(part));
+  const wholeRate = Math.max(1, Math.round(frameRate));
+  return hours * 3600 + minutes * 60 + seconds + (Number.isFinite(frames) ? frames / wholeRate : 0);
+}
+
+/**
+ * Parse a CMX 3600 EDL into structured segment ranges. The caller maps the
+ * returned `clipNumber` values to its source list and validates durations.
+ */
+export function parseEdl(edlText: string, frameRate = 30): ParsedEdlSegment[] {
+  const segments: ParsedEdlSegment[] = [];
+  for (const rawLine of edlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("TITLE:") || line.startsWith("FCM:") || line.startsWith("*") || line.startsWith("\"")) continue;
+    const match = line.match(/^\s*(\d+)\s+(\S+)\s+(V|A|B|C)\s+(C|D)\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})\s+(\d{2}:\d{2}:\d{2}:\d{2})/);
+    if (!match) continue;
+    const clipNumber = Number(match[2].replace(/^0+/, "")) || Number(match[2]);
+    segments.push({
+      eventNumber: Number(match[1]),
+      clipNumber: Number.isFinite(clipNumber) ? clipNumber : 0,
+      sourceStartSeconds: edlTimecodeToSeconds(match[5], frameRate),
+      sourceEndSeconds: edlTimecodeToSeconds(match[6], frameRate),
+      recordStartSeconds: edlTimecodeToSeconds(match[7], frameRate),
+      recordEndSeconds: edlTimecodeToSeconds(match[8], frameRate),
+    });
+  }
+  return segments;
+}
+
