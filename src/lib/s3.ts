@@ -104,7 +104,10 @@ const ALLOWED_VIDEO_TYPES = new Set([
   "video/x-matroska-3d",
 ]);
 
-const IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "webp"] as const;
+const IMAGE_EXTENSIONS = [
+  "jpg", "jpeg", "png", "webp",
+  "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw", "dcr", "kdc", "mrw",
+] as const;
 const VIDEO_EXTENSIONS = [
   "mp4", "mov", "m4v", "mkv", "webm", "avi",
   "mpg", "mpeg", "ts", "m2ts", "mts", "mxf",
@@ -141,16 +144,18 @@ export function validateMediaFile(
     };
   }
 
-  if (ALLOWED_IMAGE_TYPES.has(normalizedMime)) {
+  const videoByMime = ALLOWED_VIDEO_TYPES.has(normalizedMime);
+  const videoByExtension = (VIDEO_EXTENSIONS as readonly string[]).includes(ext) &&
+    GENERIC_MIME_TYPES.has(normalizedMime);
+  const imageByExtension = (IMAGE_EXTENSIONS as readonly string[]).includes(ext) &&
+    GENERIC_MIME_TYPES.has(normalizedMime);
+
+  if (ALLOWED_IMAGE_TYPES.has(normalizedMime) || imageByExtension) {
     if (sizeBytes && sizeBytes > MAX_IMAGE_BYTES) {
       return { valid: false, error: `Image too large. Max ${MAX_IMAGE_BYTES / 1024 / 1024}MB` };
     }
     return { valid: true, kind: "PHOTO" };
   }
-
-  const videoByMime = ALLOWED_VIDEO_TYPES.has(normalizedMime);
-  const videoByExtension = (VIDEO_EXTENSIONS as readonly string[]).includes(ext) &&
-    GENERIC_MIME_TYPES.has(normalizedMime);
 
   if (videoByMime || videoByExtension) {
     if (sizeBytes && sizeBytes > MAX_VIDEO_BYTES) {
