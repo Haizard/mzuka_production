@@ -210,6 +210,34 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "overlay.update",
+    "Merge style or timing changes into an existing title card.",
+    z.object({
+      index: z.number().int().min(0).max(7),
+      text: z.string().trim().min(1).max(120).optional(),
+      startSeconds: z.number().finite().min(0).optional(),
+      endSeconds: z.number().finite().positive().optional(),
+      position: POSITION.optional(),
+      color: HEX_COLOR.optional(),
+      uppercase: z.boolean().optional(),
+      align: z.enum(["left", "center", "right"]).optional(),
+      offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
+      offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
+      shadow: z.boolean().optional(),
+    }).strict(),
+    (plan, params) => {
+      const overlay = plan.overlays[params.index];
+      if (!overlay) throw new Error(`Title ${params.index + 1} does not exist.`);
+      const { index, ...patch } = params;
+      return {
+        ...plan,
+        overlays: plan.overlays.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, ...patch } : item
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "shape.add",
     "Add a rectangle or ellipse plate under the title cards.",
     z.object({
