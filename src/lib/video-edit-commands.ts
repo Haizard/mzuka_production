@@ -390,6 +390,27 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "caption.update",
+    "Merge timing or text changes into an existing caption cue.",
+    z.object({
+      index: z.number().int().min(0).max(199),
+      startSeconds: z.number().finite().min(0).optional(),
+      endSeconds: z.number().finite().positive().optional(),
+      text: z.string().trim().min(1).max(200).optional(),
+    }).strict(),
+    (plan, params) => {
+      const caption = (plan.captions ?? [])[params.index];
+      if (!caption) throw new Error(`Caption ${params.index + 1} does not exist.`);
+      const { index, ...patch } = params;
+      return {
+        ...plan,
+        captions: (plan.captions ?? []).map((item, itemIndex) =>
+          itemIndex === index ? { ...item, ...patch } : item
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "marker.update",
     "Move or relabel an existing marker.",
     z.object({
