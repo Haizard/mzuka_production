@@ -628,7 +628,7 @@ describe("video edit looks and transitions", () => {
     }, [8, 3])).toThrow();
     expect(() => validateVideoEditPlan({
       ...plan,
-      segments: [{ ...plan.segments[0], effect: "lens-flare" }],
+      segments: [{ ...plan.segments[0], effect: "not-an-effect" }],
     }, [8, 3])).toThrow();
   });
 
