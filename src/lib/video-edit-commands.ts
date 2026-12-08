@@ -213,21 +213,39 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "shape.add",
     "Add a rectangle or ellipse plate under the title cards.",
     z.object({
-      kind: z.enum(["rect", "ellipse"]).default("rect"),
-      x: z.number().finite().min(0).max(1),
-      y: z.number().finite().min(0).max(1),
-      width: z.number().finite().min(0.01).max(1),
-      height: z.number().finite().min(0.01).max(1),
+      kind: z.enum(["rect", "ellipse", "polygon"]).default("rect"),
+      x: z.number().finite().min(0).max(1).optional(),
+      y: z.number().finite().min(0).max(1).optional(),
+      width: z.number().finite().min(0.01).max(1).optional(),
+      height: z.number().finite().min(0.01).max(1).optional(),
+      points: z.array(z.object({
+        x: z.number().finite().min(0).max(1),
+        y: z.number().finite().min(0).max(1),
+      })).min(3).max(24).optional(),
       color: HEX_COLOR.default("#000000"),
       opacity: z.number().finite().min(0).max(1).default(1),
       rotation: z.number().finite().min(-180).max(180).default(0),
       startSeconds: z.number().finite().min(0),
       endSeconds: z.number().finite().positive(),
-    }).strict(),
+    }).strict().refine((shape) =>
+      shape.kind === "polygon"
+        ? Array.isArray(shape.points) && shape.points.length >= 3
+        : shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined,
+      { message: "Shape geometry is incomplete for its kind." }
+    ),
     (plan, params) => ({
       ...plan,
       shapes: [...(plan.shapes ?? []), params as NonNullable<VideoEditPlan["shapes"]>[number]],
     })
+  ),
+  defineCommand(
+    "shape.remove",
+    "Remove a shape plate by its position in the shape list.",
+    z.object({ index: z.number().int().min(0).max(7) }).strict(),
+    (plan, params) => {
+      if (!(plan.shapes ?? [])[params.index]) throw new Error(`Shape ${params.index + 1} does not exist.`);
+      return { ...plan, shapes: (plan.shapes ?? []).filter((_, index) => index !== params.index) };
+    }
   ),
   defineCommand(
     "marker.add",
@@ -240,6 +258,15 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       ...plan,
       markers: [...plan.markers, params],
     })
+  ),
+  defineCommand(
+    "marker.remove",
+    "Remove a marker by its position in the marker list.",
+    z.object({ index: z.number().int().min(0).max(49) }).strict(),
+    (plan, params) => {
+      if (!plan.markers[params.index]) throw new Error(`Marker ${params.index + 1} does not exist.`);
+      return { ...plan, markers: plan.markers.filter((_, index) => index !== params.index) };
+    }
   ),
   defineCommand(
     "export.range",

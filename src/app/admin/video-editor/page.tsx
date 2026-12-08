@@ -257,11 +257,12 @@ interface EditPlan {
     shadow?: boolean;
   }>;
   shapes?: Array<{
-    kind: "rect" | "ellipse";
-    x: number;
-    y: number;
-    width: number;
-    height: number;
+    kind: "rect" | "ellipse" | "polygon";
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    points?: Array<{ x: number; y: number }>;
     color: string;
     opacity: number;
     rotation: number;
@@ -3426,6 +3427,7 @@ export default function AdminVideoEditorPage() {
                                 >
                                   <option value="rect">Rectangle</option>
                                   <option value="ellipse">Ellipse</option>
+                                  <option value="polygon">Polygon</option>
                                 </select>
                               </label>
                               {(["x", "y", "width", "height"] as const).map((key) => (

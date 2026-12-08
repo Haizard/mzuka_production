@@ -1106,17 +1106,26 @@ export const VideoEditPlanSchema = z.object({
     shadow: z.boolean().optional(),
   }).strict()).max(8).default([]),
   shapes: z.array(z.object({
-    kind: z.enum(["rect", "ellipse"]),
-    x: z.number().finite().min(0).max(1),
-    y: z.number().finite().min(0).max(1),
-    width: z.number().finite().min(0.01).max(1),
-    height: z.number().finite().min(0.01).max(1),
+    kind: z.enum(["rect", "ellipse", "polygon"]),
+    x: z.number().finite().min(0).max(1).optional(),
+    y: z.number().finite().min(0).max(1).optional(),
+    width: z.number().finite().min(0.01).max(1).optional(),
+    height: z.number().finite().min(0.01).max(1).optional(),
+    points: z.array(z.object({
+      x: z.number().finite().min(0).max(1),
+      y: z.number().finite().min(0).max(1),
+    })).min(3).max(24).optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
     opacity: z.number().finite().min(0).max(1).default(1),
     rotation: z.number().finite().min(-180).max(180).default(0),
     startSeconds: z.number().finite().min(0),
     endSeconds: z.number().finite().positive(),
-  }).strict()).max(8).optional(),
+  }).strict().refine((shape) =>
+    shape.kind === "polygon"
+      ? Array.isArray(shape.points) && shape.points.length >= 3
+      : shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined,
+    { message: "Shape geometry is incomplete for its kind." }
+  )).max(8).optional(),
   markers: z.array(z.object({
     timeSeconds: z.number().finite().min(0),
     label: z.string().trim().max(80),
@@ -1779,11 +1788,12 @@ export function buildTextOverlaySvg(
 /** Builds a transparent shape plate (rect or ellipse) for the timeline. */
 export function buildShapeOverlaySvg(
   shape: {
-    kind: "rect" | "ellipse";
-    x: number;
-    y: number;
-    width: number;
-    height: number;
+    kind: "rect" | "ellipse" | "polygon";
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    points?: Array<{ x: number; y: number }>;
     color: string;
     opacity: number;
     rotation: number;
@@ -1792,16 +1802,28 @@ export function buildShapeOverlaySvg(
   quality: VideoEditPlan["quality"] = "preview"
 ): string {
   const [width, height] = getOutputSize(aspectRatio, quality);
-  const boxWidth = shape.width * width;
-  const boxHeight = shape.height * height;
-  const x = shape.x * width;
-  const y = shape.y * height;
+  const fill = `fill="${shape.color}" fill-opacity="${shape.opacity.toFixed(3)}"`;
+  if (shape.kind === "polygon" && shape.points && shape.points.length >= 3) {
+    const scaledPoints = shape.points.map((point) => `${(point.x * width).toFixed(2)},${(point.y * height).toFixed(2)}`).join(" ");
+    const xs = shape.points.map((point) => point.x * width);
+    const ys = shape.points.map((point) => point.y * height);
+    const centreX = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const centreY = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const transform = Math.abs(shape.rotation) > 1e-6
+      ? ` transform="rotate(${shape.rotation.toFixed(1)} ${centreX.toFixed(2)} ${centreY.toFixed(2)})"`
+      : "";
+    const element = `<polygon points="${scaledPoints}" ${fill}${transform}/>`;
+    return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${element}</svg>`;
+  }
+  const boxWidth = (shape.width ?? 0.2) * width;
+  const boxHeight = (shape.height ?? 0.2) * height;
+  const x = (shape.x ?? 0) * width;
+  const y = (shape.y ?? 0) * height;
   const centreX = x + boxWidth / 2;
   const centreY = y + boxHeight / 2;
   const transform = Math.abs(shape.rotation) > 1e-6
     ? ` transform="rotate(${shape.rotation.toFixed(1)} ${centreX.toFixed(2)} ${centreY.toFixed(2)})"`
     : "";
-  const fill = `fill="${shape.color}" fill-opacity="${shape.opacity.toFixed(3)}"`;
   const element = shape.kind === "ellipse"
     ? `<ellipse cx="${centreX.toFixed(2)}" cy="${centreY.toFixed(2)}" rx="${(boxWidth / 2).toFixed(2)}" ry="${(boxHeight / 2).toFixed(2)}" ${fill}${transform}/>`
     : `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${boxWidth.toFixed(2)}" height="${boxHeight.toFixed(2)}" ${fill}${transform}/>`;
