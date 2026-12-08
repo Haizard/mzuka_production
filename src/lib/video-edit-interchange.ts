@@ -511,6 +511,26 @@ function edlTimecodeToSeconds(timecode: string, frameRate: number): number {
  * Parse a CMX 3600 EDL into structured segment ranges. The caller maps the
  * returned `clipNumber` values to its source list and validates durations.
  */
+export function edlSegmentsToPlanSegments(
+  parsed: ParsedEdlSegment[],
+  sourceDurations: number[]
+): VideoEditPlan["segments"] {
+  return parsed.map((segment) => {
+    const clipNumber = segment.clipNumber > 0 ? segment.clipNumber : 1;
+    const duration = sourceDurations[clipNumber - 1] ?? segment.sourceEndSeconds;
+    const start = Math.max(0, Math.min(segment.sourceStartSeconds, duration));
+    const end = Math.max(start + 0.1, Math.min(segment.sourceEndSeconds, duration));
+    return {
+      clipNumber,
+      startSeconds: start,
+      endSeconds: end,
+      speed: 1,
+      volume: 1,
+      hardCutAfter: false,
+    };
+  });
+}
+
 export function parseEdl(edlText: string, frameRate = 30): ParsedEdlSegment[] {
   const segments: ParsedEdlSegment[] = [];
   for (const rawLine of edlText.split(/\r?\n/)) {
