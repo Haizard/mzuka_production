@@ -897,6 +897,12 @@ export async function approveVideoEditAction(jobId: string) {
   }
   const outputKey = job.outputKey;
   const outputFilename = job.outputFilename;
+  // Container follows the export codec chosen on the timeline.
+  const outputMimeType = outputFilename.endsWith(".mov")
+    ? "video/quicktime"
+    : outputFilename.endsWith(".webm")
+      ? "video/webm"
+      : "video/mp4";
 
   const assetId = await prisma.$transaction(async (transaction) => {
     const claim = await transaction.videoEditJob.updateMany({
@@ -916,7 +922,7 @@ export async function approveVideoEditAction(jobId: string) {
         storageProvider: job.outputStorageProvider,
         originalKey: outputKey,
         filename: outputFilename,
-        mimeType: "video/mp4",
+        mimeType: outputMimeType,
         releaseStatus: "DRAFT",
         uploadedByStaffId: user.id,
       },

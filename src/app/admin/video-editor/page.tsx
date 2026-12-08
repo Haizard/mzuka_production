@@ -34,16 +34,56 @@ import {
   saveVideoEditPlanDraftAction,
   submitVideoEditPlanAction,
 } from "./actions";
+import { AudioMixer } from "./audio-mixer";
+import { ColorGrading } from "./color-grading";
+import { LoudnessMeter } from "./loudness-meter";
 import { SourceStoryboard } from "./source-storyboard";
+import { VideoScopes } from "./video-scopes";
 import { TimelineOverview } from "./timeline-overview";
 import {
+  NEUTRAL_VIDEO_EDIT_GRADE,
+  NEUTRAL_VIDEO_EDIT_MOTION,
+  VIDEO_BLEND_OPTIONS,
+  VIDEO_EDIT_AUTOMATION_MODES,
+  VIDEO_EDIT_CODEC_OPTIONS,
+  VIDEO_EDIT_TRANSITION_OPTIONS,
+  VIDEO_EFFECT_OPTIONS,
+  formatCaptions,
   getFramesPerSecond,
   getMinimumSegmentDuration,
   getVideoEditDuration,
+  getVideoEditOutputSize,
+  parseCaptions,
+  rollVideoEditCut,
+  rollVideoEditLayer,
+  slipVideoEditLayer,
+  slipVideoEditSegment,
   splitVideoEditPlanAtTime,
   snapSecondsToFrame,
   snapTransitionToFrame,
+  type VideoEditAudioInsert,
+  type VideoEditBlendMode,
+  type VideoEditCodec,
+  type VideoEditEffect,
+  type VideoEditGrade,
+  type VideoEditMotion,
+  type VideoEditMotionKeyframe,
+  type VideoEditTransition,
 } from "@/lib/video-edit-plan";
+import {
+  addEditAt,
+  createTrack,
+  threePointEdit,
+  type ThreePointMode,
+} from "@/lib/video-edit-multitrack";
+import {
+  buildEdl,
+  buildFcpxml,
+  buildOtio,
+  buildScc,
+  buildXmeml,
+  type VideoEditInterchangeSource,
+} from "@/lib/video-edit-interchange";
 
 interface VideoOption {
   id: string;
@@ -73,6 +113,57 @@ interface VideoEditWorkspace {
   jobs: VideoEditJobSummary[];
 }
 
+type EditTrackClip = {
+  clipNumber: number;
+  sourceStartSeconds: number;
+  sourceEndSeconds: number;
+  timelineStartSeconds: number;
+  speed: number;
+  volume: number;
+  pan?: number;
+  muted?: boolean;
+  grade?: VideoEditGrade;
+  effect?: VideoEditEffect;
+  effectIntensity?: number;
+  motion?: VideoEditMotion;
+};
+
+type EditTrack = {
+  id: string;
+  name: string;
+  kind: "video" | "audio";
+  enabled: boolean;
+  locked: boolean;
+  solo: boolean;
+  muted: boolean;
+  volume?: number;
+  pan?: number;
+  opacity?: number;
+  inserts?: VideoEditAudioInsert[];
+  sends?: Array<{ busId: string; levelDb: number }>;
+  output?: string;
+  automation?: (typeof VIDEO_EDIT_AUTOMATION_MODES)[number];
+  volumeKeyframes?: Array<{ atSeconds: number; volume: number }>;
+  clips: EditTrackClip[];
+};
+
+type EditAudioBus = {
+  id: string;
+  name: string;
+  kind: "submix" | "fx";
+  faderDb?: number;
+  reverb?: { decaySeconds: number; wet: number };
+  delay?: { timeMs: number; feedback: number; wet: number };
+};
+
+type EditNestedSequence = {
+  id: string;
+  name: string;
+  trackId: string;
+  timelineStartSeconds: number;
+  clips: EditTrackClip[];
+};
+
 interface EditPlan {
   title: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
@@ -82,8 +173,26 @@ interface EditPlan {
   style: "natural" | "warm" | "cinematic";
   audio: "original" | "mute" | "music" | "mix";
   musicVolume: number;
-  transition: "cut" | "fade" | "dissolve";
+  transition: VideoEditTransition;
   transitionDurationSeconds: number;
+  codec?: VideoEditCodec;
+  masterVolume?: number;
+  normalizeLoudness?: boolean;
+  captions?: Array<{
+    startSeconds: number;
+    endSeconds: number;
+    text: string;
+  }>;
+  audioChain?: {
+    highpassHz?: number;
+    lowpassHz?: number;
+    eq?: Array<{ frequency: number; gain: number; width?: number }>;
+    compressor?: boolean;
+    limiter?: boolean;
+    denoise?: boolean;
+  };
+  duckMusic?: boolean;
+  duckAmountDb?: number;
   segments: Array<{
     clipNumber: number;
     startSeconds: number;
@@ -91,6 +200,15 @@ interface EditPlan {
     speed: number;
     volume: number;
     hardCutAfter: boolean;
+    grade?: VideoEditGrade;
+    effect?: VideoEditEffect;
+    motion?: VideoEditMotion;
+    keyframes?: VideoEditMotionKeyframe[];
+    effectIntensity?: number;
+    pan?: number;
+    fadeInSeconds?: number;
+    fadeOutSeconds?: number;
+    volumeKeyframes?: Array<{ atSeconds: number; volume: number }>;
   }>;
   videoLayers: Array<{
     clipNumber: number;
@@ -100,7 +218,11 @@ interface EditPlan {
     speed: number;
     scale: number;
     position: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+    blend?: VideoEditBlendMode;
   }>;
+  tracks?: EditTrack[];
+  nestedSequences?: EditNestedSequence[];
+  audioBuses?: EditAudioBus[];
   overlays: Array<{
     text: string;
     startSeconds: number;
@@ -165,6 +287,70 @@ function statusLabel(status: string) {
   return status.replaceAll("_", " ").toLowerCase();
 }
 
+function downloadTextFile(filename: string, contents: string, mimeType: string) {
+  const blob = new Blob([contents], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+const MOTION_SLIDERS: Array<{
+  key: keyof VideoEditMotion;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+}> = [
+  { key: "scale", label: "Zoom", min: 1, max: 2, step: 0.01 },
+  { key: "panX", label: "Pan X", min: -1, max: 1, step: 0.01 },
+  { key: "panY", label: "Pan Y", min: -1, max: 1, step: 0.01 },
+  { key: "rotation", label: "Rotation", min: -45, max: 45, step: 1 },
+  { key: "opacity", label: "Opacity", min: 0, max: 1, step: 0.01 },
+];
+
+const MOTION_KEYFRAME_CHANNELS: Array<{
+  key: "scale" | "panX" | "panY" | "rotation" | "opacity";
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+}> = [
+  { key: "scale", label: "Zoom", min: 1, max: 2, step: 0.01 },
+  { key: "panX", label: "Pan X", min: -1, max: 1, step: 0.01 },
+  { key: "panY", label: "Pan Y", min: -1, max: 1, step: 0.01 },
+  { key: "rotation", label: "Rotation", min: -45, max: 45, step: 1 },
+  { key: "opacity", label: "Opacity", min: 0, max: 1, step: 0.01 },
+];
+
+type NumericGradeKey =
+  | "exposure" | "contrast" | "saturation" | "temperature" | "tint"
+  | "highlights" | "shadows" | "vignette" | "whites" | "blacks" | "vibrance";
+
+const GRADE_SLIDERS: Array<{
+  key: NumericGradeKey;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+}> = [
+  { key: "exposure", label: "Exposure", min: -2, max: 2, step: 0.05 },
+  { key: "contrast", label: "Contrast", min: 0.5, max: 2, step: 0.01 },
+  { key: "saturation", label: "Saturation", min: 0, max: 2, step: 0.01 },
+  { key: "temperature", label: "Temperature", min: -1, max: 1, step: 0.01 },
+  { key: "tint", label: "Tint", min: -1, max: 1, step: 0.01 },
+  { key: "highlights", label: "Highlights", min: -1, max: 1, step: 0.01 },
+  { key: "shadows", label: "Shadows", min: -1, max: 1, step: 0.01 },
+  { key: "vignette", label: "Vignette", min: 0, max: 1, step: 0.01 },
+  { key: "whites", label: "Whites", min: -1, max: 1, step: 0.01 },
+  { key: "blacks", label: "Blacks", min: -1, max: 1, step: 0.01 },
+  { key: "vibrance", label: "Vibrance", min: -1, max: 1, step: 0.01 },
+];
+
 export default function AdminVideoEditorPage() {
   const [workspace, setWorkspace] = useState<VideoEditWorkspace | null>(null);
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
@@ -181,10 +367,12 @@ export default function AdminVideoEditorPage() {
   const [editedPlan, setEditedPlan] = useState<EditPlan | null>(null);
   const [planCheckpoints, setPlanCheckpoints] = useState<PlanCheckpoint[]>([]);
   const [checkpointName, setCheckpointName] = useState("");
+  const [captionDraft, setCaptionDraft] = useState("");
   const [planSaveStatus, setPlanSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [musicFile, setMusicFile] = useState<File | null>(null);
+  const [trackSources, setTrackSources] = useState<Record<string, number>>({});
   const [pageError, setPageError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -227,10 +415,31 @@ export default function AdminVideoEditorPage() {
     const normalizedPlan = plan ? {
       ...plan,
       markers: plan.markers ?? [],
+      captions: plan.captions ?? [],
+      codec: plan.codec ?? "h264",
+      masterVolume: plan.masterVolume ?? 1,
+      normalizeLoudness: plan.normalizeLoudness ?? false,
       segments: plan.segments.map((segment) => ({
         ...segment,
         hardCutAfter: segment.hardCutAfter ?? false,
+        effect: segment.effect ?? "none",
+        grade: segment.grade ?? { ...NEUTRAL_VIDEO_EDIT_GRADE },
       })),
+      videoLayers: plan.videoLayers.map((layer) => ({ ...layer, blend: layer.blend ?? "normal" })),
+      tracks: (plan.tracks ?? []).map((track) => ({
+        ...track,
+        enabled: track.enabled ?? true,
+        locked: track.locked ?? false,
+        solo: track.solo ?? false,
+        muted: track.muted ?? false,
+        clips: track.clips.map((clip) => ({
+          ...clip,
+          speed: clip.speed ?? 1,
+          volume: clip.volume ?? 1,
+        })),
+      })),
+      nestedSequences: plan.nestedSequences ?? [],
+      audioBuses: plan.audioBuses ?? [],
     } : null;
     planRef.current = normalizedPlan;
     setEditedPlan(normalizedPlan);
@@ -640,6 +849,215 @@ export default function AdminVideoEditorPage() {
     setPageError(null);
   };
 
+  const importCaptions = (text: string, mode: "replace" | "append") => {
+    const current = planRef.current;
+    if (!current) return;
+    const duration = getVideoEditDuration(current);
+    const parsed = parseCaptions(text)
+      .map((caption) => ({
+        startSeconds: snapSecondsToFrame(Math.min(caption.startSeconds, duration), current.frameRate),
+        endSeconds: snapSecondsToFrame(Math.min(caption.endSeconds, duration), current.frameRate),
+        text: caption.text,
+      }))
+      .filter((caption) => caption.endSeconds > caption.startSeconds);
+    if (parsed.length === 0) {
+      setPageError("No caption cues were found in that text. Paste or upload an SRT or WebVTT file.");
+      return;
+    }
+    const captions = (mode === "replace" ? parsed : [...(current.captions ?? []), ...parsed])
+      .slice(0, 200);
+    updatePlanDraft({ ...current, captions });
+    setPageError(null);
+  };
+
+  const updateCaption = (
+    index: number,
+    patch: Partial<NonNullable<EditPlan["captions"]>[number]>
+  ) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      captions: (current.captions ?? []).map((caption, captionIndex) =>
+        captionIndex === index ? { ...caption, ...patch } : caption
+      ),
+    } : current);
+  };
+
+  const removeCaption = (index: number) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      captions: (current.captions ?? []).filter((_, captionIndex) => captionIndex !== index),
+    } : current);
+  };
+
+  const handleSlipSegment = (index: number, deltaSeconds: number) => {
+    const current = planRef.current;
+    const durations = jobDetail?.sourceDurations;
+    if (!current || !durations) return;
+    try {
+      updatePlanDraft(slipVideoEditSegment(current, index, deltaSeconds, durations));
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not slip this clip.");
+    }
+  };
+
+  const handleRollCut = (boundaryIndex: number, deltaSeconds: number) => {
+    const current = planRef.current;
+    const durations = jobDetail?.sourceDurations;
+    if (!current || !durations) return;
+    try {
+      updatePlanDraft(rollVideoEditCut(current, boundaryIndex, deltaSeconds, durations));
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not roll this cut.");
+    }
+  };
+
+  const handleLayerSlip = (index: number, deltaSeconds: number) => {
+    const current = planRef.current;
+    const durations = jobDetail?.sourceDurations;
+    if (!current || !durations) return;
+    try {
+      updatePlanDraft(slipVideoEditLayer(current, index, deltaSeconds, durations));
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not slip this B-roll layer.");
+    }
+  };
+
+  const handleLayerRoll = (index: number, edge: "in" | "out", deltaSeconds: number) => {
+    const current = planRef.current;
+    const durations = jobDetail?.sourceDurations;
+    if (!current || !durations) return;
+    try {
+      updatePlanDraft(rollVideoEditLayer(current, index, edge, deltaSeconds, durations));
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not roll this B-roll layer.");
+    }
+  };
+
+  const setSegmentKeyframes = (
+    segmentIndex: number,
+    keyframes: VideoEditMotionKeyframe[] | undefined
+  ) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      segments: current.segments.map((segment, index) => index === segmentIndex
+        ? { ...segment, keyframes }
+        : segment),
+    } : current);
+  };
+
+  const addMotionKeyframe = (segmentIndex: number) => {
+    const current = planRef.current;
+    const segment = current?.segments[segmentIndex];
+    if (!current || !segment) return;
+    const existing = segment.keyframes ?? [];
+    if (existing.length >= 12) return;
+    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const previousAt = existing.length === 0 ? 0 : existing[existing.length - 1].atSeconds;
+    const nextAt = existing.length === 0
+      ? 0
+      : snapSecondsToFrame(Math.min(duration, previousAt + Math.max(0.5, duration / 2)), current.frameRate);
+    if (existing.length > 0 && nextAt <= previousAt + 1e-3) {
+      setPageError("No room left for another keyframe on this clip.");
+      return;
+    }
+    const motion = segment.motion ?? NEUTRAL_VIDEO_EDIT_MOTION;
+    const keyframe: VideoEditMotionKeyframe = existing.length === 0
+      ? { atSeconds: 0, scale: 1, panX: 0, panY: 0, rotation: 0, opacity: 1, easing: "linear" }
+      : { atSeconds: nextAt, ...motion, easing: "linear" };
+    setSegmentKeyframes(segmentIndex, [...existing, keyframe]);
+    setPageError(null);
+  };
+
+  const updateMotionKeyframe = (
+    segmentIndex: number,
+    keyframeIndex: number,
+    patch: Partial<VideoEditMotionKeyframe>
+  ) => {
+    const current = planRef.current;
+    const segment = current?.segments[segmentIndex];
+    if (!current || !segment?.keyframes) return;
+    setSegmentKeyframes(
+      segmentIndex,
+      segment.keyframes.map((keyframe, index) => index === keyframeIndex
+        ? { ...keyframe, ...patch }
+        : keyframe)
+    );
+  };
+
+  const removeMotionKeyframe = (segmentIndex: number, keyframeIndex: number) => {
+    const current = planRef.current;
+    const segment = current?.segments[segmentIndex];
+    if (!current || !segment?.keyframes) return;
+    const remaining = segment.keyframes.filter((_, index) => index !== keyframeIndex);
+    setSegmentKeyframes(segmentIndex, remaining.length >= 2 ? remaining : undefined);
+  };
+
+  const buildInterchangeSources = (plan: EditPlan): VideoEditInterchangeSource[] => {
+    const videos = selectedGallery?.videos ?? [];
+    return Array.from(new Set(plan.segments.map((segment) => segment.clipNumber))).map((clipNumber) => {
+      const videoId = selectedVideoIds[clipNumber - 1];
+      const video = videos.find((candidate) => candidate.id === videoId);
+      return {
+        clipNumber,
+        filename: video?.filename ?? `clip-${clipNumber}.mp4`,
+        durationSeconds: jobDetail?.sourceDurations?.[clipNumber - 1] ?? 0,
+      };
+    });
+  };
+
+  const handleInterchangeExport = (format: "edl" | "fcpxml" | "xmeml" | "otio" | "scc") => {
+    const plan = planRef.current ?? jobDetail?.plan;
+    if (!plan) return;
+    const sources = buildInterchangeSources(plan);
+    const safeTitle = (plan.title || "timeline").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "timeline";
+    if (format === "scc") {
+      try {
+        downloadTextFile(`${safeTitle}.scc`, buildScc(plan), "text/plain");
+        setPageError(null);
+      } catch (error) {
+        setPageError(error instanceof Error ? error.message : "Could not export SCC captions.");
+      }
+      return;
+    }
+    if (format === "edl") {
+      downloadTextFile(`${safeTitle}.edl`, buildEdl(plan, sources), "text/plain");
+      return;
+    }
+    if (format === "fcpxml" || format === "xmeml") {
+      const [width, height] = getVideoEditOutputSize(plan.aspectRatio, plan.quality);
+      downloadTextFile(
+        `${safeTitle}.${format}`,
+        format === "fcpxml"
+          ? buildFcpxml(plan, sources, { width, height })
+          : buildXmeml(plan, sources, { width, height }),
+        "application/xml"
+      );
+      return;
+    }
+    downloadTextFile(
+      `${safeTitle}.otio`,
+      `${JSON.stringify(buildOtio(plan, sources), null, 2)}\n`,
+      "application/json"
+    );
+  };
+
+  const handleDownloadCaptions = (format: "srt" | "vtt") => {
+    const plan = planRef.current ?? jobDetail?.plan;
+    if (!plan) return;
+    const captions = plan.captions ?? [];
+    if (captions.length === 0) return;
+    const safeTitle = (plan.title || "captions").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "captions";
+    downloadTextFile(
+      `${safeTitle}.${format}`,
+      formatCaptions(captions, format),
+      format === "srt" ? "application/x-subrip" : "text/vtt"
+    );
+  };
+
   const addTimelineMarker = (timeSeconds: number) => {
     const current = planRef.current;
     const markers = current?.markers ?? [];
@@ -708,6 +1126,274 @@ export default function AdminVideoEditorPage() {
         scale: 0.3,
         position: "top-right",
       }],
+    });
+    setPageError(null);
+  };
+
+  const programPlayheadSeconds = () => {
+    const time = programVideoRef.current?.currentTime;
+    return Number.isFinite(time) && typeof time === "number" && time > 0 ? time : 0;
+  };
+
+  const addTrack = (kind: "video" | "audio") => {
+    const current = planRef.current;
+    if (!current) return;
+    const tracks = current.tracks ?? [];
+    if (tracks.length >= 6) {
+      setPageError("A sequence can hold up to six extra tracks above V1/A1.");
+      return;
+    }
+    const track = createTrack(kind, tracks.filter((entry) => entry.kind === kind).length);
+    updatePlanDraft({ ...current, tracks: [...tracks, track] });
+    setPageError(null);
+  };
+
+  const updateTrack = (trackId: string, patch: Partial<EditTrack>) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      tracks: (current.tracks ?? []).map((track) =>
+        track.id === trackId ? { ...track, ...patch } : track
+      ),
+    } : current);
+  };
+
+  const setTrackFlag = (
+    trackId: string,
+    key: "enabled" | "muted" | "solo" | "locked",
+    value: boolean
+  ) => {
+    const patch: Partial<EditTrack> = key === "enabled"
+      ? { enabled: value }
+      : key === "muted"
+        ? { muted: value }
+        : key === "solo"
+          ? { solo: value }
+          : { locked: value };
+    updateTrack(trackId, patch);
+  };
+
+  const setTrackFader = (trackId: string, value: number) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    if (!current || !track) return;
+    const patch: Partial<EditTrack> = { volume: value };
+    const automation = track.automation ?? "off";
+    if (automation === "write" || automation === "touch" || automation === "latch") {
+      const atSeconds = snapSecondsToFrame(programPlayheadSeconds(), current.frameRate);
+      const tolerance = 0.5 / getFramesPerSecond(current.frameRate);
+      const keyframes = (track.volumeKeyframes ?? [])
+        .filter((keyframe) => Math.abs(keyframe.atSeconds - atSeconds) > tolerance);
+      keyframes.push({ atSeconds, volume: value });
+      keyframes.sort((left, right) => left.atSeconds - right.atSeconds);
+      if (keyframes.length < 2) {
+        keyframes.push({ atSeconds: Math.max(0.5, atSeconds + 0.5), volume: value });
+        keyframes.sort((left, right) => left.atSeconds - right.atSeconds);
+      }
+      patch.volumeKeyframes = keyframes.slice(0, 12);
+    }
+    updateTrack(trackId, patch);
+  };
+
+  const addBus = () => {
+    const current = planRef.current;
+    if (!current) return;
+    const buses = current.audioBuses ?? [];
+    if (buses.length >= 4) {
+      setPageError("Up to four mix buses are supported.");
+      return;
+    }
+    const index = buses.length + 1;
+    updatePlanDraft({
+      ...current,
+      audioBuses: [...buses, { id: `bus-${index}`, name: `Bus ${index}`, kind: "fx" }],
+    });
+    setPageError(null);
+  };
+
+  const updateBus = (busId: string, patch: Partial<EditAudioBus>) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      audioBuses: (current.audioBuses ?? []).map((bus) =>
+        bus.id === busId ? { ...bus, ...patch } : bus
+      ),
+    } : current);
+  };
+
+  const removeBus = (busId: string) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      audioBuses: (current.audioBuses ?? []).filter((bus) => bus.id !== busId),
+      tracks: (current.tracks ?? []).map((track) => ({
+        ...track,
+        sends: (track.sends ?? []).filter((send) => send.busId !== busId),
+        output: track.output === busId ? undefined : track.output,
+      })),
+    } : current);
+  };
+
+  const removeTrack = (trackId: string) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      tracks: (current.tracks ?? []).filter((track) => track.id !== trackId),
+      nestedSequences: (current.nestedSequences ?? []).filter((nest) => nest.trackId !== trackId),
+    } : current);
+  };
+
+  const updateTrackClip = (
+    trackId: string,
+    clipIndex: number,
+    patch: Partial<EditTrackClip>
+  ) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      tracks: (current.tracks ?? []).map((track) => track.id === trackId
+        ? {
+          ...track,
+          clips: track.clips.map((clip, index) => index === clipIndex ? { ...clip, ...patch } : clip),
+        }
+        : track),
+    } : current);
+  };
+
+  const removeTrackClip = (trackId: string, clipIndex: number) => {
+    updatePlanDraft((current) => current ? {
+      ...current,
+      tracks: (current.tracks ?? []).map((track) => track.id === trackId
+        ? { ...track, clips: track.clips.filter((_, index) => index !== clipIndex) }
+        : track),
+    } : current);
+  };
+
+  const addTrackClipAtPlayhead = (trackId: string) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    const sourceDurations = jobDetail?.sourceDurations;
+    if (!current || !track || !sourceDurations?.length) return;
+    if (track.locked) {
+      setPageError("Unlock the track before editing it.");
+      return;
+    }
+    const sourceIndex = trackSources[trackId] ?? 1;
+    const sourceDuration = sourceDurations[sourceIndex - 1] ?? 0;
+    if (sourceDuration < 0.5) {
+      setPageError("The selected source clip is too short for a track clip.");
+      return;
+    }
+    const frameRate = current.frameRate;
+    const exactEnd = Math.min(
+      snapSecondsToFrame(Math.min(3, sourceDuration), frameRate),
+      Math.floor(sourceDuration * getFramesPerSecond(frameRate) + 1e-6) / getFramesPerSecond(frameRate)
+    );
+    const clipDuration = exactEnd;
+    const outputDuration = getVideoEditDuration(current);
+    if (clipDuration > outputDuration) {
+      setPageError("That source clip is longer than the rendered sequence.");
+      return;
+    }
+    const timelineStart = Math.min(
+      snapSecondsToFrame(programPlayheadSeconds(), frameRate),
+      Math.max(0, outputDuration - clipDuration)
+    );
+    const incoming: EditTrackClip = {
+      clipNumber: sourceIndex,
+      sourceStartSeconds: 0,
+      sourceEndSeconds: exactEnd,
+      timelineStartSeconds: timelineStart,
+      speed: 1,
+      volume: 1,
+    };
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) => entry.id === trackId
+        ? { ...entry, clips: threePointEdit(entry.clips, incoming, "overwrite", timelineStart, frameRate) }
+        : entry),
+    });
+    setPageError(null);
+  };
+
+  const addEditAtPlayhead = (trackId: string) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    if (!current || !track) return;
+    if (track.locked) {
+      setPageError("Unlock the track before editing it.");
+      return;
+    }
+    const edited = addEditAt(track.clips, programPlayheadSeconds(), current.frameRate);
+    if (edited.length === track.clips.length) {
+      setPageError("Move the program playhead inside a clip on that track before adding an edit.");
+      return;
+    }
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) =>
+        entry.id === trackId ? { ...entry, clips: edited } : entry
+      ),
+    });
+    setPageError(null);
+  };
+
+  /**
+   * Multicam angle switch: splits the track at the playhead and remaps every
+   * clip after it to the selected angle. Synced angles are the normal case, and
+   * because the result is ordinary clips the cut stays editable.
+   */
+  const cutTrackToAngleAtPlayhead = (trackId: string, angleClipNumber: number) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    if (!current || !track) return;
+    if (track.locked) {
+      setPageError("Unlock the track before editing it.");
+      return;
+    }
+    const frameRate = current.frameRate;
+    const time = snapSecondsToFrame(programPlayheadSeconds(), frameRate);
+    const angleDuration = jobDetail?.sourceDurations?.[angleClipNumber - 1] ?? 0;
+    const clips = addEditAt(track.clips, time, frameRate).map((clip) => {
+      if (clip.timelineStartSeconds < time - 1e-6) return clip;
+      return { ...clip, clipNumber: angleClipNumber };
+    });
+    const tooShort = clips.some((clip) =>
+      clip.timelineStartSeconds >= time - 1e-6 &&
+      (clip.sourceStartSeconds >= angleDuration - 1e-3 ||
+        clip.sourceEndSeconds - clip.sourceStartSeconds < 0.5)
+    );
+    if (tooShort) {
+      setPageError("That camera angle is shorter than the material after the playhead.");
+      return;
+    }
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) =>
+        entry.id === trackId ? { ...entry, clips } : entry
+      ),
+    });
+    setPageError(null);
+  };
+
+  const moveTrackClipToPlayhead = (trackId: string, clipIndex: number, mode: ThreePointMode) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    if (!current || !track) return;
+    if (track.locked) {
+      setPageError("Unlock the track before editing it.");
+      return;
+    }
+    const moving = track.clips[clipIndex];
+    if (!moving) return;
+    const remaining = track.clips.filter((_, index) => index !== clipIndex);
+    const clips = threePointEdit(
+      remaining,
+      moving,
+      mode,
+      snapSecondsToFrame(programPlayheadSeconds(), current.frameRate),
+      current.frameRate
+    );
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) =>
+        entry.id === trackId ? { ...entry, clips } : entry
+      ),
     });
     setPageError(null);
   };
@@ -1382,6 +2068,8 @@ export default function AdminVideoEditorPage() {
                         +1 frame
                       </button>
                     </div>
+                    <LoudnessMeter mediaRef={programVideoRef} />
+                    <VideoScopes mediaRef={programVideoRef} />
                   </div>
                 </div>
               ) : (
@@ -1625,16 +2313,14 @@ export default function AdminVideoEditorPage() {
                           <select
                             value={editedPlan.transition}
                             onChange={(event) => {
-                              const transition = event.target.value;
-                              if (transition === "cut" || transition === "fade" || transition === "dissolve") {
-                                updatePlanDraft((current) => current ? { ...current, transition } : current);
-                              }
+                              const transition = event.target.value as VideoEditTransition;
+                              updatePlanDraft((current) => current ? { ...current, transition } : current);
                             }}
                             className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                           >
-                            <option value="cut">Hard cut</option>
-                            <option value="fade">Fade</option>
-                            <option value="dissolve">Dissolve</option>
+                            {VIDEO_EDIT_TRANSITION_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
                           </select>
                         </label>
                         {editedPlan.transition !== "cut" && (
@@ -1696,6 +2382,149 @@ export default function AdminVideoEditorPage() {
                             />
                           </label>
                         )}
+                        {editedPlan.audio !== "mute" && (
+                          <label className="space-y-1 text-xs text-zinc-400">
+                            <span>Master volume ({Math.round((editedPlan.masterVolume ?? 1) * 100)}%)</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={2}
+                              step={0.05}
+                              value={editedPlan.masterVolume ?? 1}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                masterVolume: Number(event.target.value),
+                              } : current)}
+                              className="w-full accent-amber-500"
+                            />
+                          </label>
+                        )}
+                        <label className="space-y-1 text-xs text-zinc-400">
+                          <span>Export codec</span>
+                          <select
+                            value={editedPlan.codec ?? "h264"}
+                            onChange={(event) => {
+                              const codec = event.target.value as VideoEditCodec;
+                              updatePlanDraft((current) => current ? { ...current, codec } : current);
+                            }}
+                            className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                          >
+                            {VIDEO_EDIT_CODEC_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>{option.label}</option>
+                            ))}
+                          </select>
+                        </label>
+                        {editedPlan.audio !== "mute" && (
+                          <label className="flex items-start gap-2 text-xs text-zinc-300 sm:col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={editedPlan.normalizeLoudness ?? false}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                normalizeLoudness: event.currentTarget.checked,
+                              } : current)}
+                              className="mt-0.5 accent-amber-500"
+                            />
+                            <span>
+                              Normalize loudness (EBU R128, −16 LUFS)
+                              <span className="mt-0.5 block text-[10px] text-zinc-500">
+                                Applies a final one-pass loudnorm to the mixed program audio.
+                              </span>
+                            </span>
+                          </label>
+                        )}
+                        <details className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-2 sm:col-span-2">
+                          <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                            Audio processing chain
+                          </summary>
+                          <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                            <label className="space-y-1 text-[10px] text-zinc-400">
+                              <span>High-pass (Hz)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={2000}
+                                step={10}
+                                value={editedPlan.audioChain?.highpassHz ?? 0}
+                                onChange={(event) => {
+                                  const value = Number(event.target.value);
+                                  updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    audioChain: { ...current.audioChain, highpassHz: value > 0 ? value : undefined },
+                                  } : current);
+                                }}
+                                className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                              />
+                            </label>
+                            <label className="space-y-1 text-[10px] text-zinc-400">
+                              <span>Low-pass (Hz)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={20000}
+                                step={100}
+                                value={editedPlan.audioChain?.lowpassHz ?? 0}
+                                onChange={(event) => {
+                                  const value = Number(event.target.value);
+                                  updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    audioChain: { ...current.audioChain, lowpassHz: value > 0 ? value : undefined },
+                                  } : current);
+                                }}
+                                className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                              />
+                            </label>
+                            {([
+                              ["denoise", "Denoise"],
+                              ["compressor", "Compressor"],
+                              ["limiter", "True-peak limiter"],
+                            ] as const).map(([key, label]) => (
+                              <label key={key} className="flex items-center gap-2 text-[10px] text-zinc-300">
+                                <input
+                                  type="checkbox"
+                                  checked={editedPlan.audioChain?.[key] ?? false}
+                                  onChange={(event) => updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    audioChain: { ...current.audioChain, [key]: event.currentTarget.checked || undefined },
+                                  } : current)}
+                                  className="accent-amber-500"
+                                />
+                                {label}
+                              </label>
+                            ))}
+                            {editedPlan.audio === "mix" && (
+                              <label className="col-span-2 flex items-center gap-2 text-[10px] text-zinc-300">
+                                <input
+                                  type="checkbox"
+                                  checked={editedPlan.duckMusic ?? false}
+                                  onChange={(event) => updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    duckMusic: event.currentTarget.checked,
+                                  } : current)}
+                                  className="accent-amber-500"
+                                />
+                                Duck music under the program audio
+                              </label>
+                            )}
+                            {editedPlan.audio === "mix" && editedPlan.duckMusic && (
+                              <label className="space-y-1 text-[10px] text-zinc-400">
+                                <span>Duck depth (dB, {editedPlan.duckAmountDb ?? -12})</span>
+                                <input
+                                  type="range"
+                                  min={-30}
+                                  max={-3}
+                                  step={1}
+                                  value={editedPlan.duckAmountDb ?? -12}
+                                  onChange={(event) => updatePlanDraft((current) => current ? {
+                                    ...current,
+                                    duckAmountDb: Number(event.target.value),
+                                  } : current)}
+                                  className="w-full accent-amber-500"
+                                />
+                              </label>
+                            )}
+                          </div>
+                        </details>
                       </div>
                       <div className="space-y-2">
                         {editedPlan.segments.map((segment, index) => (
@@ -1776,6 +2605,42 @@ export default function AdminVideoEditorPage() {
                                   className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                                 />
                               </label>
+                              <label className="space-y-1 text-xs text-zinc-400">
+                                <span>Pan</span>
+                                <input
+                                  type="number"
+                                  min={-1}
+                                  max={1}
+                                  step={0.05}
+                                  value={segment.pan ?? 0}
+                                  onChange={(event) => updateSegment(index, { pan: Number(event.target.value) })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-xs text-zinc-400">
+                                <span>Fade in (s)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={5}
+                                  step={0.05}
+                                  value={segment.fadeInSeconds ?? 0}
+                                  onChange={(event) => updateSegment(index, { fadeInSeconds: Number(event.target.value) })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                                />
+                              </label>
+                              <label className="space-y-1 text-xs text-zinc-400">
+                                <span>Fade out (s)</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={5}
+                                  step={0.05}
+                                  value={segment.fadeOutSeconds ?? 0}
+                                  onChange={(event) => updateSegment(index, { fadeOutSeconds: Number(event.target.value) })}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
+                                />
+                              </label>
                               {index < editedPlan.segments.length - 1 && editedPlan.transition !== "cut" && (
                                 <label className="col-span-4 flex items-center gap-2 text-[10px] text-zinc-400">
                                   <input
@@ -1790,6 +2655,225 @@ export default function AdminVideoEditorPage() {
                                 </label>
                               )}
                             </div>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Color grade and effect
+                              </summary>
+                              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                                {GRADE_SLIDERS.map((slider) => (
+                                  <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
+                                    <span className="flex items-center justify-between">
+                                      <span>{slider.label}</span>
+                                      <span className="text-zinc-500">
+                                        {(segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0).toFixed(2)}
+                                      </span>
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={slider.min}
+                                      max={slider.max}
+                                      step={slider.step}
+                                      value={segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0}
+                                      aria-label={`Clip ${index + 1} ${slider.label}`}
+                                      onChange={(event) => updateSegment(index, {
+                                        grade: {
+                                          ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE),
+                                          [slider.key]: Number(event.target.value),
+                                        },
+                                      })}
+                                      className="w-full accent-amber-500"
+                                    />
+                                  </label>
+                                ))}
+                              </div>
+                              <div className="mt-2">
+                                <ColorGrading
+                                  grade={segment.grade}
+                                  onChange={(patch) => updateSegment(index, {
+                                    grade: { ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE), ...patch },
+                                  })}
+                                />
+                              </div>
+                              <div className="mt-2 flex flex-wrap items-end gap-2">
+                                <label className="min-w-40 flex-1 space-y-1 text-[10px] text-zinc-400">
+                                  <span>Effect</span>
+                                  <select
+                                    value={segment.effect ?? "none"}
+                                    aria-label={`Clip ${index + 1} effect`}
+                                    onChange={(event) => updateSegment(index, {
+                                      effect: event.target.value as VideoEditEffect,
+                                    })}
+                                    className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
+                                  >
+                                    {VIDEO_EFFECT_OPTIONS.map((option) => (
+                                      <option key={option.value} value={option.value}>{option.label}</option>
+                                    ))}
+                                  </select>
+                                </label>
+                                {(segment.effect ?? "none") !== "none" && (
+                                  <label className="min-w-40 flex-1 space-y-1 text-[10px] text-zinc-400">
+                                    <span className="flex items-center justify-between">
+                                      <span>Effect strength</span>
+                                      <span className="text-zinc-500">
+                                        {Math.round((segment.effectIntensity ?? 0.6) * 100)}%
+                                      </span>
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={0}
+                                      max={1}
+                                      step={0.05}
+                                      value={segment.effectIntensity ?? 0.6}
+                                      aria-label={`Clip ${index + 1} effect strength`}
+                                      onChange={(event) => updateSegment(index, {
+                                        effectIntensity: Number(event.target.value),
+                                      })}
+                                      className="w-full accent-amber-500"
+                                    />
+                                  </label>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => updateSegment(index, {
+                                    grade: { ...NEUTRAL_VIDEO_EDIT_GRADE },
+                                    effect: "none",
+                                  })}
+                                  className="rounded border border-zinc-700 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  Reset look
+                                </button>
+                              </div>
+                            </details>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Motion, opacity and blend
+                              </summary>
+                              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
+                                {MOTION_SLIDERS.map((slider) => (
+                                  <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
+                                    <span className="flex items-center justify-between">
+                                      <span>{slider.label}</span>
+                                      <span className="text-zinc-500">
+                                        {(segment.motion?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_MOTION[slider.key]).toFixed(2)}
+                                      </span>
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={slider.min}
+                                      max={slider.max}
+                                      step={slider.step}
+                                      value={segment.motion?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_MOTION[slider.key]}
+                                      aria-label={`Clip ${index + 1} ${slider.label}`}
+                                      onChange={(event) => updateSegment(index, {
+                                        motion: {
+                                          ...(segment.motion ?? NEUTRAL_VIDEO_EDIT_MOTION),
+                                          [slider.key]: Number(event.target.value),
+                                        },
+                                      })}
+                                      className="w-full accent-amber-500"
+                                    />
+                                  </label>
+                                ))}
+                              </div>
+                              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-500">
+                                <span>Animated over the clip: zoom and pan ease from neutral to the selected values; rotation and opacity are applied for the whole clip.</span>
+                                <button
+                                  type="button"
+                                  onClick={() => updateSegment(index, { motion: { ...NEUTRAL_VIDEO_EDIT_MOTION } })}
+                                  className="rounded border border-zinc-700 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  Reset motion
+                                </button>
+                              </div>
+                              <div className="mt-3 space-y-2 border-t border-zinc-800 pt-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
+                                  <span>
+                                    Keyframes ({segment.keyframes?.length ?? 0}/12) — each channel eases from one keyframe to the next; times are seconds inside this clip.
+                                  </span>
+                                  <div className="flex gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => addMotionKeyframe(index)}
+                                      disabled={(segment.keyframes?.length ?? 0) >= 12}
+                                      className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                    >
+                                      Add keyframe
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setSegmentKeyframes(index, undefined)}
+                                      disabled={!segment.keyframes?.length}
+                                      className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                                    >
+                                      Clear
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="hidden gap-1 text-[9px] uppercase tracking-wide text-zinc-600 sm:grid sm:grid-cols-[64px_repeat(5,minmax(0,1fr))_88px_24px]">
+                                  <span>Time</span>
+                                  {MOTION_KEYFRAME_CHANNELS.map((channel) => (
+                                    <span key={channel.key}>{channel.label}</span>
+                                  ))}
+                                  <span>Easing</span>
+                                  <span />
+                                </div>
+                                {(segment.keyframes ?? []).map((keyframe, keyframeIndex) => (
+                                  <div
+                                    key={keyframeIndex}
+                                    className="grid grid-cols-2 gap-1 sm:grid-cols-[64px_repeat(5,minmax(0,1fr))_88px_24px]"
+                                  >
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                      value={keyframe.atSeconds}
+                                      aria-label={`Keyframe ${keyframeIndex + 1} time`}
+                                      onChange={(event) => updateMotionKeyframe(index, keyframeIndex, {
+                                        atSeconds: Math.max(0, Number(event.target.value)),
+                                      })}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                    />
+                                    {MOTION_KEYFRAME_CHANNELS.map((channel) => (
+                                      <input
+                                        key={channel.key}
+                                        type="number"
+                                        min={channel.min}
+                                        max={channel.max}
+                                        step={channel.step}
+                                        value={keyframe[channel.key]}
+                                        aria-label={`Keyframe ${keyframeIndex + 1} ${channel.label}`}
+                                        onChange={(event) => updateMotionKeyframe(index, keyframeIndex, {
+                                          [channel.key]: Number(event.target.value),
+                                        })}
+                                        className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                      />
+                                    ))}
+                                    <select
+                                      value={keyframe.easing}
+                                      aria-label={`Keyframe ${keyframeIndex + 1} easing`}
+                                      onChange={(event) => updateMotionKeyframe(index, keyframeIndex, {
+                                        easing: event.target.value as VideoEditMotionKeyframe["easing"],
+                                      })}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[11px] text-white"
+                                    >
+                                      <option value="linear">Linear</option>
+                                      <option value="ease-in-out">Ease</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeMotionKeyframe(index, keyframeIndex)}
+                                      aria-label={`Remove keyframe ${keyframeIndex + 1}`}
+                                      className="rounded p-1 text-red-300 hover:bg-zinc-800"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                                {(segment.keyframes?.length ?? 0) === 1 && (
+                                  <p className="text-[10px] text-amber-400">Add a second keyframe to animate this clip.</p>
+                                )}
+                              </div>
+                            </details>
                             <div className="flex items-center justify-end gap-1">
                               <button type="button" aria-label={`Move segment ${index + 1} up`} onClick={() => moveSegment(index, -1)} disabled={index === 0} className="rounded p-1.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30">
                                 <ArrowUp className="h-4 w-4" />
@@ -1797,6 +2881,46 @@ export default function AdminVideoEditorPage() {
                               <button type="button" aria-label={`Move segment ${index + 1} down`} onClick={() => moveSegment(index, 1)} disabled={index === editedPlan.segments.length - 1} className="rounded p-1.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-30">
                                 <ArrowDown className="h-4 w-4" />
                               </button>
+                              <button
+                                type="button"
+                                title="Slip source 0.5s earlier"
+                                aria-label={`Slip segment ${index + 1} earlier`}
+                                onClick={() => handleSlipSegment(index, -0.5)}
+                                className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                              >
+                                slip ◀
+                              </button>
+                              <button
+                                type="button"
+                                title="Slip source 0.5s later"
+                                aria-label={`Slip segment ${index + 1} later`}
+                                onClick={() => handleSlipSegment(index, 0.5)}
+                                className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                              >
+                                slip ▶
+                              </button>
+                              {index < editedPlan.segments.length - 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    title="Roll the cut 0.5s earlier"
+                                    aria-label={`Roll cut after segment ${index + 1} earlier`}
+                                    onClick={() => handleRollCut(index, -0.5)}
+                                    className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                                  >
+                                    roll ◀
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Roll the cut 0.5s later"
+                                    aria-label={`Roll cut after segment ${index + 1} later`}
+                                    onClick={() => handleRollCut(index, 0.5)}
+                                    className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
+                                  >
+                                    roll ▶
+                                  </button>
+                                </>
+                              )}
                               <button
                                 type="button"
                                 aria-label={`Remove segment ${index + 1}`}
@@ -1889,6 +3013,120 @@ export default function AdminVideoEditorPage() {
                         {editedPlan.overlays.length > 0 && (
                           <p className="text-xs text-zinc-500">Each text overlay has a maximum of 120 characters. Times are measured on the finished timeline.</p>
                         )}
+                      </div>
+                      <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-medium text-zinc-300">Captions — SRT and WebVTT</h4>
+                            <p className="mt-0.5 text-[10px] text-zinc-500">
+                              Import cues, edit them, burn them into the next render, or download the sequence captions.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">
+                              <Upload className="h-3.5 w-3.5" /> Import file
+                              <input
+                                type="file"
+                                accept=".srt,.vtt,text/vtt,application/x-subrip"
+                                className="hidden"
+                                aria-label="Import caption file"
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  if (file) void file.text().then((text) => importCaptions(text, "append"));
+                                  event.target.value = "";
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadCaptions("srt")}
+                              disabled={(editedPlan.captions?.length ?? 0) === 0}
+                              className="rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                            >
+                              Download SRT
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadCaptions("vtt")}
+                              disabled={(editedPlan.captions?.length ?? 0) === 0}
+                              className="rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                            >
+                              Download VTT
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          value={captionDraft}
+                          onChange={(event) => setCaptionDraft(event.target.value)}
+                          rows={3}
+                          placeholder={"00:00:00,000 --> 00:00:02,500\nWedding day, first look"}
+                          aria-label="Paste SRT or WebVTT cues"
+                          className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 font-mono text-[11px] text-white placeholder:text-zinc-600"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => importCaptions(captionDraft, "append")}
+                            disabled={captionDraft.trim().length === 0}
+                            className="rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                          >
+                            Append pasted cues
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => importCaptions(captionDraft, "replace")}
+                            disabled={captionDraft.trim().length === 0}
+                            className="rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                          >
+                            Replace cues
+                          </button>
+                          <span className="self-center text-[10px] text-zinc-500">
+                            {editedPlan.captions?.length ?? 0}/200 cues · burned in at the bottom of the frame
+                          </span>
+                        </div>
+                        {(editedPlan.captions ?? []).map((caption, index) => (
+                          <div key={index} className="grid gap-2 sm:grid-cols-[60px_75px_75px_minmax(120px,1fr)_auto]">
+                            <span className="self-center text-[10px] text-zinc-500">#{index + 1}</span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                              value={caption.startSeconds}
+                              onChange={(event) => updateCaption(index, {
+                                startSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                              })}
+                              aria-label={`Cue ${index + 1} start`}
+                              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
+                            />
+                            <input
+                              type="number"
+                              min={0.1}
+                              step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                              value={caption.endSeconds}
+                              onChange={(event) => updateCaption(index, {
+                                endSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                              })}
+                              aria-label={`Cue ${index + 1} end`}
+                              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
+                            />
+                            <input
+                              type="text"
+                              maxLength={200}
+                              value={caption.text}
+                              onChange={(event) => updateCaption(index, { text: event.target.value })}
+                              aria-label={`Cue ${index + 1} text`}
+                              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => removeCaption(index)}
+                              aria-label={`Remove cue ${index + 1}`}
+                              className="rounded p-1.5 text-red-300 hover:bg-zinc-800"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        ))}
                       </div>
                       <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
                         <div className="flex items-center justify-between">
@@ -2005,7 +3243,7 @@ export default function AdminVideoEditorPage() {
                                 <input
                                   type="range"
                                   min={0.15}
-                                  max={0.65}
+                                  max={1}
                                   step={0.05}
                                   value={layer.scale}
                                   onChange={(event) => updateVideoLayer(index, {
@@ -2033,6 +3271,76 @@ export default function AdminVideoEditorPage() {
                                   <option value="bottom-right">Bottom right</option>
                                 </select>
                               </label>
+                              <label className="space-y-1 text-[10px] text-zinc-500">
+                                <span>Blend mode</span>
+                                <select
+                                  value={layer.blend ?? "normal"}
+                                  onChange={(event) => {
+                                    const blend = event.target.value as VideoEditBlendMode;
+                                    updateVideoLayer(index, { blend });
+                                  }}
+                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                >
+                                  {VIDEO_BLEND_OPTIONS.map((option) => (
+                                    <option key={option.value} value={option.value}>{option.label}</option>
+                                  ))}
+                                </select>
+                              </label>
+                              <div className="flex flex-wrap items-center gap-1 self-end sm:col-span-2 xl:col-span-3">
+                                <span className="mr-1 text-[9px] uppercase tracking-wide text-zinc-600">Slip</span>
+                                <button
+                                  type="button"
+                                  title="Slip source 0.5s earlier"
+                                  aria-label={`Slip B-roll layer ${index + 1} earlier`}
+                                  onClick={() => handleLayerSlip(index, -0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ◀
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Slip source 0.5s later"
+                                  aria-label={`Slip B-roll layer ${index + 1} later`}
+                                  onClick={() => handleLayerSlip(index, 0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ▶
+                                </button>
+                                <span className="ml-2 mr-1 text-[9px] uppercase tracking-wide text-zinc-600">Roll in</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Roll B-roll layer ${index + 1} in point earlier`}
+                                  onClick={() => handleLayerRoll(index, "in", -0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ◀
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Roll B-roll layer ${index + 1} in point later`}
+                                  onClick={() => handleLayerRoll(index, "in", 0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ▶
+                                </button>
+                                <span className="ml-2 mr-1 text-[9px] uppercase tracking-wide text-zinc-600">Roll out</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Shorten B-roll layer ${index + 1} out point`}
+                                  onClick={() => handleLayerRoll(index, "out", -0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ◀
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`Extend B-roll layer ${index + 1} out point`}
+                                  onClick={() => handleLayerRoll(index, "out", 0.5)}
+                                  className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                                >
+                                  ▶
+                                </button>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => updatePlanDraft((current) => current ? {
@@ -2047,6 +3355,240 @@ export default function AdminVideoEditorPage() {
                             </div>
                           );
                         })}
+                      </div>
+                      <AudioMixer
+                        tracks={editedPlan.tracks ?? []}
+                        buses={editedPlan.audioBuses ?? []}
+                        getPlayheadSeconds={programPlayheadSeconds}
+                        onChangeTrack={(trackId, patch) => updateTrack(trackId, patch)}
+                        onChangeBus={updateBus}
+                        onAddBus={addBus}
+                        onRemoveBus={removeBus}
+                      />
+                      <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-medium text-zinc-300">Multi-track timeline (V2/A2 and above)</h4>
+                            <p className="mt-0.5 text-[10px] text-zinc-500">
+                              Tracks stack above the main V1/A1 sequence. Clips land at the program playhead: overwrite replaces what is underneath, insert ripples everything after it. Locked tracks ignore edits.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => addTrack("video")}
+                              disabled={(editedPlan.tracks ?? []).length >= 6}
+                              className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Video track
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => addTrack("audio")}
+                              disabled={(editedPlan.tracks ?? []).length >= 6}
+                              className="inline-flex items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Audio track
+                            </button>
+                          </div>
+                        </div>
+                        {(editedPlan.tracks ?? []).length === 0 && (
+                          <p className="text-[10px] text-zinc-500">
+                            No extra tracks yet. V1 and A1 keep rendering exactly as before.
+                          </p>
+                        )}
+                        {(editedPlan.tracks ?? []).map((track) => (
+                          <div key={track.id} className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-medium text-zinc-200">{track.name}</span>
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-zinc-400">
+                                {track.kind}
+                              </span>
+                              {([
+                                ["enabled", "On"],
+                                ["muted", "Mute"],
+                                ["solo", "Solo"],
+                                ["locked", "Lock"],
+                              ] as const).map(([key, label]) => (
+                                <label key={key} className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                                  <input
+                                    type="checkbox"
+                                    checked={track[key]}
+                                    onChange={(event) => setTrackFlag(track.id, key, event.target.checked)}
+                                    className="accent-amber-500"
+                                  />
+                                  {label}
+                                </label>
+                              ))}
+                              <label className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                                {track.kind === "audio" ? "Volume" : "Opacity"}
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={1}
+                                  step={0.05}
+                                  value={track.kind === "audio" ? track.volume ?? 1 : track.opacity ?? 1}
+                                  onChange={(event) => {
+                                    const value = Number(event.target.value);
+                                    if (track.kind === "audio") setTrackFader(track.id, value);
+                                    else updateTrack(track.id, { opacity: value });
+                                  }}
+                                  className="w-20 accent-amber-500"
+                                />
+                              </label>
+                              <select
+                                aria-label={`${track.name} source clip`}
+                                value={trackSources[track.id] ?? 1}
+                                onChange={(event) => setTrackSources((current) => ({
+                                  ...current,
+                                  [track.id]: Number(event.target.value),
+                                }))}
+                                className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] text-white"
+                              >
+                                {(jobDetail.sourceDurations ?? []).map((duration, clipIndex) => (
+                                  <option key={clipIndex} value={clipIndex + 1}>
+                                    Clip {clipIndex + 1} ({formatTime(duration)})
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => addTrackClipAtPlayhead(track.id)}
+                                disabled={track.locked || !jobDetail.sourceDurations?.length}
+                                className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                              >
+                                Add clip at playhead
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => addEditAtPlayhead(track.id)}
+                                disabled={track.locked}
+                                className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                              >
+                                Add edit
+                              </button>
+                              <button
+                                type="button"
+                                title="Multicam: cut to the selected angle from the playhead on"
+                                onClick={() => cutTrackToAngleAtPlayhead(track.id, trackSources[track.id] ?? 1)}
+                                disabled={track.locked || !jobDetail.sourceDurations?.length}
+                                className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                              >
+                                Cut to angle
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeTrack(track.id)}
+                                aria-label={`Remove track ${track.name}`}
+                                className="rounded p-1.5 text-red-300 hover:bg-zinc-800"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                            {track.clips.length === 0 ? (
+                              <p className="text-[10px] text-zinc-600">No clips on this track.</p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {track.clips.map((clip, index) => (
+                                  <div
+                                    key={`${index}-${clip.clipNumber}`}
+                                    className="grid gap-2 rounded border border-zinc-800 bg-zinc-900/60 p-2 sm:grid-cols-2 xl:grid-cols-7"
+                                  >
+                                    <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                      <span>Clip {clip.clipNumber} in</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                        value={clip.sourceStartSeconds}
+                                        onChange={(event) => updateTrackClip(track.id, index, {
+                                          sourceStartSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                        })}
+                                        className="w-full rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                      <span>Clip {clip.clipNumber} out</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                        value={clip.sourceEndSeconds}
+                                        onChange={(event) => updateTrackClip(track.id, index, {
+                                          sourceEndSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                        })}
+                                        className="w-full rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                      <span>Timeline in</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                        value={clip.timelineStartSeconds}
+                                        onChange={(event) => updateTrackClip(track.id, index, {
+                                          timelineStartSeconds: snapSecondsToFrame(Number(event.target.value), editedPlan.frameRate),
+                                        })}
+                                        className="w-full rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                      <span>Speed</span>
+                                      <input
+                                        type="number"
+                                        min={0.25}
+                                        max={2}
+                                        step={0.05}
+                                        value={clip.speed}
+                                        onChange={(event) => updateTrackClip(track.id, index, { speed: Number(event.target.value) })}
+                                        className="w-full rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[9px] text-zinc-500">
+                                      <span>Clip level</span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={2}
+                                        step={0.05}
+                                        value={clip.volume}
+                                        onChange={(event) => updateTrackClip(track.id, index, { volume: Number(event.target.value) })}
+                                        className="w-full rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[10px] text-white"
+                                      />
+                                    </label>
+                                    <div className="flex items-end gap-1 xl:col-span-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => moveTrackClipToPlayhead(track.id, index, "overwrite")}
+                                        disabled={track.locked}
+                                        className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                      >
+                                        Overwrite @ playhead
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => moveTrackClipToPlayhead(track.id, index, "insert")}
+                                        disabled={track.locked}
+                                        className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                      >
+                                        Insert @ playhead
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => removeTrackClip(track.id, index)}
+                                        aria-label={`Remove clip ${index + 1} from ${track.name}`}
+                                        className="rounded p-1.5 text-red-300 hover:bg-zinc-800"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <button
@@ -2121,6 +3663,53 @@ export default function AdminVideoEditorPage() {
                     {isBatching ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Film className="h-4 w-4" />}
                     Queue selected exports
                   </button>
+                  <div className="space-y-2 border-t border-zinc-800 pt-3">
+                    <div>
+                      <h3 className="text-sm font-medium text-white">Interchange exports</h3>
+                      <p className="mt-1 text-xs text-zinc-400">
+                        Download the validated timeline for another NLE. EDL, FCPXML and OpenTimelineIO all carry the same cuts and frame rate.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("edl")}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export CMX 3600 EDL
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("fcpxml")}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export FCPXML
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("xmeml")}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export FCP 7 XML
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("otio")}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export OpenTimelineIO
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("scc")}
+                        disabled={(editedPlan?.captions?.length ?? jobDetail.plan?.captions?.length ?? 0) === 0}
+                        title="CEA-608 Scenarist closed captions for broadcast QC"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                      >
+                        Export SCC captions
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 

@@ -6,12 +6,31 @@ import ffmpegPath from "ffmpeg-static";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import {
+  NEUTRAL_VIDEO_EDIT_GRADE,
+  VIDEO_BLEND_OPTIONS,
+  VIDEO_EDIT_CODEC_OUTPUT,
+  VIDEO_EDIT_EFFECTS,
+  VIDEO_EDIT_TRANSITIONS,
+  VIDEO_EDIT_TRANSITION_OPTIONS,
+  buildSegmentLookFilters,
+  buildSegmentMotionFilters,
+  buildSegmentOpacityFilter,
   buildTextOverlaySvg,
   buildFfmpegArgs,
   createManualVideoEditPlan,
+  formatCaptions,
   getFfmpegFrameRate,
   getFfmpegTimebase,
   getVideoEditDuration,
+  getVideoEditOutputExtension,
+  getVideoEditOutputMimeType,
+  parseCaptions,
+  rippleDeleteVideoEditSegment,
+  rollVideoEditCut,
+  rollVideoEditLayer,
+  shiftVideoEditPlanFrom,
+  slipVideoEditLayer,
+  slipVideoEditSegment,
   snapSecondsToFrame,
   snapTransitionToFrame,
   snapVideoLayerTimelineStart,
@@ -19,6 +38,16 @@ import {
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import {
+  buildEdl,
+  buildFcpxml,
+  buildOtio,
+  buildScc,
+  buildXmeml,
+  formatSccTimecode,
+  formatTimecode,
+  type VideoEditInterchangeSource,
+} from "@/lib/video-edit-interchange";
 
 const plan: VideoEditPlan = {
   title: "Wedding highlights",
@@ -530,6 +559,846 @@ describe("video edit plan", () => {
 
       expect((await stat(output)).size).toBeGreaterThan(0);
       await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("video edit looks and transitions", () => {
+  it("maps every transition option to a matching ffmpeg xfade transition", () => {
+    for (const option of VIDEO_EDIT_TRANSITION_OPTIONS) {
+      if (option.value === "cut") continue;
+      const transitionedPlan = validateVideoEditPlan({ ...plan, transition: option.value }, [8, 3]);
+      const args = buildFfmpegArgs(
+        transitionedPlan,
+        ["/tmp/clip-a.mp4", "/tmp/clip-b.mp4"],
+        [false, false],
+        "/tmp/transition.mp4"
+      );
+      const graph = args[args.indexOf("-filter_complex") + 1];
+      expect(graph).toContain(`xfade=transition=${option.value}:`);
+    }
+  });
+
+  it("builds per-clip grade and effect filters and leaves untouched clips clean", () => {
+    const gradedPlan = validateVideoEditPlan({
+      ...plan,
+      transition: "cut",
+      segments: [
+        {
+          ...plan.segments[0],
+          grade: {
+            exposure: 1,
+            contrast: 1.4,
+            saturation: 0.8,
+            temperature: 0.5,
+            tint: -0.2,
+            highlights: -0.3,
+            shadows: 0.4,
+            vignette: 0.6,
+          },
+          effect: "sharpen",
+        },
+        plan.segments[1],
+      ],
+    }, [8, 3]);
+    const args = buildFfmpegArgs(
+      gradedPlan,
+      ["/tmp/clip-a.mp4", "/tmp/clip-b.mp4"],
+      [false, false],
+      "/tmp/graded.mp4"
+    );
+    const graph = args[args.indexOf("-filter_complex") + 1];
+
+    expect(graph).toContain("eq=brightness=0.150:contrast=1.400:saturation=0.800");
+    expect(graph).toContain("colorbalance=rs=0.060:gs=-0.024:bs=-0.060");
+    expect(graph).toContain("curves=master='0/0 0.25/0.298 0.5/0.5 0.75/0.714 1/1'");
+    expect(graph).toContain("vignette=angle=PI/3.200");
+    expect(graph).toContain("unsharp=5:5:0.94:3:3:0.4");
+    expect(graph.match(/eq=brightness/g)).toHaveLength(1);
+  });
+
+  it("rejects grades and effects outside the supported ranges", () => {
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{ ...plan.segments[0], grade: { exposure: 5 } }],
+    }, [8, 3])).toThrow();
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{ ...plan.segments[0], effect: "lens-flare" }],
+    }, [8, 3])).toThrow();
+  });
+
+  it("renders a graded, sharpened, vignetted cut with a dip to black", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-look-test-"));
+    try {
+      const inputs: string[] = [];
+      for (const [index, color] of ["red", "blue"].entries()) {
+        const input = join(workspace, `clip-${index}.mp4`);
+        await runFfmpeg([
+          "-y", "-hide_banner", "-loglevel", "error",
+          "-f", "lavfi", "-i", `color=c=${color}:s=320x240:r=30:d=2`,
+          "-c:v", "libx264", "-pix_fmt", "yuv420p",
+          input,
+        ]);
+        inputs.push(input);
+      }
+
+      const lookPlan = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        transition: "fadeblack",
+        transitionDurationSeconds: 0.3,
+        audio: "mute",
+        segments: [
+          {
+            clipNumber: 1,
+            startSeconds: 0,
+            endSeconds: 2,
+            speed: 1,
+            volume: 1,
+            grade: {
+              exposure: 0.4,
+              contrast: 1.2,
+              saturation: 1.1,
+              temperature: -0.4,
+              tint: 0.2,
+              highlights: 0.3,
+              shadows: -0.2,
+              vignette: 0.5,
+            },
+            effect: "grain",
+          },
+          { clipNumber: 2, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1, effect: "mono" },
+        ],
+        videoLayers: [],
+        overlays: [],
+        markers: [],
+      }, [2, 2]);
+
+      const output = join(workspace, "look-preview.mp4");
+      await runFfmpeg(buildFfmpegArgs(lookPlan, inputs, [false, false], output));
+
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("video edit motion, captions and interchange", () => {
+  const sources: VideoEditInterchangeSource[] = [
+    { clipNumber: 1, filename: "ceremony.mp4", durationSeconds: 8 },
+    { clipNumber: 2, filename: "reception.mov", durationSeconds: 3 },
+  ];
+
+  it("builds an animated zoom and pan expression from the motion controls", () => {
+    const filters = buildSegmentMotionFilters(
+      { scale: 1.4, panX: 0.5, panY: -1, rotation: 0, opacity: 1 },
+      [1280, 720],
+      2,
+      30
+    );
+
+    expect(filters).toContain("zoompan=");
+    expect(filters).toContain("s=1280x720");
+    expect(filters).toContain("out_time/2.000");
+    expect(filters).toContain("1+0.4000*");
+    expect(buildSegmentMotionFilters(undefined, [1280, 720], 2, 30)).toBe("");
+    expect(buildSegmentMotionFilters(
+      { scale: 1, panX: 0, panY: 0, rotation: 0, opacity: 1 },
+      [1280, 720],
+      2,
+      30
+    )).toBe("");
+  });
+
+  it("adds rotation, opacity compositing and blend filters to the graph", () => {
+    const motionPlan = validateVideoEditPlan({
+      ...plan,
+      segments: [{
+        ...plan.segments[0],
+        motion: { scale: 1.2, panX: 0, panY: 0, rotation: 15, opacity: 0.5 },
+      }],
+      videoLayers: [{
+        clipNumber: 2,
+        sourceStartSeconds: 0,
+        sourceEndSeconds: 1.5,
+        timelineStartSeconds: 0.5,
+        speed: 1,
+        scale: 1,
+        position: "top-right",
+        blend: "screen",
+      }],
+    }, [8, 3]);
+    const args = buildFfmpegArgs(motionPlan, ["/tmp/a.mp4", "/tmp/b.mp4"], [false, false], "/tmp/out.mp4");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+
+    expect(graph).toContain("rotate=a='15.000*PI/180*");
+    expect(graph).toContain("colorchannelmixer=aa=0.500");
+    expect(graph).toContain("color=c=black:s=1280x720");
+    expect(graph).toContain("blend=all_mode=screen:enable='between(t\\,0.500\\,2.000)'");
+    expect(graph).toContain("tpad=start_duration=0.500000");
+  });
+
+  it("parses SRT and WebVTT cues into clean text", () => {
+    const srt = [
+      "1",
+      "00:00:01,000 --> 00:00:02,500",
+      "Hello <i>world</i>",
+      "",
+      "2",
+      "00:00:03,000 --> 00:00:04,000",
+      "Second line",
+      "continues &amp; ends",
+    ].join("\n");
+    const vtt = "WEBVTT\n\n00:01.000 --> 00:02.000 align:start\nHi\n";
+
+    expect(parseCaptions(srt)).toEqual([
+      { startSeconds: 1, endSeconds: 2.5, text: "Hello world" },
+      { startSeconds: 3, endSeconds: 4, text: "Second line continues & ends" },
+    ]);
+    expect(parseCaptions(vtt)).toEqual([
+      { startSeconds: 1, endSeconds: 2, text: "Hi" },
+    ]);
+    expect(parseCaptions("not a caption file")).toEqual([]);
+  });
+
+  it("formats captions back to SRT and WebVTT", () => {
+    const cues = [
+      { startSeconds: 1, endSeconds: 2.5, text: "First" },
+      { startSeconds: 3, endSeconds: 4, text: "Second" },
+    ];
+
+    expect(formatCaptions(cues, "srt")).toBe(
+      "1\n00:00:01,000 --> 00:00:02,500\nFirst\n\n" +
+      "2\n00:00:03,000 --> 00:00:04,000\nSecond\n"
+    );
+    expect(formatCaptions(cues, "vtt")).toBe(
+      "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nFirst\n\n" +
+      "00:00:03.000 --> 00:00:04.000\nSecond\n"
+    );
+  });
+
+  it("snaps caption cues and rejects cues outside the finished cut", () => {
+    const captioned = validateVideoEditPlan({
+      ...plan,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 }],
+      captions: [{ startSeconds: 0.1, endSeconds: 1.9, text: "Cue" }],
+    }, [2]);
+    expect(captioned.captions?.[0].startSeconds).toBe(snapSecondsToFrame(0.1, 30));
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 }],
+      captions: [{ startSeconds: 0, endSeconds: 3, text: "Too long" }],
+    }, [2])).toThrow(/Caption cues must stay within/);
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 }],
+      captions: [{ startSeconds: 1, endSeconds: 1, text: "Empty" }],
+    }, [2])).toThrow(/end after it starts/);
+  });
+
+  it("maps every export codec to a real encoder and container", () => {
+    expect(getVideoEditOutputExtension({ codec: "h264" })).toBe("mp4");
+    expect(getVideoEditOutputExtension({ codec: "prores" })).toBe("mov");
+    expect(getVideoEditOutputExtension({ codec: "vp9" })).toBe("webm");
+    expect(getVideoEditOutputMimeType({ codec: "vp9" })).toBe("video/webm");
+    expect(VIDEO_EDIT_CODEC_OUTPUT.hevc.videoArgs).toContain("libx265");
+    expect(VIDEO_EDIT_CODEC_OUTPUT.prores.videoArgs).toContain("prores_ks");
+    expect(VIDEO_EDIT_CODEC_OUTPUT.vp9.audioArgs).toContain("libopus");
+
+    const proresPlan = validateVideoEditPlan({
+      ...plan,
+      codec: "prores",
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
+    }, [2]);
+    const args = buildFfmpegArgs(proresPlan, ["/tmp/a.mp4"], [false], "/tmp/out.mov");
+    expect(args).toContain("prores_ks");
+    expect(args).toContain("pcm_s16le");
+  });
+
+  it("applies the master volume and loudness normalization to the program mix", () => {
+    const mixedPlan = validateVideoEditPlan({
+      ...plan,
+      audio: "original",
+      masterVolume: 0.5,
+      normalizeLoudness: true,
+      segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
+    }, [2]);
+    const args = buildFfmpegArgs(mixedPlan, ["/tmp/a.mp4"], [true], "/tmp/out.mp4");
+    const graph = args[args.indexOf("-filter_complex") + 1];
+
+    expect(graph).toContain("volume=0.500");
+    expect(graph).toContain("loudnorm=I=-16:TP=-1.5:LRA=11");
+    expect(args).toContain("[amaster]");
+  });
+
+  it("rolls a cut and slips a source without changing the sequence duration", () => {
+    const editable = validateVideoEditPlan({
+      ...plan,
+      segments: [
+        { clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1, hardCutAfter: false },
+        { clipNumber: 2, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1, hardCutAfter: false },
+      ],
+    }, [8, 3]);
+    const rolled = rollVideoEditCut(editable, 0, 0.5, [8, 3]);
+    expect(rolled.segments[0].endSeconds).toBe(2.5);
+    expect(rolled.segments[1].startSeconds).toBe(0.5);
+    expect(getVideoEditDuration(rolled)).toBeCloseTo(getVideoEditDuration(editable));
+
+    const slipped = slipVideoEditSegment(editable, 1, 1, [8, 3]);
+    expect(slipped.segments[1].startSeconds).toBe(1);
+    expect(slipped.segments[1].endSeconds).toBe(3);
+    expect(slipped.segments[1].endSeconds - slipped.segments[1].startSeconds).toBe(2);
+
+    const clamped = slipVideoEditSegment(editable, 1, -10, [8, 3]);
+    expect(clamped.segments[1].startSeconds).toBe(0);
+    expect(clamped.segments[1].endSeconds).toBe(2);
+
+    expect(rippleDeleteVideoEditSegment(editable, 0).segments).toHaveLength(1);
+    expect(() => rippleDeleteVideoEditSegment({ ...editable, segments: [editable.segments[0]] }, 0))
+      .toThrow(/at least one segment/);
+  });
+
+  it("builds EDL, FCPXML and OpenTimelineIO documents", () => {
+    const exportPlan = validateVideoEditPlan({ ...plan, transition: "dissolve" }, [8, 3]);
+
+    expect(formatTimecode(1.5, 30)).toBe("00:00:01:15");
+    const edl = buildEdl(exportPlan, sources);
+    expect(edl).toContain("TITLE: Wedding highlights");
+    expect(edl).toContain("FCM: NON-DROP FRAME");
+    expect(edl).toContain("001  CEREMONY V     C        ");
+    expect(edl).toContain("00:00:01:00 00:00:04:00 00:00:00:00 00:00:03:00");
+    expect(edl).toMatch(/\nD {4}0(07|08|09)\n/);
+
+    const fcpxml = buildFcpxml(exportPlan, sources, { width: 1280, height: 720 });
+    expect(fcpxml).toContain('<fcpxml version="1.9">');
+    expect(fcpxml).toContain('frameDuration="1/30s"');
+    expect(fcpxml).toContain("<spine>");
+    expect(fcpxml).toContain('src="ceremony.mp4"');
+    expect(fcpxml).toContain('<clip offset="0/30s"');
+
+    const otio = buildOtio(exportPlan, sources) as {
+      OTIO_SCHEMA: string;
+      tracks: { children: Array<{ children: Array<{ OTIO_SCHEMA: string }> }> };
+    };
+    expect(otio.OTIO_SCHEMA).toBe("Timeline.1");
+    const track = otio.tracks.children[0];
+    expect(track.children.map((child) => child.OTIO_SCHEMA)).toEqual([
+      "Clip.1",
+      "Transition.1",
+      "Clip.1",
+    ]);
+  });
+
+  it("renders a Ken Burns push with burned-in captions and a blended layer", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-motion-test-"));
+    try {
+      const inputs: string[] = [];
+      for (const [index, color] of ["red", "blue"].entries()) {
+        const input = join(workspace, `clip-${index}.mp4`);
+        await runFfmpeg([
+          "-y", "-hide_banner", "-loglevel", "error",
+          "-f", "lavfi", "-i", `color=c=${color}:s=320x240:r=30:d=2`,
+          "-c:v", "libx264", "-pix_fmt", "yuv420p",
+          input,
+        ]);
+        inputs.push(input);
+      }
+
+      const motionPlan = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mute",
+        segments: [{
+          clipNumber: 1,
+          startSeconds: 0,
+          endSeconds: 2,
+          speed: 1,
+          volume: 1,
+          motion: { scale: 1.4, panX: 0.5, panY: 0.3, rotation: 8, opacity: 0.9 },
+        }],
+        videoLayers: [{
+          clipNumber: 2,
+          sourceStartSeconds: 0,
+          sourceEndSeconds: 1,
+          timelineStartSeconds: 0.5,
+          speed: 1,
+          scale: 1,
+          position: "top-right",
+          blend: "screen",
+        }],
+        captions: [
+          { startSeconds: 0.2, endSeconds: 1.2, text: "Ken Burns caption" },
+        ],
+      }, [2, 2]);
+
+      const captionPath = join(workspace, "caption-0.png");
+      await sharp(Buffer.from(buildTextOverlaySvg(
+        motionPlan.captions?.[0].text ?? "",
+        "bottom",
+        motionPlan.aspectRatio
+      ))).png().toFile(captionPath);
+
+      const output = join(workspace, "motion.mp4");
+      await runFfmpeg(buildFfmpegArgs(
+        motionPlan,
+        inputs,
+        [false, false],
+        output,
+        { captionPaths: [captionPath] }
+      ));
+
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      const metadata = await runFfmpeg(
+        ["-hide_banner", "-i", output, "-t", "0", "-f", "null", "-"],
+        true
+      );
+      expect(metadata).toMatch(/Duration:\s*00:00:02\.00/);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("builds keyframed motion and animated opacity filters", () => {
+    const keyframes = [
+      { atSeconds: 0, scale: 1, panX: 0, panY: 0, rotation: 0, opacity: 1, easing: "linear" as const },
+      { atSeconds: 1, scale: 1.5, panX: 0.4, panY: -0.2, rotation: 12, opacity: 0.25, easing: "ease-in-out" as const },
+      { atSeconds: 2, scale: 1.2, panX: 0, panY: 0, rotation: 0, opacity: 1, easing: "linear" as const },
+    ];
+    const filters = buildSegmentMotionFilters(undefined, [1280, 720], 2, 30, keyframes);
+    expect(filters).toContain("zoompan=z='if(lt(out_time,1.000)");
+    expect(filters).toContain("if(lt(out_time,2.000)");
+    expect(filters).toContain("*PI/180");
+    expect(filters).toContain("*(3-2*");
+
+    const opacity = buildSegmentOpacityFilter(keyframes);
+    expect(opacity).toContain("geq=r='r(X,Y)*if(lt(T,");
+    expect(buildSegmentOpacityFilter([])).toBe("");
+    expect(buildSegmentOpacityFilter([
+      { atSeconds: 0, scale: 1.2, panX: 0, panY: 0, rotation: 0, opacity: 0.5, easing: "linear" },
+      { atSeconds: 1, scale: 1.2, panX: 0, panY: 0, rotation: 0, opacity: 0.5, easing: "linear" },
+    ])).toBe("");
+  });
+
+  it("rejects out-of-order keyframes and keyframes past the segment end", () => {
+    const base = { clipNumber: 1, startSeconds: 0, endSeconds: 2, speed: 1, volume: 1 };
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{
+        ...base,
+        keyframes: [
+          { atSeconds: 1, scale: 1 },
+          { atSeconds: 0.5, scale: 1.2 },
+        ],
+      }],
+    }, [2])).toThrow(/ascending time order/);
+
+    expect(() => validateVideoEditPlan({
+      ...plan,
+      segments: [{
+        ...base,
+        keyframes: [
+          { atSeconds: 0, scale: 1 },
+          { atSeconds: 5, scale: 1.2 },
+        ],
+      }],
+    }, [6])).toThrow(/inside the segment/);
+  });
+
+  it("ripples B-roll, overlays, captions and markers when a segment is deleted", () => {
+    const tracked = validateVideoEditPlan({
+      ...plan,
+      videoLayers: [{
+        clipNumber: 2,
+        sourceStartSeconds: 0,
+        sourceEndSeconds: 1.5,
+        timelineStartSeconds: 3.5,
+        speed: 1,
+        scale: 0.3,
+        position: "top-right",
+      }],
+      overlays: [{ text: "Title", startSeconds: 5, endSeconds: 5.5, position: "top" }],
+      captions: [{ startSeconds: 4, endSeconds: 5, text: "Ripple cue" }],
+      markers: [{ timeSeconds: 5, label: "Beat" }],
+    }, [8, 8]);
+
+    const rippled = rippleDeleteVideoEditSegment(tracked, 0);
+    expect(rippled.segments).toHaveLength(1);
+    expect(rippled.videoLayers[0].timelineStartSeconds).toBe(0.5);
+    expect(rippled.overlays[0].startSeconds).toBe(2);
+    expect(rippled.captions?.[0].startSeconds).toBe(1);
+    expect(rippled.markers[0].timeSeconds).toBe(2);
+
+    const shifted = shiftVideoEditPlanFrom(tracked, 0, 0);
+    expect(shifted).toBe(tracked);
+  });
+
+  it("maps the expanded effect, transition and blend catalogues", () => {
+    expect(VIDEO_EDIT_TRANSITIONS.length).toBeGreaterThanOrEqual(30);
+    expect(VIDEO_EDIT_TRANSITION_OPTIONS).toHaveLength(VIDEO_EDIT_TRANSITIONS.length);
+    expect(VIDEO_EDIT_EFFECTS.length).toBeGreaterThanOrEqual(20);
+    expect(VIDEO_BLEND_OPTIONS.length).toBeGreaterThanOrEqual(27);
+
+    const posterize = buildSegmentLookFilters({ effect: "posterize", effectIntensity: 0.9 });
+    expect(posterize).toContain("lutrgb=");
+    const grain = buildSegmentLookFilters({ effect: "grain", effectIntensity: 1 });
+    expect(grain).toContain("noise=alls=24");
+    expect(buildSegmentLookFilters({ effect: "none" })).toBe("");
+  });
+
+  it("adds whites, blacks, vibrance, wheels and custom curves to the grade", () => {
+    const filters = buildSegmentLookFilters({
+      grade: {
+        exposure: 0,
+        contrast: 1,
+        saturation: 1,
+        temperature: 0,
+        tint: 0,
+        highlights: 0,
+        shadows: 0,
+        vignette: 0,
+        whites: 0.4,
+        blacks: -0.3,
+        vibrance: 0.5,
+        wheels: {
+          shadows: { r: 0.2, g: 0, b: -0.2 },
+          midtones: { r: 0, g: 0, b: 0 },
+          highlights: { r: 0.1, g: 0.1, b: 0 },
+        },
+        curvePoints: [{ x: 0, y: 0 }, { x: 0.5, y: 0.4 }, { x: 1, y: 1 }],
+      },
+    });
+    expect(filters).toContain("vibrance=intensity=0.500");
+    expect(filters).toContain("curves=master='0.000/0.000 0.500/0.400 1.000/1.000'");
+    expect(filters).toContain("colorbalance=rs=0.070");
+    expect(filters).toContain("bh=0.000");
+  });
+
+  it("builds the audio chain, clip fades, pan and ducked music", () => {
+    const audioPlan = validateVideoEditPlan({
+      ...plan,
+      audio: "mix",
+      duckMusic: true,
+      audioChain: {
+        highpassHz: 90,
+        lowpassHz: 12000,
+        denoise: true,
+        compressor: true,
+        limiter: true,
+        eq: [{ frequency: 240, gain: -3 }],
+      },
+      segments: [{
+        clipNumber: 1,
+        startSeconds: 0,
+        endSeconds: 2,
+        speed: 1,
+        volume: 1,
+        pan: 0.4,
+        fadeInSeconds: 0.4,
+        fadeOutSeconds: 0.4,
+        volumeKeyframes: [{ atSeconds: 0, volume: 0 }, { atSeconds: 1, volume: 1 }],
+      }],
+    }, [2, 2], { hasMusicTrack: true });
+
+    const args = buildFfmpegArgs(audioPlan, ["a.mp4", "b.mp4"], [true, true], "out.mp4", { musicPath: "music.mp3" });
+    const graph = args[args.indexOf("-filter_complex") + 1];
+    expect(graph).toContain("highpass=f=90");
+    expect(graph).toContain("lowpass=f=12000");
+    expect(graph).toContain("equalizer=f=240");
+    expect(graph).toContain("afftdn=nf=-25");
+    expect(graph).toContain("acompressor=");
+    expect(graph).toContain("alimiter=limit=0.95");
+    expect(graph).toContain("pan=stereo|c0=0.600*c0|c1=1.000*c1");
+    expect(graph).toContain("afade=t=in:st=0:d=0.400");
+    expect(graph).toContain("afade=t=out:st=1.600:d=0.400");
+    expect(graph).toContain("volume='if(lt(t,1.000)");
+    expect(graph).toContain("sidechaincompress=");
+    expect(graph).toContain("[duckprogram][musicduck]amix=");
+  });
+
+  it("applies an HSL secondary only when it changes something", () => {
+    expect(buildSegmentLookFilters({
+      grade: {
+        ...NEUTRAL_VIDEO_EDIT_GRADE,
+        secondary: { colors: ["r"], hue: 0, saturation: 0, intensity: 0 },
+      },
+    })).not.toContain("huesaturation");
+
+    const filters = buildSegmentLookFilters({
+      grade: {
+        ...NEUTRAL_VIDEO_EDIT_GRADE,
+        secondary: { colors: ["r", "y"], hue: 12, saturation: 0.2, intensity: -0.1 },
+      },
+    });
+    expect(filters).toBe(
+      "huesaturation=colors=r+y:hue=12.0:saturation=0.200:intensity=-0.100"
+    );
+  });
+
+  it("renders wheels, a curve and an HSL secondary together", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-color-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=1",
+        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        input,
+      ]);
+
+      const graded = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mute",
+        segments: [{
+          clipNumber: 1,
+          startSeconds: 0,
+          endSeconds: 1,
+          speed: 1,
+          volume: 1,
+          grade: {
+            ...NEUTRAL_VIDEO_EDIT_GRADE,
+            wheels: {
+              shadows: { r: 0.1, g: 0, b: -0.1 },
+              midtones: { r: 0, g: 0.1, b: 0 },
+              highlights: { r: 0.05, g: 0, b: 0.05 },
+            },
+            curvePoints: [{ x: 0, y: 0 }, { x: 0.5, y: 0.6 }, { x: 1, y: 1 }],
+            secondary: { colors: ["r", "y"], hue: -8, saturation: 0.15, intensity: 0.05 },
+          },
+        }],
+      }, [1]);
+
+      const output = join(workspace, "color.mp4");
+      await runFfmpeg(buildFfmpegArgs(graded, [input], [false], output));
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      const graph = buildFfmpegArgs(graded, [input], [false], output);
+      expect(graph[graph.indexOf("-filter_complex") + 1]).toContain("huesaturation=colors=r+y");
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("renders the new grade, effect, audio chain and ducked music", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-wave1-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=2",
+        "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=48000",
+        "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        input,
+      ]);
+      const music = join(workspace, "music.mp3");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:d=2",
+        "-c:a", "libmp3lame",
+        music,
+      ]);
+
+      const wavePlan = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mix",
+        duckMusic: true,
+        audioChain: { highpassHz: 80, lowpassHz: 12000, compressor: true, limiter: true },
+        segments: [{
+          clipNumber: 1,
+          startSeconds: 0,
+          endSeconds: 2,
+          speed: 1,
+          volume: 1,
+          pan: 0.2,
+          fadeInSeconds: 0.2,
+          fadeOutSeconds: 0.2,
+          effect: "posterize",
+          effectIntensity: 0.8,
+          grade: {
+            exposure: 0.1,
+            contrast: 1.05,
+            saturation: 1.1,
+            temperature: 0,
+            tint: 0,
+            highlights: 0.1,
+            shadows: -0.1,
+            vignette: 0.2,
+            vibrance: 0.3,
+            whites: 0.1,
+            blacks: -0.1,
+            wheels: {
+              shadows: { r: 0.1, g: 0, b: -0.1 },
+              midtones: { r: 0, g: 0.05, b: 0 },
+              highlights: { r: 0, g: 0, b: 0 },
+            },
+          },
+        }],
+      }, [2], { hasMusicTrack: true });
+
+      const output = join(workspace, "wave1.mp4");
+      await runFfmpeg(buildFfmpegArgs(wavePlan, [input], [true], output, { musicPath: music }));
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      const metadata = await runFfmpeg(
+        ["-hide_banner", "-i", output, "-t", "0", "-f", "null", "-"],
+        true
+      );
+      expect(metadata).toMatch(/Duration:\s*00:00:02\.00/);
+      expect(metadata).toMatch(/Audio: aac/);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("writes FCP 7 XML with clip items, levels and markers", () => {
+    const xmeml = buildXmeml({
+      ...plan,
+      markers: [{ timeSeconds: 1, label: "First kiss" }],
+    } as VideoEditPlan, sources, { width: 1280, height: 720 });
+    expect(xmeml).toContain("<!DOCTYPE xmeml>");
+    expect(xmeml).toContain("<clipitem id=\"clipitem-1\">");
+    expect(xmeml).toContain("<name>ceremony</name>");
+    expect(xmeml).toContain("<name>First kiss</name>");
+    expect(xmeml).toContain("<width>1280</width>");
+  });
+
+  it("slips and rolls B-roll layers inside their source clip", () => {
+    const withLayer = validateVideoEditPlan({
+      ...plan,
+      videoLayers: [{
+        clipNumber: 2,
+        sourceStartSeconds: 0.5,
+        sourceEndSeconds: 1.5,
+        timelineStartSeconds: 0.5,
+        speed: 1,
+        scale: 0.3,
+        position: "top-right",
+      }],
+    }, [8, 8]);
+
+    const slipped = slipVideoEditLayer(withLayer, 0, 0.5, [8, 8]);
+    expect(slipped.videoLayers[0].sourceStartSeconds).toBe(1);
+    expect(slipped.videoLayers[0].sourceEndSeconds).toBe(2);
+    expect(slipped.videoLayers[0].timelineStartSeconds).toBe(0.5);
+
+    const inRolled = rollVideoEditLayer(withLayer, 0, "in", 0.5, [8, 8]);
+    expect(inRolled.videoLayers[0].sourceStartSeconds).toBe(1);
+    expect(inRolled.videoLayers[0].timelineStartSeconds).toBe(1);
+
+    const outRolled = rollVideoEditLayer(withLayer, 0, "out", 3, [8, 8]);
+    expect(outRolled.videoLayers[0].sourceEndSeconds).toBe(4.5);
+
+    expect(rollVideoEditLayer(withLayer, 0, "out", -10, [8, 8]).videoLayers[0].sourceEndSeconds).toBe(1);
+    expect(rollVideoEditLayer(withLayer, 0, "out", 0.001, [8, 8])).toBe(withLayer);
+  });
+
+  it("writes SCC captions with odd-parity CEA-608 bytes", () => {
+    expect(formatSccTimecode(1.5, 30)).toBe("00:00:01:15");
+    expect(formatSccTimecode(1, 29.97)).toBe("00:00:01;00");
+
+    const scc = buildScc({
+      frameRate: 30,
+      captions: [{ startSeconds: 1, endSeconds: 3, text: "I do" }],
+    });
+    expect(scc.startsWith("Scenarist_SCC V1.0")).toBe(true);
+    expect(scc).toContain("00:00:01:00\t9420");
+    expect(scc).toContain("00:00:03:00\t942c");
+
+    // "I DO" -> 49 20 44 4f, each with odd parity in bit 7.
+    const words = scc.split("\n")[2].split("\t")[1].split(" ");
+    expect(words.slice(0, 3)).toEqual(["9420", "4920", "c44f"]);
+    const bytes = words.join("").match(/.{2}/g) ?? [];
+    for (const byte of bytes) {
+      const ones = [...Number.parseInt(byte, 16).toString(2).padStart(8, "0")]
+        .filter((bit) => bit === "1").length;
+      expect(ones % 2).toBe(1);
+    }
+    expect(() => buildScc({ frameRate: 30, captions: [] })).toThrow(/at least one caption cue/);
+  });
+
+  it("renders keyframed zoom, rotation and a fade with geq", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-keyframe-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=orange:s=320x240:r=30:d=2",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        input,
+      ]);
+
+      const keyframePlan = validateVideoEditPlan({
+        ...plan,
+        style: "natural",
+        audio: "mute",
+        segments: [{
+          clipNumber: 1,
+          startSeconds: 0,
+          endSeconds: 1.5,
+          speed: 1,
+          volume: 1,
+          keyframes: [
+            { atSeconds: 0, scale: 1, panX: 0, panY: 0, rotation: 0, opacity: 1, easing: "linear" },
+            { atSeconds: 0.75, scale: 1.35, panX: 0.3, panY: 0, rotation: 9, opacity: 0.6, easing: "ease-in-out" },
+            { atSeconds: 1.5, scale: 1.1, panX: 0, panY: -0.2, rotation: -6, opacity: 0.2, easing: "linear" },
+          ],
+        }],
+      }, [2]);
+
+      const output = join(workspace, "keyframed.mp4");
+      await runFfmpeg(buildFfmpegArgs(keyframePlan, [input], [false], output));
+      expect((await stat(output)).size).toBeGreaterThan(0);
+      await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      const metadata = await runFfmpeg(
+        ["-hide_banner", "-i", output, "-t", "0", "-f", "null", "-"],
+        true
+      );
+      expect(metadata).toMatch(/Duration:\s*00:00:01\.50/);
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("renders VP9 WebM and ProRes MOV exports", async () => {
+    if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");
+    const workspace = await mkdtemp(join(tmpdir(), "mg-video-codec-test-"));
+    try {
+      const input = join(workspace, "clip.mp4");
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=green:s=320x240:r=30:d=1",
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+        "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        input,
+      ]);
+
+      for (const codec of ["vp9", "prores", "dnxhr", "mjpeg"] as const) {
+        const codecPlan = validateVideoEditPlan({
+          ...plan,
+          codec,
+          style: "natural",
+          audio: "original",
+          segments: [{ clipNumber: 1, startSeconds: 0, endSeconds: 1, speed: 1, volume: 1 }],
+        }, [1]);
+        const output = join(workspace, `export.${getVideoEditOutputExtension(codecPlan)}`);
+        await runFfmpeg(buildFfmpegArgs(codecPlan, [input], [true], output));
+        expect((await stat(output)).size).toBeGreaterThan(0);
+        await runFfmpeg(["-v", "error", "-i", output, "-f", "null", "-"]);
+      }
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }

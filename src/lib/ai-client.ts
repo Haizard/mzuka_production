@@ -194,7 +194,7 @@ export async function generateGeminiText(
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
 
-  const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-2.5-flash";
+  const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
   const response = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
@@ -361,7 +361,7 @@ export async function generateGeminiVideoText(
       }));
     }
     const readyFiles = await Promise.all(uploadedFiles.map(waitForGeminiVideo));
-    const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-2.5-flash";
+    const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {

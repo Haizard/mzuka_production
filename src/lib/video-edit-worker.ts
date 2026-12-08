@@ -18,7 +18,10 @@ import {
   buildTextOverlaySvg,
   createManualVideoEditPlan,
   getVideoEditDuration,
+  getVideoEditOutputExtension,
+  getVideoEditOutputMimeType,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
+  VIDEO_EDIT_TRANSITIONS,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -217,10 +220,13 @@ async function generatePlan(
       'framing must be "fit" to show the full image with bars or "fill" to crop to the frame.',
       'style must be "natural", "warm", or "cinematic".',
       `audio must be "original" or "mute"${hasMusicTrack ? ' or "music" or "mix"' : ""}.`,
-      'transition must be "cut", "fade", or "dissolve"; transitionDurationSeconds must be between 0.1 and 1.5.',
+      `transition must be one of ${VIDEO_EDIT_TRANSITIONS.join(", ")}; transitionDurationSeconds must be between 0.1 and 1.5.`,
       "segments must be an array of objects with clipNumber (1-based), startSeconds, endSeconds, speed (0.25 to 2), and volume (0 to 2).",
-      "videoLayers must be an array of at most 6 picture-in-picture clip objects with clipNumber (1-based), sourceStartSeconds, sourceEndSeconds, timelineStartSeconds, speed (0.25 to 2), scale (0.15 to 0.65), and position (top-left, top-right, bottom-left, bottom-right). Use an empty array unless the edit request asks for B-roll, an inset, or a picture-in-picture shot.",
+      'A segment may also include an optional grade object with exposure (-2 to 2), contrast (0.5 to 2), saturation (0 to 2), temperature (-1 to 1), tint (-1 to 1), highlights (-1 to 1), shadows (-1 to 1) and vignette (0 to 1), an optional effect of "none", "mono", "vintage", "sharpen", "soft-focus", or "grain", and an optional motion object with scale (1 to 2), panX (-1 to 1), panY (-1 to 1), rotation (-45 to 45) and opacity (0 to 1) for a slow push-in, pan, rotation or fade. Omit them unless the request asks for a look, effect, or movement.',
+      "videoLayers must be an array of at most 6 picture-in-picture clip objects with clipNumber (1-based), sourceStartSeconds, sourceEndSeconds, timelineStartSeconds, speed (0.25 to 2), scale (0.15 to 1), position (top-left, top-right, bottom-left, bottom-right) and an optional blend of normal, screen, multiply, overlay, add, darken, or lighten. Use an empty array unless the edit request asks for B-roll, an inset, or a picture-in-picture shot.",
       "overlays must be an array of objects with text, startSeconds, endSeconds, and position (top, center, or bottom); use an empty array when no text was requested.",
+      "captions may be an array of {startSeconds, endSeconds, text} cues of at most 200 characters each; omit it unless the request asks for subtitles.",
+      'codec may be "h264", "hevc", "prores", or "vp9"; masterVolume (0 to 2) and normalizeLoudness (boolean) control the final program mix. Omit them unless the request asks for an export format or audio treatment.',
       `Choose only ranges inside the supplied clip durations, align all segment and overlay times to frameRate boundaries, keep the final edit at or below ${MAX_VIDEO_EDIT_DURATION_SECONDS} seconds, make each source range at least 0.5 seconds, and keep overlays inside the finished edit.`,
       ...(previousPlan ? ["Revise the supplied existing plan according to the new instruction; preserve valid choices that the instruction does not ask to change."] : []),
       ...(visualAnalysis ? ["Use the supplied visual analysis to choose strong moments and keep suggested timestamps within the corresponding source clip."] : []),
@@ -445,7 +451,7 @@ async function processClaimedJob(jobId: string) {
       });
     }
 
-    const outputPath = join(workspace, "render.mp4");
+    const outputPath = join(workspace, `render.${getVideoEditOutputExtension(plan)}`);
     let musicPath: string | undefined;
     if (plan.audio === "music" || plan.audio === "mix") {
       if (!job.musicKey || !job.musicStorageProvider) {
@@ -471,6 +477,17 @@ async function processClaimedJob(jobId: string) {
       overlayPaths.push(overlayPath);
     }
 
+    const captionPaths: string[] = [];
+    for (let index = 0; index < (plan.captions ?? []).length; index += 1) {
+      const caption = plan.captions?.[index];
+      if (!caption) continue;
+      const captionPath = join(workspace, `caption-${index}.png`);
+      await sharp(Buffer.from(
+        buildTextOverlaySvg(caption.text, "bottom", plan.aspectRatio, plan.quality)
+      )).png().toFile(captionPath);
+      captionPaths.push(captionPath);
+    }
+
     await updateProcessingJob(job.id, { progress: 55, plan, sourceDurations: clipDurations });
 
     const renderDuration = getVideoEditDuration(plan);
@@ -481,7 +498,7 @@ async function processClaimedJob(jobId: string) {
         inputPaths,
         mediaInfo.map((item) => item.hasAudio),
         outputPath,
-        { musicPath, overlayPaths }
+        { musicPath, overlayPaths, captionPaths }
       ),
       {
         timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),
@@ -503,14 +520,14 @@ async function processClaimedJob(jobId: string) {
 
     await updateProcessingJob(job.id, { progress: 90 });
 
-    const filename = `ai-edit-${job.id}.mp4`;
+    const filename = `ai-edit-${job.id}.${getVideoEditOutputExtension(plan)}`;
     const outputKey = job.outputStorageProvider === "LOCAL"
       ? createLocalMediaKey("outputs", filename)
       : buildS3Key(job.gallery.bookingId, "edited", filename);
     if (job.outputStorageProvider === "LOCAL") {
       await copyFileToLocalMedia(outputPath, outputKey, MAX_OUTPUT_BYTES);
     } else {
-      await uploadFileToS3(outputKey, outputPath, "video/mp4", {
+      await uploadFileToS3(outputKey, outputPath, getVideoEditOutputMimeType(plan), {
         beforePart: () => assertJobProcessing(job.id),
       });
     }
