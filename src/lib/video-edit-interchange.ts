@@ -1,5 +1,7 @@
 import {
   getFramesPerSecond,
+  getRenderableTracks,
+  getTrackClipDuration,
   getVideoEditDuration,
   getVideoSegmentStartSeconds,
   type VideoEditPlan,
@@ -93,6 +95,23 @@ export function buildEdl(
     }
   });
 
+  let eventIndex = plan.segments.length;
+  for (const track of getRenderableTracks(plan)) {
+    for (const clip of track.clips) {
+      const recordStart = clip.timelineStartSeconds;
+      const duration = getTrackClipDuration(clip);
+      lines.push(`* TRACK: ${track.name} (${track.kind})`);
+      lines.push(
+        `${pad(eventIndex + 1, 3)}  ${reel(clip.clipNumber).padEnd(8)} ${track.kind === "audio" ? "A" : "V"}     C        ` +
+        `${formatTimecode(clip.sourceStartSeconds, plan.frameRate)} ` +
+        `${formatTimecode(clip.sourceEndSeconds, plan.frameRate)} ` +
+        `${formatTimecode(recordStart, plan.frameRate)} ` +
+        `${formatTimecode(recordStart + duration, plan.frameRate)}`
+      );
+      eventIndex += 1;
+    }
+  }
+
   lines.push("");
   return lines.join("\n");
 }
@@ -136,16 +155,21 @@ export function buildFcpxml(
     `width="${output.width}" height="${output.height}"/>`,
   ];
 
-  for (const segment of plan.segments) {
-    if (assetIds.has(segment.clipNumber)) continue;
-    const source = clipFor(plan, sources, segment.clipNumber);
+  const exportClipNumbers = [
+    ...plan.segments.map((segment) => segment.clipNumber),
+    ...getRenderableTracks(plan).flatMap((track) => track.clips.map((clip) => clip.clipNumber)),
+  ];
+  for (const clipNumber of exportClipNumbers) {
+    if (assetIds.has(clipNumber)) continue;
+    const source = clipFor(plan, sources, clipNumber);
+    const fallbackEnd = plan.segments.find((segment) => segment.clipNumber === clipNumber)?.endSeconds ?? 1;
     const id = `r${nextResource}`;
     nextResource += 1;
-    assetIds.set(segment.clipNumber, id);
+    assetIds.set(clipNumber, id);
     resources.push(
-      `    <asset id="${id}" name="${xml(clipName(plan, sources, segment.clipNumber))}" ` +
-      `start="0s" duration="${rational(source?.durationSeconds ?? segment.endSeconds, plan.frameRate)}" ` +
-      `hasVideo="1" hasAudio="1" format="${formatId}" src="${xml(source?.filename ?? `clip-${segment.clipNumber}.mp4`)}"/>`
+      `    <asset id="${id}" name="${xml(clipName(plan, sources, clipNumber))}" ` +
+      `start="0s" duration="${rational(source?.durationSeconds ?? fallbackEnd, plan.frameRate)}" ` +
+      `hasVideo="1" hasAudio="1" format="${formatId}" src="${xml(source?.filename ?? `clip-${clipNumber}.mp4`)}"/>`
     );
   }
 
@@ -162,6 +186,24 @@ export function buildFcpxml(
       `<adjust-volume amount="${(segment.volume === 0 ? -60 : 20 * Math.log10(segment.volume)).toFixed(2)}dB"/>` +
       `</clip>`
     );
+  });
+
+  getRenderableTracks(plan).forEach((track, trackIndex) => {
+    const lane = trackIndex + 1;
+    track.clips.forEach((clip, clipIndex) => {
+      const offset = clip.timelineStartSeconds;
+      const duration = getTrackClipDuration(clip);
+      const assetId = assetIds.get(clip.clipNumber);
+      spine.push(
+        `        <clip offset="${rational(offset, plan.frameRate)}" name="${xml(clipName(plan, sources, clip.clipNumber))} track ${trackIndex + 1}.${clipIndex + 1}" ` +
+        `duration="${rational(duration, plan.frameRate)}" start="${rational(clip.sourceStartSeconds, plan.frameRate)}" lane="${lane}" format="${formatId}">` +
+        `<video ref="${assetId}" offset="0s" ` +
+        `duration="${rational(duration * clip.speed, plan.frameRate)}" ` +
+        `start="${rational(clip.sourceStartSeconds, plan.frameRate)}"/>` +
+        `<adjust-volume amount="${(clip.volume === 0 ? -60 : 20 * Math.log10(clip.volume)).toFixed(2)}dB"/>` +
+        `</clip>`
+      );
+    });
   });
 
   return [
@@ -262,6 +304,62 @@ export function buildOtio(
     metadata: {},
   }));
 
+  const otioTracks: Record<string, unknown>[] = [
+    {
+      OTIO_SCHEMA: "Track.1",
+      name: "V1",
+      kind: "Video",
+      children,
+      markers,
+      metadata: {},
+    },
+  ];
+  for (const track of getRenderableTracks(plan)) {
+    const trackChildren = track.clips.map((clip) => {
+      const source = clipFor(plan, sources, clip.clipNumber);
+      return {
+        OTIO_SCHEMA: "Clip.1",
+        name: `${clipName(plan, sources, clip.clipNumber)} ${track.name}`,
+        source_range: range(clip.sourceStartSeconds, clip.sourceEndSeconds - clip.sourceStartSeconds),
+        effects: clip.speed !== 1
+          ? [{
+            OTIO_SCHEMA: "LinearTimeWarp.1",
+            name: "Speed",
+            effect_name: "LinearTimeWarp",
+            time_scalar: clip.speed,
+          }]
+          : [],
+        media_reference: {
+          OTIO_SCHEMA: "ExternalReference.1",
+          name: source?.filename ?? `clip-${clip.clipNumber}.mp4`,
+          target_url: source?.filename ?? `clip-${clip.clipNumber}.mp4`,
+          available_range: range(0, source?.durationSeconds ?? clip.sourceEndSeconds),
+          metadata: {},
+        },
+        metadata: {
+          mzuka: {
+            track: track.name,
+            trackKind: track.kind,
+            volume: clip.volume,
+            pan: clip.pan ?? null,
+            muted: clip.muted ?? false,
+            grade: clip.grade ?? null,
+            effect: clip.effect ?? null,
+            motion: clip.motion ?? null,
+          },
+        },
+      };
+    });
+    otioTracks.push({
+      OTIO_SCHEMA: "Track.1",
+      name: track.name,
+      kind: track.kind === "audio" ? "Audio" : "Video",
+      children: trackChildren,
+      markers: [],
+      metadata: { mzuka: { trackId: track.id } },
+    });
+  }
+
   return {
     OTIO_SCHEMA: "Timeline.1",
     name: plan.title,
@@ -269,14 +367,7 @@ export function buildOtio(
     tracks: {
       OTIO_SCHEMA: "Stack.1",
       name: "tracks",
-      children: [{
-        OTIO_SCHEMA: "Track.1",
-        name: "V1",
-        kind: "Video",
-        children,
-        markers,
-        metadata: {},
-      }],
+      children: otioTracks,
       metadata: {},
     },
     metadata: {
