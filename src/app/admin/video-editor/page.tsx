@@ -1664,7 +1664,7 @@ export default function AdminVideoEditorPage() {
         error: null,
         plan: result.plan,
         sourceDurations: result.sourceDurations,
-        sourceAssetIds: selectedVideoIds,
+        sourceAssetIds: jobDetail?.sourceAssetIds ?? selectedVideoIds,
         hasMusicTrack: jobDetail?.hasMusicTrack ?? false,
         outputFilename: null,
         outputMediaAssetId: null,
