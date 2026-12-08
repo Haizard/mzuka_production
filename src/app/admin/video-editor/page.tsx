@@ -1828,7 +1828,7 @@ export default function AdminVideoEditorPage() {
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
-          className={panelClass("media", "space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4")}
+          className={panelClass("media", "space-y-3 resize-x overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4")}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Project media</h2>
