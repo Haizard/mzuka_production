@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "@/lib/i18n";
 import {
   AlertCircle,
   ArrowDown,
@@ -1850,7 +1851,7 @@ export default function AdminVideoEditorPage() {
           className={panelClass("media", "space-y-3 resize-x overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4")}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Project media</h2>
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">{t("videoEditor.media")}</h2>
             <span className="text-[10px] text-zinc-500">{selectedVideoIds.length}/5 selected</span>
           </div>
           <div className="flex items-center gap-2">
