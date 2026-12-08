@@ -26,6 +26,7 @@ export type MixerBus = {
   id: string;
   name: string;
   kind: "submix" | "fx";
+  output?: string;
   faderDb?: number;
   reverb?: { decaySeconds: number; wet: number };
   delay?: { timeMs: number; feedback: number; wet: number };
@@ -360,6 +361,17 @@ export function AudioMixer({
                 >
                   <option value="submix">Submix</option>
                   <option value="fx">FX</option>
+                </select>
+                <select
+                  aria-label={`Bus ${bus.id} output`}
+                  value={bus.output ?? "master"}
+                  onChange={(event) => onChangeBus(bus.id, { output: event.target.value === "master" ? undefined : event.target.value })}
+                  className="rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[10px] text-white"
+                >
+                  <option value="master">Master</option>
+                  {buses.filter((candidate) => candidate.id !== bus.id).map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+                  ))}
                 </select>
                 <button
                   type="button"

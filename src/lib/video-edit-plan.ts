@@ -980,6 +980,7 @@ export const VideoEditAudioBusSchema = z.object({
   id: z.string().trim().min(1).max(40),
   name: z.string().trim().min(1).max(40),
   kind: z.enum(["submix", "fx"]),
+  output: z.string().trim().min(1).max(40).optional(),
   faderDb: z.number().finite().min(-60).max(12).optional(),
   reverb: z.object({
     decaySeconds: z.number().finite().min(0.1).max(10),
@@ -1553,6 +1554,25 @@ export function validateVideoEditPlan(
       throw new Error(`Mix bus ${bus.name} is defined twice.`);
     }
     busIds.add(bus.id);
+  }
+  for (const bus of plan.audioBuses ?? []) {
+    if (bus.output && bus.output !== "master" && !busIds.has(bus.output)) {
+      throw new Error(`Mix bus ${bus.name} outputs to an unknown mix bus.`);
+    }
+  }
+  // Detect routing cycles between buses.
+  for (const bus of plan.audioBuses ?? []) {
+    const visited = new Set<string>();
+    let current = bus.id;
+    while (current) {
+      if (visited.has(current)) {
+        throw new Error(`Mix bus routing contains a cycle.`);
+      }
+      visited.add(current);
+      const next = (plan.audioBuses ?? []).find((candidate) => candidate.id === current)?.output;
+      if (!next || next === "master") break;
+      current = next;
+    }
   }
 
   for (const track of plan.tracks ?? []) {
@@ -2168,10 +2188,20 @@ export function buildFfmpegArgs(
     else masterLabels.push(mainLabel);
   }
 
-  const busOutputLabels: string[] = [];
-  for (const [busIndex, bus] of audioBuses.entries()) {
+  // Process buses in dependency order so a bus that feeds another is rendered first.
+  const processedBusIds = new Set<string>();
+  const busFinalLabel = new Map<string, string>();
+  const remainingBuses = [...audioBuses];
+  while (remainingBuses.length > 0) {
+    const nextIndex = remainingBuses.findIndex((bus) => {
+      const output = bus.output && bus.output !== "master" ? bus.output : "master";
+      return output === "master" || processedBusIds.has(output);
+    });
+    if (nextIndex < 0) break;
+    const bus = remainingBuses.splice(nextIndex, 1)[0]!;
+    const busIndex = audioBuses.indexOf(bus);
     const inputs = busInputs.get(bus.id) ?? [];
-    if (inputs.length === 0) continue;
+    if (inputs.length === 0) { processedBusIds.add(bus.id); continue; }
     const busBase = `bus${busIndex}`;
     if (inputs.length === 1) {
       filters.push(`[${inputs[0]}]anull[${busBase}in]`);
@@ -2203,10 +2233,17 @@ export function buildFfmpegArgs(
       filters.push(`[${current}]volume=${dbToGain(bus.faderDb).toFixed(4)}[${busBase}fader]`);
       current = `${busBase}fader`;
     }
-    busOutputLabels.push(current);
+    busFinalLabel.set(bus.id, current);
+    const busOutput = bus.output && bus.output !== "master" ? bus.output : "master";
+    if (busOutput === "master") {
+      masterLabels.push(current);
+    } else if (busInputs.has(busOutput)) {
+      busInputs.get(busOutput)!.push(current);
+    }
+    processedBusIds.add(bus.id);
   }
 
-  const mixerLabels = [...masterLabels, ...busOutputLabels];
+  const mixerLabels = [...masterLabels];
   if (mixerLabels.length > 0 && plan.audio !== "mute") {
     filters.push(`[${outputAudio}]anull[aprogram]`);
     filters.push(
