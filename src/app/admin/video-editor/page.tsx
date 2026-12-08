@@ -422,6 +422,27 @@ export default function AdminVideoEditorPage() {
   const [canRedo, setCanRedo] = useState(false);
   const [musicFile, setMusicFile] = useState<File | null>(null);
   const [trackSources, setTrackSources] = useState<Record<string, number>>({});
+  const [splitLeft, setSplitLeft] = useState(260);
+  const [splitRight, setSplitRight] = useState(300);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("mg.video-editor.splits");
+      if (saved) {
+        const parsed = JSON.parse(saved) as { left?: number; right?: number };
+        if (typeof parsed.left === "number") setSplitLeft(Math.max(180, Math.min(520, parsed.left)));
+        if (typeof parsed.right === "number") setSplitRight(Math.max(180, Math.min(520, parsed.right)));
+      }
+    } catch {
+      // ignore malformed saved splitter sizes
+    }
+  }, []);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("mg.video-editor.splits", JSON.stringify({ left: splitLeft, right: splitRight }));
+    } catch {
+      // ignore storage failures
+    }
+  }, [splitLeft, splitRight]);
   const [nestRanges, setNestRanges] = useState<Record<string, { start: number; end: number }>>({});
   const [pageError, setPageError] = useState<string | null>(null);
   const [editorLayout, setEditorLayout] = useState<VideoEditorLayout>(DEFAULT_VIDEO_EDITOR_LAYOUT);
@@ -1360,6 +1381,25 @@ export default function AdminVideoEditorPage() {
     } : current);
   };
 
+  const startSplitterDrag = (side: "left" | "right", event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = side === "left" ? splitLeft : splitRight;
+    const onMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientX - startX;
+      const next = side === "left" ? startWidth + delta : startWidth - delta;
+      const clamped = Math.max(180, Math.min(520, next));
+      if (side === "left") setSplitLeft(clamped);
+      else setSplitRight(clamped);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const removeTrack = (trackId: string) => {
     updatePlanDraft((current) => current ? {
       ...current,
@@ -1896,11 +1936,12 @@ export default function AdminVideoEditorPage() {
         </div>
       )}
 
-      <div className="grid items-start gap-2 xl:grid-cols-[minmax(210px,0.68fr)_minmax(0,1.7fr)_minmax(270px,0.92fr)]">
+      <div className="flex flex-col items-start gap-2 xl:flex-row" style={{ alignItems: "start" }}>
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
-          className={panelClass("media", "space-y-3 resize-x overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-1 xl:row-start-1 scroll-mt-4")}
+          className={panelClass("media", "space-y-3 overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4")}
+          style={{ width: `${splitLeft}px`, flexShrink: 0 }}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">{t("videoEditor.media")}</h2>
@@ -2007,7 +2048,15 @@ export default function AdminVideoEditorPage() {
           </div>
         </section>
 
-        <section className={panelClass("inspector", "space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-3 xl:row-start-1")}>
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize monitor and inspector panels"
+          className="hidden w-2 shrink-0 cursor-col-resize rounded bg-zinc-800 hover:bg-amber-500 xl:block"
+          onMouseDown={(event) => startSplitterDrag("right", event)}
+        />
+
+        <section className={panelClass("inspector", "space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")} style={{ width: `${splitRight}px`, flexShrink: 0 }}>
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Film className="h-4 w-4 text-amber-400" /> AI Inspector
           </div>
@@ -2146,9 +2195,17 @@ export default function AdminVideoEditorPage() {
           </button>
         </section>
 
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize media and monitor panels"
+          className="hidden w-2 shrink-0 cursor-col-resize rounded bg-zinc-800 hover:bg-amber-500 xl:block"
+          onMouseDown={(event) => startSplitterDrag("left", event)}
+        />
+
         <section
           aria-label="Program monitor and edit timeline"
-          className={panelClass("monitor", "space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:col-start-2 xl:row-start-1 scroll-mt-4")}
+                     className={panelClass("monitor", "min-w-0 flex-1 space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4")}
         >
           <div className="flex items-center justify-between">
             <div>
