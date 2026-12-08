@@ -461,7 +461,7 @@ const EFFECT_FILTERS: Record<Exclude<VideoEditEffect, "none">, (intensity: numbe
   "tmix-trail": (intensity) => `tmix=frames=${Math.max(2, Math.round(3 + intensity * 4))}:weights='1 0.6 0.3',eq=brightness=${(intensity * 0.05).toFixed(3)}`,
 };
 
-export const VIDEO_EDIT_CODECS = ["h264", "hevc", "prores", "dnxhr", "mjpeg", "vp9"] as const;
+export const VIDEO_EDIT_CODECS = ["h264", "hevc", "prores", "dnxhr", "mjpeg", "vp9", "h264_vt", "hevc_vt"] as const;
 
 export type VideoEditCodec = (typeof VIDEO_EDIT_CODECS)[number];
 
@@ -475,6 +475,8 @@ export const VIDEO_EDIT_CODEC_OPTIONS: ReadonlyArray<{
   { value: "dnxhr", label: "Avid DNxHR HQ · MXF (broadcast master)" },
   { value: "mjpeg", label: "Motion JPEG · MOV (archival)" },
   { value: "vp9", label: "VP9 · WebM (web)" },
+  { value: "h264_vt", label: "H.264 · VideoToolbox (macOS hardware)" },
+  { value: "hevc_vt", label: "H.265 · VideoToolbox (macOS hardware)" },
 ];
 
 export const VIDEO_EDIT_CODEC_OUTPUT: Record<VideoEditCodec, {
@@ -525,6 +527,20 @@ export const VIDEO_EDIT_CODEC_OUTPUT: Record<VideoEditCodec, {
     videoArgs: ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-pix_fmt", "yuv420p"],
     audioArgs: ["-c:a", "libopus", "-b:a", "128k"],
     containerArgs: [],
+  },
+  h264_vt: {
+    extension: "mp4",
+    mimeType: "video/mp4",
+    videoArgs: ["-c:v", "h264_videotoolbox", "-b:v", "6M", "-pix_fmt", "yuv420p"],
+    audioArgs: ["-c:a", "aac", "-b:a", "128k"],
+    containerArgs: ["-movflags", "+faststart"],
+  },
+  hevc_vt: {
+    extension: "mp4",
+    mimeType: "video/mp4",
+    videoArgs: ["-c:v", "hevc_videotoolbox", "-b:v", "6M", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"],
+    audioArgs: ["-c:a", "aac", "-b:a", "128k"],
+    containerArgs: ["-movflags", "+faststart"],
   },
 };
 
