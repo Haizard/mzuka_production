@@ -26,6 +26,7 @@ import {
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import {
   copyFileToLocalMedia,
@@ -517,26 +518,46 @@ async function processClaimedJob(jobId: string) {
     await updateProcessingJob(job.id, { progress: 55, plan, sourceDurations: clipDurations });
 
     const renderDuration = getVideoEditExportDuration(plan);
+    const outputExtension = getVideoEditOutputExtension(plan);
+    const cacheKey = computeVideoEditCacheKey({
+      plan,
+      sources: orderedAssets.map((asset) => ({
+        key: asset.originalKey,
+        mimeType: asset.mimeType,
+        sizeBytes: asset.sizeBytes,
+      })),
+      musicKey: job.musicKey ?? null,
+    });
     let lastProgress = 55;
-    await runFfmpeg(
-      buildFfmpegArgs(
-        plan,
-        inputPaths,
-        mediaInfo.map((item) => item.hasAudio),
-        outputPath,
-        { musicPath, overlayPaths, captionPaths, shapePaths }
-      ),
-      {
-        timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),
-        jobId: job.id,
-        onProgress: (outputSeconds) => {
-          const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
-          if (progress <= lastProgress) return;
-          lastProgress = progress;
-          return updateProcessingJob(job.id, { progress });
-        },
+    const rendered = await withVideoEditRenderCache(
+      cacheKey,
+      outputExtension,
+      outputPath,
+      async () => {
+        await runFfmpeg(
+          buildFfmpegArgs(
+            plan,
+            inputPaths,
+            mediaInfo.map((item) => item.hasAudio),
+            outputPath,
+            { musicPath, overlayPaths, captionPaths, shapePaths }
+          ),
+          {
+            timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),
+            jobId: job.id,
+            onProgress: (outputSeconds) => {
+              const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
+              if (progress <= lastProgress) return;
+              lastProgress = progress;
+              return updateProcessingJob(job.id, { progress });
+            },
+          }
+        );
       }
     );
+    if (rendered.hit) {
+      await updateProcessingJob(job.id, { progress: 85 });
+    }
     await assertJobProcessing(job.id);
 
     const outputStats = await stat(outputPath);
