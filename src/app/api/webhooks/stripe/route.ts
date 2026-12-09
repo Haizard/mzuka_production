@@ -3,7 +3,6 @@ import Stripe from "stripe";
 import { prisma } from "@/lib/db";
 import { sendPaymentReceivedMessage } from "@/lib/messages";
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || "");
 const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
 
 export async function POST(request: Request) {
@@ -14,6 +13,13 @@ export async function POST(request: Request) {
   if (!signature) {
     return new Response("Missing signature", { status: 400 });
   }
+
+  // Built per request so a missing key fails this route only, not the build.
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+  if (!secretKey) {
+    return new Response("Stripe is not configured", { status: 503 });
+  }
+  const stripe = new Stripe(secretKey);
 
   let event: Stripe.Event;
 

@@ -6,7 +6,12 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { Resend } from "resend";
 
-const resend = new Resend(process.env.RESEND_API_KEY);
+/** Built on first use so a missing key cannot break the production build. */
+function getResendClient(): Resend | null {
+  const key = process.env.RESEND_API_KEY;
+  if (!key || key.startsWith("replace") || key.length <= 10) return null;
+  return new Resend(key);
+}
 
 function getTwilioClient() {
   if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN) {
@@ -223,6 +228,14 @@ export async function sendReminderAction(reminderId: string) {
         return {
           success: false,
           error: "Client email not found",
+        };
+      }
+
+      const resend = getResendClient();
+      if (!resend) {
+        return {
+          success: false,
+          error: "Email service not configured",
         };
       }
 
