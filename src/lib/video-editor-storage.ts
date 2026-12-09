@@ -137,7 +137,9 @@ export async function copyFileToLocalMedia(
 
   const destinationPath = getLocalMediaPath(key);
   await mkdir(dirname(destinationPath), { recursive: true });
-  await copyFile(sourcePath, destinationPath, constants.COPYFILE_EXCL);
+  // Allow overwriting on retry/regeneration of the same key.
+  await rm(destinationPath, { force: true });
+  await copyFile(sourcePath, destinationPath);
   return sourceStats.size;
 }
 

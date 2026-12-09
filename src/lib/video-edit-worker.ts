@@ -18,6 +18,7 @@ import {
   buildShapeOverlaySvg,
   buildTextOverlaySvg,
   createManualVideoEditPlan,
+  getVideoEditDuration,
   getVideoEditExportDuration,
   getVideoEditOutputExtension,
   getVideoEditOutputMimeType,
@@ -205,6 +206,144 @@ function readAssetIds(value: unknown): string[] {
   return value;
 }
 
+/**
+ * Extract the first complete JSON object from a model response. Handles markdown
+ * fences, leading/trailing prose, and nested braces inside strings. Returns
+ * undefined when no complete object can be found.
+ */
+function extractJsonObject(response: string): unknown {
+  const trimmed = response.trim();
+  const candidates: string[] = [trimmed];
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+
+  for (const candidate of candidates) {
+    // Try direct parse first.
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // fall through to balanced-brace extraction
+    }
+    // Find the first balanced { ... } object.
+    const start = candidate.indexOf("{");
+    if (start === -1) continue;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let i = start; i < candidate.length; i += 1) {
+      const ch = candidate[i];
+      if (inString) {
+        if (escape) {
+          escape = false;
+        } else if (ch === "\\") {
+          escape = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const slice = candidate.slice(start, i + 1);
+          try {
+            return JSON.parse(slice);
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Clamp AI-generated timing fields so a plan that is otherwise valid is not
+ * rejected for a single out-of-range caption or overlay cue. Drops cues that
+ * become empty after clamping. Mutates the parsed plan in place.
+ */
+function sanitizeAiPlan(parsed: unknown) {
+  if (!parsed || typeof parsed !== "object") return;
+  const plan = parsed as Record<string, unknown>;
+  const segments = Array.isArray(plan.segments) ? plan.segments : [];
+  // Compute a conservative output duration from the (not-yet-snapped) segments.
+  let outputDuration = 0;
+  for (const segment of segments) {
+    if (!segment || typeof segment !== "object") continue;
+    const s = segment as Record<string, unknown>;
+    const start = typeof s.startSeconds === "number" ? s.startSeconds : 0;
+    const end = typeof s.endSeconds === "number" ? s.endSeconds : start;
+    const speed = typeof s.speed === "number" && s.speed > 0 ? s.speed : 1;
+    outputDuration += (end - start) / speed;
+  }
+  const transition = typeof plan.transition === "string" ? plan.transition : "cut";
+  const transitionDuration = typeof plan.transitionDurationSeconds === "number" ? plan.transitionDurationSeconds : 0;
+  if (transition !== "cut" && segments.length > 1) {
+    outputDuration -= (segments.length - 1) * transitionDuration;
+  }
+  if (!Number.isFinite(outputDuration) || outputDuration <= 0) return;
+
+  const clampCue = (cue: Record<string, unknown>) => {
+    const start = cue.startSeconds;
+    const end = cue.endSeconds;
+    if (typeof start !== "number" || typeof end !== "number") return cue;
+    const newStart = Math.max(0, Math.min(start, outputDuration));
+    const newEnd = Math.max(newStart, Math.min(end, outputDuration));
+    cue.startSeconds = newStart;
+    cue.endSeconds = newEnd;
+    return cue;
+  };
+
+  if (Array.isArray(plan.captions)) {
+    const kept: unknown[] = [];
+    for (const cue of plan.captions) {
+      if (!cue || typeof cue !== "object") continue;
+      const c = cue as Record<string, unknown>;
+      clampCue(c);
+      if (typeof c.startSeconds === "number" && typeof c.endSeconds === "number" && c.endSeconds > c.startSeconds) {
+        kept.push(c);
+      }
+    }
+    plan.captions = kept;
+  }
+
+  if (Array.isArray(plan.overlays)) {
+    const kept: unknown[] = [];
+    for (const cue of plan.overlays) {
+      if (!cue || typeof cue !== "object") continue;
+      const c = cue as Record<string, unknown>;
+      clampCue(c);
+      if (typeof c.startSeconds === "number" && typeof c.endSeconds === "number" && c.endSeconds > c.startSeconds) {
+        kept.push(c);
+      }
+    }
+    plan.overlays = kept;
+  }
+
+  if (Array.isArray(plan.videoLayers)) {
+    const kept: unknown[] = [];
+    for (const layer of plan.videoLayers) {
+      if (!layer || typeof layer !== "object") continue;
+      const l = layer as Record<string, unknown>;
+      const sourceStart = typeof l.sourceStartSeconds === "number" ? l.sourceStartSeconds : 0;
+      const sourceEnd = typeof l.sourceEndSeconds === "number" ? l.sourceEndSeconds : sourceStart;
+      const speed = typeof l.speed === "number" && l.speed > 0 ? l.speed : 1;
+      const layerDuration = (sourceEnd - sourceStart) / speed;
+      const scale = typeof l.scale === "number" && l.scale > 0 ? l.scale : 1;
+      const timelineStart = typeof l.timelineStartSeconds === "number" ? l.timelineStartSeconds : 0;
+      if (timelineStart + layerDuration <= outputDuration + 1e-3) {
+        kept.push(l);
+      }
+    }
+    plan.videoLayers = kept;
+  }
+}
+
 async function generatePlan(
   provider: VideoEditAiProvider,
   prompt: string,
@@ -252,33 +391,42 @@ async function generatePlan(
       ...(previousPlan ? { currentPlan: previousPlan } : {}),
       ...(visualAnalysis ? { visualAnalysis } : {}),
     });
-  const response = provider === "GEMINI"
-    ? await generateGeminiText(systemPrompt, userPrompt, { maxTokens: 1800, temperature: 0.2, responseMimeType: "application/json" })
-    : await generateText(systemPrompt, userPrompt, { maxTokens: 1800, temperature: 0.2 });
-
-  let parsed: unknown;
-  const candidates = [response.trim()];
-  const fenced = response.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) candidates.push(fenced[1].trim());
-  const objectMatch = response.match(/\{[\s\S]*\}/);
-  if (objectMatch?.[0]) candidates.push(objectMatch[0].trim());
-  for (const candidate of candidates) {
+  const maxPlanAttempts = 3;
+  let lastPlanError: unknown;
+  for (let planAttempt = 0; planAttempt < maxPlanAttempts; planAttempt++) {
     try {
-      parsed = JSON.parse(candidate);
-      break;
-    } catch {
-      // try next candidate
+      const response = provider === "GEMINI"
+        ? await generateGeminiText(systemPrompt, userPrompt, { maxTokens: 2500, temperature: 0.2, responseMimeType: "application/json" })
+        : await generateText(systemPrompt, userPrompt, { maxTokens: 2500, temperature: 0.2 });
+
+      const extracted = extractJsonObject(response);
+      if (extracted === undefined) {
+        console.error("[video-edit-worker] Unparseable AI response (attempt %d): %s", planAttempt + 1, response.slice(0, 500));
+        throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
+      }
+
+      sanitizeAiPlan(extracted);
+
+      try {
+        const plan = validateVideoEditPlan(extracted, durations, { hasMusicTrack });
+        if (!plan.summary) {
+          plan.summary = buildPlanSummary(plan);
+        }
+        return plan;
+      } catch (validationError) {
+        const e = extracted as Record<string, unknown>;
+        console.error("[video-edit-worker] validation failed after sanitize. captions=%s overlays=%s segments=%s transition=%s", JSON.stringify(e.captions), JSON.stringify(e.overlays), JSON.stringify(e.segments), JSON.stringify(e.transition));
+        throw validationError;
+      }
+    } catch (error) {
+      lastPlanError = error;
+      console.error("[video-edit-worker] Plan generation attempt %d failed: %s", planAttempt + 1, error instanceof Error ? error.message : String(error));
+      if (planAttempt < maxPlanAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (planAttempt + 1)));
+      }
     }
   }
-  if (parsed === undefined) {
-    throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
-  }
-
-  const plan = validateVideoEditPlan(parsed, durations, { hasMusicTrack });
-  if (!plan.summary) {
-    plan.summary = buildPlanSummary(plan);
-  }
-  return plan;
+  throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
 }
 
 function buildPlanSummary(plan: VideoEditPlan): string {

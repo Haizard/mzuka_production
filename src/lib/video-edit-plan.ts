@@ -1686,8 +1686,17 @@ export function validateVideoEditPlan(
   }
 
   for (const overlay of plan.overlays) {
-    if (overlay.endSeconds <= overlay.startSeconds || overlay.endSeconds > outputDuration) {
+    if (overlay.endSeconds <= overlay.startSeconds) {
       throw new Error("Text overlay timing must stay within the rendered video.");
+    }
+    if (overlay.endSeconds > outputDuration) {
+      // Tolerate sub-frame overshoot caused by independent snapping of overlay
+      // and segment boundaries; clamp instead of rejecting the whole plan.
+      if (overlay.endSeconds - outputDuration <= 0.05) {
+        overlay.endSeconds = outputDuration;
+      } else {
+        throw new Error("Text overlay timing must stay within the rendered video.");
+      }
     }
   }
 
@@ -1696,7 +1705,11 @@ export function validateVideoEditPlan(
       throw new Error("Each shape must end after it starts.");
     }
     if (shape.endSeconds > outputDuration) {
-      throw new Error("Shapes must stay within the rendered video.");
+      if (shape.endSeconds - outputDuration <= 0.05) {
+        shape.endSeconds = outputDuration;
+      } else {
+        throw new Error("Shapes must stay within the rendered video.");
+      }
     }
   }
 
@@ -1705,7 +1718,13 @@ export function validateVideoEditPlan(
       throw new Error("Each caption cue must end after it starts.");
     }
     if (caption.endSeconds > outputDuration) {
-      throw new Error("Caption cues must stay within the rendered video.");
+      // Tolerate sub-frame overshoot caused by independent snapping of caption
+      // and segment boundaries; clamp instead of rejecting the whole plan.
+      if (caption.endSeconds - outputDuration <= 0.05) {
+        caption.endSeconds = outputDuration;
+      } else {
+        throw new Error("Caption cues must stay within the rendered video.");
+      }
     }
   }
 

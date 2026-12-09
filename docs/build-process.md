@@ -1229,3 +1229,13 @@ A value pasted into Vercel keeps its quote marks. The app rejected such a value 
 - New route `GET /api/health/db` answers with the host, port, user, database and password length that the deployment uses, plus the number of users in the `User` table. It never returns the password. On failure it returns the error code and message, and any known problem with the URL.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/db.test.ts` 14 tests passed. The route returned `ok: true`, host `aws-0-eu-west-1.pooler.supabase.com`, user `postgres.ffyawwrdgcqgwkmjuvya`, 22 users.
+
+## AI video edit plan robustness
+
+The AI planner sometimes returned captions or overlays whose snapped end time sat one frame beyond the rendered duration, so `validateVideoEditPlan` rejected the whole plan with "Caption cues must stay within the rendered video." and the job failed.
+
+- `src/lib/video-edit-plan.ts`: caption, overlay, and shape timing checks now tolerate up to 0.05 s of overshoot (one frame at typical frame rates) by clamping the end time to the output duration instead of rejecting the plan. Clear overshoot still throws.
+- `src/lib/video-edit-worker.ts`: `generatePlan` now extracts the first balanced JSON object (not just greedy regex), sanitizes caption/overlay/video-layer timing before validation, retries up to 3 times with backoff, and logs the offending plan when validation still fails.
+- `src/lib/video-editor-storage.ts`: `copyFileToLocalMedia` now removes an existing destination before copying, so regenerating or retrying an edit no longer fails with `EEXIST`.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/video-edit-plan.test.ts` 57 tests passed; `npx vitest run src/tests/gemini-video-edit.test.ts` 2 tests passed. Verified end to end: job `cmxgdjx0h000u2vflifskfu76` reached `AWAITING_REVIEW` at 100% progress with no error.
