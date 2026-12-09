@@ -189,7 +189,7 @@ interface GeminiResponse {
 export async function generateGeminiText(
   systemPrompt: string,
   userPrompt: string,
-  options?: { maxTokens?: number; temperature?: number; model?: string }
+  options?: { maxTokens?: number; temperature?: number; model?: string; responseMimeType?: string }
 ): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
@@ -209,6 +209,7 @@ export async function generateGeminiText(
         generationConfig: {
           maxOutputTokens: options?.maxTokens ?? 2048,
           temperature: options?.temperature ?? 0.7,
+          ...(options?.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
         },
       }),
       signal: AbortSignal.timeout(60_000),

@@ -246,13 +246,24 @@ async function generatePlan(
       ...(visualAnalysis ? { visualAnalysis } : {}),
     });
   const response = provider === "GEMINI"
-    ? await generateGeminiText(systemPrompt, userPrompt, { maxTokens: 1800, temperature: 0.2 })
+    ? await generateGeminiText(systemPrompt, userPrompt, { maxTokens: 1800, temperature: 0.2, responseMimeType: "application/json" })
     : await generateText(systemPrompt, userPrompt, { maxTokens: 1800, temperature: 0.2 });
 
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(response);
-  } catch {
+  const candidates = [response.trim()];
+  const fenced = response.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) candidates.push(fenced[1].trim());
+  const objectMatch = response.match(/\{[\s\S]*\}/);
+  if (objectMatch?.[0]) candidates.push(objectMatch[0].trim());
+  for (const candidate of candidates) {
+    try {
+      parsed = JSON.parse(candidate);
+      break;
+    } catch {
+      // try next candidate
+    }
+  }
+  if (parsed === undefined) {
     throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
   }
 
