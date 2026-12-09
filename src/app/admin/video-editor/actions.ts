@@ -10,7 +10,9 @@ import {
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
-import { getVideoEditStorageProvider } from "@/lib/video-editor-storage";
+import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-editor-storage";
+import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
+import { randomUUID } from "node:crypto";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -951,4 +953,151 @@ export async function approveVideoEditAction(jobId: string) {
 
   if (!assetId) return { success: false as const, error: "This edit was already approved or is no longer reviewable." };
   return { success: true as const, assetId };
+}
+
+// ── Direct video upload from the video editor ─────────────────────────────────
+
+async function getOrCreateVideoEditorGallery(userId: string): Promise<string> {
+  const existing = await prisma.gallery.findFirst({ where: { title: "Video Editor Uploads" } });
+  if (existing) return existing.id;
+
+  let booking = await prisma.booking.findFirst({ where: { clientId: userId } });
+  if (!booking) {
+    booking = await prisma.booking.create({
+      data: {
+        clientId: userId,
+        title: "Video Editor Uploads",
+        serviceType: "Video editing",
+        location: "Online",
+        scheduledAt: new Date(),
+        endTime: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+  }
+
+  const gallery = await prisma.gallery.create({
+    data: {
+      bookingId: booking.id,
+      title: "Video Editor Uploads",
+      slug: `video-editor-uploads-${Date.now()}`,
+      expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
+    },
+  });
+  return gallery.id;
+}
+
+const UploadVideoDirectSchema = z.object({
+  filename: z.string().min(1).max(255),
+  filetype: z.string().min(1),
+  sizeBytes: z.number().int().positive().optional(),
+});
+
+export async function uploadVideoDirectAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const { canUploadToGalleries } = await import("@/lib/admin-permissions");
+  if (!canUploadToGalleries(user)) {
+    return { success: false as const, error: "Forbidden" };
+  }
+
+  const parsed = UploadVideoDirectSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid upload." };
+  }
+  const { filename, filetype, sizeBytes } = parsed.data;
+
+  const validation = validateMediaFile(filetype, filename, sizeBytes);
+  if (!validation.valid || validation.kind !== "VIDEO") {
+    return { success: false as const, error: validation.error ?? "Invalid video file." };
+  }
+
+  try {
+    const galleryId = await getOrCreateVideoEditorGallery(user.id);
+    const provider = getVideoEditStorageProvider();
+
+    if (provider === "LOCAL") {
+      const originalKey = createLocalMediaKey("uploads", `${randomUUID()}.source`);
+      const mediaAsset = await prisma.mediaAsset.create({
+        data: {
+          galleryId,
+          kind: "VIDEO",
+          storageProvider: "LOCAL",
+          originalKey,
+          filename,
+          mimeType: filetype,
+          sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+          releaseStatus: "DRAFT",
+          uploadedByStaffId: user.id,
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "MEDIA_UPLOADED",
+          entity: "MediaAsset",
+          entityId: mediaAsset.id,
+          metadata: { galleryId, filename, kind: "VIDEO", storageProvider: "LOCAL" },
+        },
+      });
+      return {
+        success: true as const,
+        mediaAssetId: mediaAsset.id,
+        galleryId,
+        uploadUrl: `/api/admin/video-editor/uploads/${mediaAsset.id}`,
+        storageProvider: "LOCAL" as const,
+      };
+    }
+
+    const gallery = await prisma.gallery.findUnique({
+      where: { id: galleryId },
+      select: { bookingId: true },
+    });
+    if (!gallery) {
+      return { success: false as const, error: "Gallery not found." };
+    }
+
+    const uploadResult = await generateS3UploadUrl(
+      gallery.bookingId,
+      filename,
+      filetype,
+      "raw",
+      sizeBytes
+    );
+    if (!uploadResult.success || !uploadResult.s3Key) {
+      return { success: false as const, error: uploadResult.error ?? "Could not prepare upload." };
+    }
+
+    const mediaAsset = await prisma.mediaAsset.create({
+      data: {
+        galleryId,
+        kind: "VIDEO",
+        storageProvider: "S3",
+        originalKey: uploadResult.s3Key,
+        filename,
+        mimeType: filetype,
+        sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+        releaseStatus: "DRAFT",
+        uploadedByStaffId: user.id,
+      },
+    });
+    await prisma.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "MEDIA_UPLOADED",
+        entity: "MediaAsset",
+        entityId: mediaAsset.id,
+        metadata: { galleryId, filename, kind: "VIDEO", storageProvider: "S3" },
+      },
+    });
+
+    return {
+      success: true as const,
+      mediaAssetId: mediaAsset.id,
+      galleryId,
+      uploadUrl: uploadResult.uploadUrl!,
+      storageProvider: "S3" as const,
+    };
+  } catch (error) {
+    console.error("Failed to upload video directly:", error);
+    return { success: false as const, error: "Failed to prepare video upload." };
+  }
 }

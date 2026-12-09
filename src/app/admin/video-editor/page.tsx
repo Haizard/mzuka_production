@@ -30,6 +30,7 @@ import {
   controlVideoEditJobAction,
   getVideoEditJobAction,
   getVideoEditWorkspaceAction,
+  uploadVideoDirectAction,
   retryFailedVideoEditJobAction,
   saveVideoEditPlanCheckpointAction,
   saveVideoEditPlanDraftAction,
@@ -467,6 +468,7 @@ export default function AdminVideoEditorPage() {
   const [editorLayout, setEditorLayout] = useState<VideoEditorLayout>(DEFAULT_VIDEO_EDITOR_LAYOUT);
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUploadingDirect, setIsUploadingDirect] = useState(false);
   const [isApproving, setIsApproving] = useState(false);
   const [isSubmittingPlan, setIsSubmittingPlan] = useState(false);
   const [isUploadingMusic, setIsUploadingMusic] = useState(false);
@@ -505,6 +507,7 @@ export default function AdminVideoEditorPage() {
   const activeJobIdRef = useRef<string | null>(null);
   const edlInputRef = useRef<HTMLInputElement>(null);
   const otioInputRef = useRef<HTMLInputElement>(null);
+  const directUploadInputRef = useRef<HTMLInputElement>(null);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -732,6 +735,52 @@ export default function AdminVideoEditorPage() {
     setSelectedGalleryId(galleryId);
     setSelectedVideoIds([]);
     setActiveSourceAssetId(null);
+  };
+
+  const handleDirectUpload = async (file: File) => {
+    setIsUploadingDirect(true);
+    setPageError(null);
+    try {
+      const result = await uploadVideoDirectAction({
+        filename: file.name,
+        filetype: file.type || "video/mp4",
+        sizeBytes: file.size,
+      });
+      if (!result.success) {
+        setPageError(result.error);
+        return;
+      }
+      if (result.storageProvider === "LOCAL") {
+        const response = await fetch(result.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": file.type || "video/mp4" },
+          body: file,
+        });
+        if (!response.ok) {
+          setPageError("Could not upload the video file.");
+          return;
+        }
+      } else {
+        const response = await fetch(result.uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": file.type || "video/mp4" },
+          body: file,
+        });
+        if (!response.ok) {
+          setPageError("Could not upload the video file.");
+          return;
+        }
+      }
+      await loadWorkspace();
+      setSelectedGalleryId(result.galleryId);
+      setSelectedVideoIds([result.mediaAssetId]);
+      setActiveSourceAssetId(result.mediaAssetId);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not upload the video.");
+    } finally {
+      setIsUploadingDirect(false);
+      if (directUploadInputRef.current) directUploadInputRef.current.value = "";
+    }
   };
 
   const handleToggleVideo = (videoId: string) => {
@@ -2293,6 +2342,28 @@ export default function AdminVideoEditorPage() {
               }}
             />
           </div>
+
+          <input
+            ref={directUploadInputRef}
+            type="file"
+            accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.webm,.mkv"
+            className="hidden"
+            aria-label="Upload video directly to the editor"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void handleDirectUpload(file);
+              event.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => directUploadInputRef.current?.click()}
+            disabled={isUploadingDirect}
+            className="inline-flex items-center gap-2 rounded-sm border border-amber-500/60 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            {isUploadingDirect ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+            Upload video directly
+          </button>
 
           <label className="block space-y-1 text-[11px] text-zinc-400">
             <span>Gallery bin</span>
