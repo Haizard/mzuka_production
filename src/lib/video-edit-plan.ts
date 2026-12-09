@@ -1019,6 +1019,8 @@ export const VideoEditTrackSchema = z.object({
   locked: z.boolean().default(false),
   solo: z.boolean().default(false),
   muted: z.boolean().default(false),
+  /** Sync lock: inserts on other tracks ripple this track's clips too. */
+  syncLock: z.boolean().optional(),
   volume: z.number().finite().min(0).max(2).optional(),
   pan: z.number().finite().min(-1).max(1).optional(),
   opacity: z.number().finite().min(0).max(1).optional(),
@@ -1100,6 +1102,11 @@ export const VideoEditPlanSchema = z.object({
     blend: z.enum(VIDEO_EDIT_BLEND_MODES).optional(),
   }).strict()).max(6).default([]),
   tracks: z.array(VideoEditTrackSchema).max(6).optional(),
+  /** Source patching: the video and audio track that receive new clips. */
+  targeting: z.object({
+    videoTrackId: z.string().trim().min(1).max(40).optional(),
+    audioTrackId: z.string().trim().min(1).max(40).optional(),
+  }).strict().optional(),
   nestedSequences: z.array(VideoEditNestedSequenceSchema).max(4).optional(),
   audioBuses: z.array(VideoEditAudioBusSchema).max(4).optional(),
   overlays: z.array(z.object({
@@ -1611,6 +1618,20 @@ export function validateVideoEditPlan(
         }
         previousTime = keyframe.atSeconds;
       }
+    }
+  }
+
+  for (const [kind, trackId] of [
+    ["video", plan.targeting?.videoTrackId],
+    ["audio", plan.targeting?.audioTrackId],
+  ] as const) {
+    if (trackId === undefined || trackId === "V1" || trackId === "A1") continue;
+    const target = (plan.tracks ?? []).find((track) => track.id === trackId);
+    if (!target) {
+      throw new Error(`Patching targets track ${trackId}, which does not exist.`);
+    }
+    if (target.kind !== kind) {
+      throw new Error(`Patching targets ${kind} track ${target.name}, but it is a ${target.kind} track.`);
     }
   }
 

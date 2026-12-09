@@ -14,13 +14,18 @@ import {
 } from "@/lib/video-edit-plan";
 import {
   addEditAt,
+  createTrack,
   extractTrackRange,
   flattenNestedSequence,
   insertTrackClip,
   liftTrackRange,
   nestTrackRange,
+  getTrackPatchTarget,
+  insertTrackClipWithSyncLock,
   overwriteTrackClips,
+  patchTrackTargeting,
   resolveMulticamCuts,
+  rippleSyncLockedTracks,
   threePointEdit,
   trackClipDuration,
   trackClipEnd,
@@ -562,6 +567,88 @@ describe("multi-track timeline", () => {
       await rm(workspace, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it("patches the next clip to the chosen video and audio track", () => {
+    const tracks = [
+      createTrack("video", 0),
+      createTrack("video", 1),
+      createTrack("audio", 0),
+    ];
+
+    expect(getTrackPatchTarget(tracks, undefined, "video")).toBe("video-1");
+    const targeting = patchTrackTargeting(undefined, tracks[1]!);
+    expect(targeting.videoTrackId).toBe("video-2");
+    expect(targeting.audioTrackId).toBeUndefined();
+    expect(getTrackPatchTarget(tracks, targeting, "video")).toBe("video-2");
+
+    const patchedAudio = patchTrackTargeting(targeting, tracks[2]!);
+    expect(patchedAudio).toEqual({ videoTrackId: "video-2", audioTrackId: "audio-1" });
+    expect(getTrackPatchTarget(tracks, { audioTrackId: "gone" }, "audio")).toBe("audio-1");
+  });
+
+  it("ripples only sync-locked tracks on insert", () => {
+    const tracks = [
+      { ...createTrack("video", 0), clips: [
+        clip({ timelineStartSeconds: 0, sourceStartSeconds: 0, sourceEndSeconds: 2 }),
+        clip({ clipNumber: 2, timelineStartSeconds: 2, sourceStartSeconds: 0, sourceEndSeconds: 2 }),
+      ] },
+      { ...createTrack("video", 1), syncLock: true, clips: [
+        clip({ clipNumber: 2, timelineStartSeconds: 3, sourceStartSeconds: 0, sourceEndSeconds: 1 }),
+      ] },
+      { ...createTrack("video", 2), clips: [
+        clip({ clipNumber: 2, timelineStartSeconds: 3, sourceStartSeconds: 0, sourceEndSeconds: 1 }),
+      ] },
+    ];
+
+    const rippled = rippleSyncLockedTracks(tracks, "video-1", 2, 1, 30);
+    expect(rippled[1]?.clips[0]?.timelineStartSeconds).toBe(4);
+    expect(rippled[2]?.clips[0]?.timelineStartSeconds).toBe(3);
+
+    const inserted = insertTrackClipWithSyncLock(
+      tracks,
+      "video-1",
+      clip({ clipNumber: 3, sourceEndSeconds: 1, timelineStartSeconds: 0 }),
+      2,
+      30
+    );
+    expect(inserted[0]?.clips.map((entry) => entry.timelineStartSeconds)).toEqual([0, 2, 3]);
+    expect(inserted[0]?.clips[1]?.clipNumber).toBe(3);
+    expect(inserted[1]?.clips[0]?.timelineStartSeconds).toBe(4);
+    expect(inserted[2]?.clips[0]?.timelineStartSeconds).toBe(3);
+  });
+
+  it("rejects a plan that patches a missing or wrong-kind track", () => {
+    const track = {
+      id: "video-2",
+      name: "V2",
+      kind: "video" as const,
+      enabled: true,
+      locked: false,
+      solo: false,
+      muted: false,
+      clips: [],
+    };
+
+    expect(() => validateVideoEditPlan({
+      ...basePlan,
+      tracks: [track],
+      targeting: { videoTrackId: "video-9" },
+    }, [2])).toThrow(/does not exist/);
+
+    expect(() => validateVideoEditPlan({
+      ...basePlan,
+      tracks: [track],
+      targeting: { audioTrackId: "video-2" },
+    }, [2])).toThrow(/is a video track/);
+
+    const accepted = validateVideoEditPlan({
+      ...basePlan,
+      tracks: [{ ...track, syncLock: true }],
+      targeting: { videoTrackId: "video-2" },
+    }, [2]);
+    expect(accepted.targeting?.videoTrackId).toBe("video-2");
+    expect(accepted.tracks?.[0]?.syncLock).toBe(true);
+  });
 
   it("renders video-track composites and audio-track mixes in ffmpeg", async () => {
     if (!ffmpegPath) throw new Error("ffmpeg-static has no binary for this platform.");

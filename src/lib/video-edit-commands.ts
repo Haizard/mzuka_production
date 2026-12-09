@@ -479,6 +479,42 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     (plan, params) => ({ ...plan, style: params.style })
   ),
   defineCommand(
+    "track.target",
+    "Patch a video or audio track so it receives the next inserted clip.",
+    z.object({ trackId: z.string().trim().min(1).max(40) }).strict(),
+    (plan, params) => {
+      const track = (plan.tracks ?? []).find((candidate) => candidate.id === params.trackId);
+      if (!track) throw new Error(`Track ${params.trackId} does not exist.`);
+      return {
+        ...plan,
+        targeting: {
+          ...plan.targeting,
+          ...(track.kind === "video"
+            ? { videoTrackId: track.id }
+            : { audioTrackId: track.id }),
+        },
+      };
+    }
+  ),
+  defineCommand(
+    "track.syncLock",
+    "Turn sync lock on or off so inserts on other tracks ripple this track.",
+    z.object({
+      trackId: z.string().trim().min(1).max(40),
+      syncLock: z.boolean(),
+    }).strict(),
+    (plan, params) => {
+      const track = (plan.tracks ?? []).find((candidate) => candidate.id === params.trackId);
+      if (!track) throw new Error(`Track ${params.trackId} does not exist.`);
+      return {
+        ...plan,
+        tracks: (plan.tracks ?? []).map((candidate) =>
+          candidate.id === track.id ? { ...candidate, syncLock: params.syncLock } : candidate
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "segment.slip",
     "Slip a segment's source in/out points without moving it on the timeline.",
     z.object({

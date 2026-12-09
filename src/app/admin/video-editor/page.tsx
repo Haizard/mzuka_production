@@ -88,7 +88,9 @@ import {
   addEditAt,
   createTrack,
   flattenNestedSequence,
+  insertTrackClipWithSyncLock,
   nestTrackRange,
+  patchTrackTargeting,
   threePointEdit,
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
@@ -155,6 +157,7 @@ type EditTrack = {
   locked: boolean;
   solo: boolean;
   muted: boolean;
+  syncLock?: boolean;
   volume?: number;
   pan?: number;
   opacity?: number;
@@ -242,6 +245,7 @@ interface EditPlan {
     blend?: VideoEditBlendMode;
   }>;
   tracks?: EditTrack[];
+  targeting?: { videoTrackId?: string; audioTrackId?: string };
   nestedSequences?: EditNestedSequence[];
   audioBuses?: EditAudioBus[];
   overlays: Array<{
@@ -540,6 +544,7 @@ export default function AdminVideoEditorPage() {
         locked: track.locked ?? false,
         solo: track.solo ?? false,
         muted: track.muted ?? false,
+        syncLock: track.syncLock ?? false,
         clips: track.clips.map((clip) => ({
           ...clip,
           speed: clip.speed ?? 1,
@@ -1309,7 +1314,7 @@ export default function AdminVideoEditorPage() {
 
   const setTrackFlag = (
     trackId: string,
-    key: "enabled" | "muted" | "solo" | "locked",
+    key: "enabled" | "muted" | "solo" | "locked" | "syncLock",
     value: boolean
   ) => {
     const patch: Partial<EditTrack> = key === "enabled"
@@ -1318,8 +1323,63 @@ export default function AdminVideoEditorPage() {
         ? { muted: value }
         : key === "solo"
           ? { solo: value }
-          : { locked: value };
+          : key === "syncLock"
+            ? { syncLock: value }
+            : { locked: value };
     updateTrack(trackId, patch);
+  };
+
+  /** Source patching: the patched track receives the next inserted clip. */
+  const patchTrack = (trackId: string) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    if (!current || !track) return;
+    updatePlanDraft({ ...current, targeting: patchTrackTargeting(current.targeting, track) });
+    setPageError(null);
+  };
+
+  const insertTrackClipAtPlayhead = (trackId: string) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    const sourceDurations = jobDetail?.sourceDurations;
+    if (!current || !track || !sourceDurations?.length) return;
+    if (track.locked) {
+      setPageError("Unlock the track before editing it.");
+      return;
+    }
+    const sourceIndex = trackSources[trackId] ?? 1;
+    const sourceDuration = sourceDurations[sourceIndex - 1] ?? 0;
+    if (sourceDuration < 0.5) {
+      setPageError("The selected source clip is too short for a track clip.");
+      return;
+    }
+    const frameRate = current.frameRate;
+    const endSeconds = Math.min(
+      snapSecondsToFrame(Math.min(3, sourceDuration), frameRate),
+      Math.floor(sourceDuration * getFramesPerSecond(frameRate) + 1e-6) / getFramesPerSecond(frameRate)
+    );
+    const outputDuration = getVideoEditDuration(current);
+    if (endSeconds > outputDuration) {
+      setPageError("That source clip is longer than the rendered sequence.");
+      return;
+    }
+    const timelineStart = Math.min(
+      snapSecondsToFrame(programPlayheadSeconds(), frameRate),
+      Math.max(0, outputDuration - endSeconds)
+    );
+    const incoming: EditTrackClip = {
+      clipNumber: sourceIndex,
+      sourceStartSeconds: 0,
+      sourceEndSeconds: endSeconds,
+      timelineStartSeconds: timelineStart,
+      speed: 1,
+      volume: 1,
+    };
+    updatePlanDraft({
+      ...current,
+      tracks: insertTrackClipWithSyncLock(current.tracks ?? [], trackId, incoming, timelineStart, frameRate),
+    });
+    setPageError(null);
   };
 
   const setTrackFader = (trackId: string, value: number) => {
@@ -4036,7 +4096,7 @@ export default function AdminVideoEditorPage() {
                           <div>
                             <h4 className="text-xs font-medium text-zinc-300">Multi-track timeline (V2/A2 and above)</h4>
                             <p className="mt-0.5 text-[10px] text-zinc-500">
-                              Tracks stack above the main V1/A1 sequence. Clips land at the program playhead: overwrite replaces what is underneath, insert ripples everything after it. Locked tracks ignore edits.
+                              Tracks stack above the main V1/A1 sequence. Clips land at the program playhead: overwrite replaces what is underneath, insert ripples everything after it. Locked tracks ignore edits. Patch picks the track that receives new clips; Sync makes a track follow inserts on other tracks.
                             </p>
                           </div>
                           <div className="flex flex-wrap gap-2">
@@ -4075,6 +4135,7 @@ export default function AdminVideoEditorPage() {
                                 ["muted", "Mute"],
                                 ["solo", "Solo"],
                                 ["locked", "Lock"],
+                                ["syncLock", "Sync"],
                               ] as const).map(([key, label]) => (
                                 <label key={key} className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
                                   <input
@@ -4119,11 +4180,33 @@ export default function AdminVideoEditorPage() {
                               </select>
                               <button
                                 type="button"
+                                onClick={() => patchTrack(track.id)}
+                                title="Source patching: this track receives the next inserted clip"
+                                aria-pressed={
+                                  (track.kind === "video"
+                                    ? editedPlan.targeting?.videoTrackId
+                                    : editedPlan.targeting?.audioTrackId) === track.id
+                                }
+                                className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 aria-pressed:border-amber-500 aria-pressed:text-amber-300"
+                              >
+                                Patch
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => addTrackClipAtPlayhead(track.id)}
                                 disabled={track.locked || !jobDetail.sourceDurations?.length}
                                 className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                               >
                                 Add clip at playhead
+                              </button>
+                              <button
+                                type="button"
+                                title="Insert at the playhead and ripple every sync-locked track"
+                                onClick={() => insertTrackClipAtPlayhead(track.id)}
+                                disabled={track.locked || !jobDetail.sourceDurations?.length}
+                                className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                              >
+                                Insert at playhead
                               </button>
                               <button
                                 type="button"

@@ -1127,3 +1127,16 @@ Replaced all UI logos with the new company mark (`public/brand/company-logo.jpg`
 ## Trim/slip monitor UI
 
 Added a modal trim monitor opened from each V1 segment. It shows the source clip preview, editable in/out points, source/selected durations, and slip controls, applying through the existing `trimSegment` and `handleSlipSegment` handlers.
+
+## Track patching and sync locks
+
+Added source patching and sync locks to the multi-track timeline.
+
+- `plan.targeting` (optional) names the video track and the audio track that receive the next inserted clip. `getTrackPatchTarget` falls back to the first track of that kind when nothing is patched or the patched track is gone.
+- Every track has an optional `syncLock` flag. `rippleSyncLockedTracks` slides clips at or after the insert point on the other sync-locked tracks, so an insert on one track keeps the others aligned.
+- `insertTrackClipWithSyncLock` combines the three-point insert with that ripple.
+- New commands: `track.target` and `track.syncLock`.
+- Validation rejects a targeting entry that names a missing track or a track of the wrong kind.
+- Editor: each track has a **Patch** button, a **Sync** flag and an **Insert at playhead** button.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 290 tests passed.

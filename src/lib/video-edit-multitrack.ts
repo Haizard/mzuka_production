@@ -45,6 +45,8 @@ export interface VideoEditTrack {
   locked: boolean;
   solo: boolean;
   muted: boolean;
+  /** When true, inserts on other tracks ripple this track. */
+  syncLock?: boolean;
   volume?: number;
   pan?: number;
   opacity?: number;
@@ -391,6 +393,87 @@ export function flattenNestedSequence(sequence: NestedSequence, frameRate?: numb
     ...clip,
     timelineStartSeconds: snap(clip.timelineStartSeconds + sequence.timelineStartSeconds, frameRate),
   })));
+}
+
+export type TrackPatchKind = "video" | "audio";
+
+export interface TrackPatchTargeting {
+  videoTrackId?: string;
+  audioTrackId?: string;
+}
+
+/**
+ * Source patching: which track receives the next inserted clip. Falls back to
+ * the lowest track of that kind when nothing is patched or the patched track is
+ * gone, which is what an editor expects after deleting a patched track.
+ */
+export function getTrackPatchTarget(
+  tracks: VideoEditTrack[],
+  targeting: TrackPatchTargeting | undefined,
+  kind: TrackPatchKind
+): string | undefined {
+  const candidates = tracks.filter((track) => track.kind === kind).map((track) => track.id);
+  const patched = kind === "video" ? targeting?.videoTrackId : targeting?.audioTrackId;
+  if (patched && candidates.includes(patched)) return patched;
+  return candidates[0];
+}
+
+/** Returns the targeting settings after patching a track. */
+export function patchTrackTargeting(
+  targeting: TrackPatchTargeting | undefined,
+  track: VideoEditTrack
+): TrackPatchTargeting {
+  return track.kind === "video"
+    ? { ...targeting, videoTrackId: track.id }
+    : { ...targeting, audioTrackId: track.id };
+}
+
+/**
+ * Sync lock ripple: every other sync-locked track slides its clips at or after
+ * `atSeconds` by `deltaSeconds`, so inserts stay in sync across tracks.
+ */
+export function rippleSyncLockedTracks(
+  tracks: VideoEditTrack[],
+  sourceTrackId: string,
+  atSeconds: number,
+  deltaSeconds: number,
+  frameRate?: number
+): VideoEditTrack[] {
+  if (Math.abs(deltaSeconds) < EPSILON) return tracks;
+  const start = snap(atSeconds, frameRate);
+  return tracks.map((track) => {
+    if (track.id === sourceTrackId || !track.syncLock) return track;
+    return {
+      ...track,
+      clips: track.clips.map((clip) => clip.timelineStartSeconds >= start - EPSILON
+        ? { ...clip, timelineStartSeconds: Math.max(0, snap(clip.timelineStartSeconds + deltaSeconds, frameRate)) }
+        : clip),
+    };
+  });
+}
+
+/**
+ * Three-point insert on one track that also ripples the sync-locked tracks, so
+ * a cut on dialogue keeps the music and effects aligned.
+ */
+export function insertTrackClipWithSyncLock(
+  tracks: VideoEditTrack[],
+  trackId: string,
+  incoming: TrackClip,
+  atSeconds: number,
+  frameRate?: number
+): VideoEditTrack[] {
+  const source = tracks.find((track) => track.id === trackId);
+  if (!source) throw new Error(`Track ${trackId} does not exist.`);
+  const inserted = insertTrackClip(source.clips, incoming, atSeconds, frameRate);
+  const rippled = rippleSyncLockedTracks(
+    tracks,
+    trackId,
+    atSeconds,
+    trackClipDuration(incoming),
+    frameRate
+  );
+  return rippled.map((track) => (track.id === trackId ? { ...track, clips: inserted } : track));
 }
 
 export function createTrack(
