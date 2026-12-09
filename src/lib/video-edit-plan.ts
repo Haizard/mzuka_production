@@ -1056,6 +1056,8 @@ export const VideoEditNestedSequenceSchema = z.object({
 
 export const VideoEditPlanSchema = z.object({
   title: z.string().trim().min(1).max(80),
+  /** Plain-language summary of what the edit does and why. */
+  summary: z.string().trim().min(1).max(500).optional(),
   aspectRatio: z.enum(["16:9", "9:16", "1:1"]),
   frameRate: z.union([
     z.literal(23.976),

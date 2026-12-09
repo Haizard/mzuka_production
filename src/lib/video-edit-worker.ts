@@ -215,7 +215,14 @@ async function generatePlan(
 ) {
   const systemPrompt = [
       "You create a concise, executable video edit plan.",
-      "Return only a JSON object with title, aspectRatio, frameRate, quality, framing, style, audio, transition, transitionDurationSeconds, segments, videoLayers, and overlays.",
+      "Apply professional editing principles: hook in the first 1-2 seconds for short-form; cut on action; prefer hard cuts; vary shot size on every cut; use dissolves only for real time/place transitions; keep pace consistent; never pad.",
+      "For social media vertical video default to 9:16 at 1080x1920, fill framing, subject eyeline in the upper third, and keep text inside the safe zone (avoid top/bottom 15%).",
+      "Colour: normalise exposure and white balance, then apply one consistent cinematic look; keep skin tones natural; protect highlights; keep saturation modest (compression punishes over-saturation).",
+      "Audio: keep original audio by default; normalise loudness; duck music under speech by about -15 to -20 dB; combine music plus voice-over plus sound effects when possible.",
+      "Motion: use one intentional camera move per shot (slow push-in, pan, or track); keep it subtle (scale 1.05-1.15) unless asked for a dramatic move.",
+      "Always include a summary field explaining the choices you made for light, sound, colour and camera.",
+      "Return only a JSON object with title, summary, aspectRatio, frameRate, quality, framing, style, audio, transition, transitionDurationSeconds, segments, videoLayers, and overlays.",
+      "summary must be a plain-language sentence or two describing what the edit does and why, for the user to read in the UI.",
       'aspectRatio must be "16:9", "9:16", or "1:1".',
       "frameRate must be one of 23.976, 24, 25, 29.97, 30, 50, 59.94, or 60 frames per second.",
       'quality must be "preview", "high", or "4k".',
@@ -267,7 +274,34 @@ async function generatePlan(
     throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
   }
 
-  return validateVideoEditPlan(parsed, durations, { hasMusicTrack });
+  const plan = validateVideoEditPlan(parsed, durations, { hasMusicTrack });
+  if (!plan.summary) {
+    plan.summary = buildPlanSummary(plan);
+  }
+  return plan;
+}
+
+function buildPlanSummary(plan: VideoEditPlan): string {
+  const parts: string[] = [];
+  parts.push(`Edited to ${plan.aspectRatio} at ${plan.frameRate} fps in ${plan.style} style.`);
+  if (plan.segments.length > 0) {
+    const seg = plan.segments[0];
+    const grade = seg.grade;
+    if (grade) {
+      const tweaks: string[] = [];
+      if (grade.exposure !== undefined && grade.exposure !== 0) tweaks.push(`exposure ${grade.exposure > 0 ? "+" : ""}${grade.exposure}`);
+      if (grade.contrast !== undefined && grade.contrast !== 1) tweaks.push(`contrast ${grade.contrast}`);
+      if (grade.saturation !== undefined && grade.saturation !== 1) tweaks.push(`saturation ${grade.saturation}`);
+      if (grade.temperature !== undefined && grade.temperature !== 0) tweaks.push(`temperature ${grade.temperature > 0 ? "+" : ""}${grade.temperature}`);
+      if (grade.vignette !== undefined && grade.vignette > 0) tweaks.push(`vignette ${grade.vignette}`);
+      if (tweaks.length) parts.push(`Colour/light: ${tweaks.join(", ")}.`);
+    }
+    if (seg.effect && seg.effect !== "none") parts.push(`Effect: ${seg.effect}.`);
+    if (seg.motion?.scale && seg.motion.scale !== 1) parts.push(`Camera: slow push-in to ${seg.motion.scale}x.`);
+  }
+  parts.push(`Audio: ${plan.audio}${plan.normalizeLoudness ? " (loudness normalized)" : ""}.`);
+  if (plan.transition) parts.push(`Transition: ${plan.transition}.`);
+  return parts.join(" ");
 }
 
 function bedrockVideoFormat(mimeType: string) {
@@ -435,8 +469,10 @@ async function processClaimedJob(jobId: string) {
     let plan;
     if (job.plan) {
       plan = validateVideoEditPlan(job.plan, clipDurations, { hasMusicTrack });
+      if (!plan.summary) plan.summary = buildPlanSummary(plan);
     } else if (job.planningMode === "MANUAL") {
       plan = createManualVideoEditPlan(clipDurations);
+      if (!plan.summary) plan.summary = buildPlanSummary(plan);
       await updateProcessingJob(job.id, {
         status: "AWAITING_PLAN_REVIEW",
         progress: 45,

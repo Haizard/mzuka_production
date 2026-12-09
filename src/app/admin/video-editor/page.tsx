@@ -195,6 +195,7 @@ type EditNestedSequence = {
 
 interface EditPlan {
   title: string;
+  summary?: string;
   aspectRatio: "16:9" | "9:16" | "1:1";
   frameRate: 23.976 | 24 | 25 | 29.97 | 30 | 50 | 59.94 | 60;
   quality: "preview" | "high" | "4k";
@@ -2824,6 +2825,9 @@ export default function AdminVideoEditorPage() {
                 <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
                   <div>
                     <h3 className="font-medium text-white">{jobDetail.plan.title}</h3>
+                    {jobDetail.plan.summary && (
+                      <p className="mt-1 text-sm text-zinc-300">{jobDetail.plan.summary}</p>
+                    )}
                     <p className="mt-1 text-xs capitalize text-zinc-400">
                       {jobDetail.plan.quality} · {jobDetail.plan.aspectRatio} · {jobDetail.plan.framing} framing · {jobDetail.plan.style} grade · {jobDetail.plan.transition} transition · {jobDetail.plan.audio} audio
                     </p>
