@@ -38,6 +38,26 @@ describe("resolveDatabaseUrl", () => {
     expect(resolved).toBe("postgresql://direct.example/db");
   });
 
+  it("prefers a pooler URL over an unreachable Supabase direct host", () => {
+    const resolved = resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://postgres:pw@db.abcdefghijklmnop.supabase.co:5432/postgres",
+      SESSION_POOLER_URL: "postgresql://postgres.abcdefghijklmnop:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+    });
+
+    expect(resolved).toBe(
+      "postgresql://postgres.abcdefghijklmnop:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+    );
+  });
+
+  it("keeps DATABASE_URL when it is not a Supabase direct host", () => {
+    const resolved = resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://postgres:pw@db.internal.example:5432/postgres",
+      SESSION_POOLER_URL: "postgresql://session.example/db",
+    });
+
+    expect(resolved).toBe("postgresql://postgres:pw@db.internal.example:5432/postgres");
+  });
+
   it("uses SESSION_POOLER_URL when no higher-priority URL is present", () => {
     const resolved = resolveDatabaseUrl({
       SESSION_POOLER_URL: "postgresql://session.example/db",
