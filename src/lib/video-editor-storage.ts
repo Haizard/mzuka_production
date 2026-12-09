@@ -16,9 +16,10 @@ export function getVideoEditStorageProvider(): MediaStorageProvider {
     throw new Error("VIDEO_EDIT_STORAGE_PROVIDER must be 'local' or 's3'.");
   }
   if (process.env.NODE_ENV === "production") {
-    if (configured === "local") {
-      throw new Error("Local video storage is disabled in production; use S3.");
-    }
+    // Local storage is allowed in production only when explicitly requested,
+    // for testing. Files live in the server's temporary directory and are
+    // not durable across deploys or instances.
+    if (configured === "local") return "LOCAL";
     return "S3";
   }
   return configured === "s3" ? "S3" : "LOCAL";
@@ -35,12 +36,15 @@ export function createLocalMediaKey(
 }
 
 export function getLocalMediaPath(key: string): string {
-  if (process.env.NODE_ENV === "production") {
+  if (process.env.NODE_ENV === "production" && process.env.VIDEO_EDIT_STORAGE_PROVIDER?.toLowerCase() !== "local") {
     throw new Error("Local video storage is disabled in production; use S3.");
   }
   if (!LOCAL_KEY_PATTERN.test(key)) throw new Error("Invalid local media key.");
 
-  const root = join(/*turbopackIgnore: true*/ process.cwd(), ".local-media");
+  const root =
+    process.env.NODE_ENV === "production"
+      ? "/tmp/mzuka-local-media"
+      : join(/*turbopackIgnore: true*/ process.cwd(), ".local-media");
   const path = join(root, key.slice("local://".length));
   if (!path.startsWith(`${root}${sep}`)) throw new Error("Local media key is outside the configured directory.");
   return path;
