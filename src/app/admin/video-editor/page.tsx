@@ -96,6 +96,7 @@ import {
   trimTrackClipSource,
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
+import { parseOtioJson } from "@/lib/video-edit-import";
 import {
   buildEdl,
   buildFcpxml,
@@ -498,6 +499,7 @@ export default function AdminVideoEditorPage() {
   const autosaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const activeJobIdRef = useRef<string | null>(null);
   const edlInputRef = useRef<HTMLInputElement>(null);
+  const otioInputRef = useRef<HTMLInputElement>(null);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -531,6 +533,28 @@ export default function AdminVideoEditorPage() {
       setPageError(error instanceof Error ? error.message : "Could not import the EDL file.");
     }
   }, [editedPlan, jobDetail?.sourceDurations, updatePlanDraft]);
+
+  const handleImportOtio = useCallback(async (file: File) => {
+    if (!editedPlan) return;
+    try {
+      const text = await file.text();
+      const imported = parseOtioJson(text, {
+        filenames: [],
+        frameRate: editedPlan.frameRate,
+      });
+      updatePlanDraft({
+        ...editedPlan,
+        segments: imported.segments,
+        tracks: imported.tracks.length > 0 ? imported.tracks : editedPlan.tracks,
+        markers: imported.markers,
+        transition: imported.transition,
+        transitionDurationSeconds: imported.transitionDurationSeconds,
+      });
+      setPageError(null);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not import the OTIO file.");
+    }
+  }, [editedPlan, updatePlanDraft]);
 
   const resetPlanDraft = useCallback((plan: EditPlan | null, checkpoints: PlanCheckpoint[] = []) => {
     const normalizedPlan = plan ? {
@@ -2213,6 +2237,13 @@ export default function AdminVideoEditorPage() {
             >
               Import EDL
             </button>
+            <button
+              type="button"
+              onClick={() => otioInputRef.current?.click()}
+              className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
+            >
+              Import OTIO
+            </button>
             <input
               ref={edlInputRef}
               type="file"
@@ -2221,6 +2252,18 @@ export default function AdminVideoEditorPage() {
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void handleImportEdl(file);
+                event.target.value = "";
+              }}
+            />
+            <input
+              ref={otioInputRef}
+              type="file"
+              accept=".otio,.json,application/json"
+              className="hidden"
+              aria-label="Import OpenTimelineIO file"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void handleImportOtio(file);
                 event.target.value = "";
               }}
             />

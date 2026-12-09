@@ -298,7 +298,7 @@ FilmCraft parity wave 11 (effect catalogue): the per-clip effect bin now holds 1
 
 FilmCraft parity wave 13 (pen tool lite): shapes now support a "polygon" kind with a 3-24 point list, rendered as an SVG polygon plate with rotation around its bounding box, alongside rect and ellipse. The shape.add command accepts polygons and shape.remove/marker.remove join the command registry.
 
-Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, destination uploads (the S3 path needs AWS credentials in this environment), AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
+Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the full OpenType text engine (no font upload or advanced shaping yet), destination uploads (the S3 path needs AWS credentials in this environment), AAF/OMF import and export (no Avid SDK), FCPXML and FCP7 XML import, and the remaining command catalogue beyond the current 35 commands, plus an MCP server.
 
 The media bin's Source monitor streams video through an admin-protected route. Admins can explicitly generate a local storyboard to detect scene changes and draw an audio waveform; scene markers seek the source preview. This processing runs on the application server and does not send source media to an AI provider.
 
@@ -1190,3 +1190,13 @@ The program monitor now has keyboard shuttle control.
 - The transport row shows J, K and L buttons with the active button highlighted and a speed badge.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 26 files / 297 tests passed. In the browser, L gave 1x, 2x and 4x playback, K paused and reset the rate, and J reversed the playhead from 2 s toward 0. The screenshot above shows the transport row.
+
+## Command channel, CLI and OTIO import
+
+- `src/lib/video-edit-command-channel.ts` accepts one JSON request (`durations`, optional `plan`, optional `hasMusicTrack`, and 1 to 20 commands) and returns the validated plan plus the applied command names. It never touches storage.
+- `src/lib/video-edit-commands-cli.ts` runs that channel from a file or stdin. `npm run video:commands -- --list` prints the catalogue.
+- `src/lib/video-edit-import.ts` parses OpenTimelineIO JSON back into plan fields: V1 segments, extra tracks, markers and the transition. Clips match a source by the Mzuka `clipNumber`, then by filename, then by position.
+- The OTIO export now writes `clipNumber` and `timelineStartSeconds` for track clips, so a timeline round-trips exactly.
+- The media bin has an **Import OTIO** button (`.otio`, `.json`).
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 28 files / 305 tests passed. The channel test runs the CLI through `tsx`; the import test round-trips a two-segment plan with a V2 track and a marker.

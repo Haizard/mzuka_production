@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "video:worker": "tsx src/lib/video-edit-worker-cli.ts",
+    "video:commands": "tsx src/lib/video-edit-commands-cli.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

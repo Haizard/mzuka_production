@@ -284,6 +284,7 @@ export function buildOtio(
       },
       metadata: {
         mzuka: {
+          clipNumber: segment.clipNumber,
           volume: segment.volume,
           grade: segment.grade ?? null,
           effect: segment.effect ?? null,
@@ -340,6 +341,8 @@ export function buildOtio(
           mzuka: {
             track: track.name,
             trackKind: track.kind,
+            clipNumber: clip.clipNumber,
+            timelineStartSeconds: clip.timelineStartSeconds,
             volume: clip.volume,
             pan: clip.pan ?? null,
             muted: clip.muted ?? false,
