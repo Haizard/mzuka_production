@@ -195,37 +195,54 @@ export async function generateGeminiText(
   if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
 
   const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
-  const response = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          maxOutputTokens: options?.maxTokens ?? 2048,
-          temperature: options?.temperature ?? 0.7,
-          ...(options?.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
-        },
-      }),
-      signal: AbortSignal.timeout(60_000),
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: systemPrompt }] },
+    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+    generationConfig: {
+      maxOutputTokens: options?.maxTokens ?? 2048,
+      temperature: options?.temperature ?? 0.7,
+      ...(options?.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
+    },
+  });
+
+  const maxAttempts = 3;
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
     }
-  );
-  if (!response.ok) {
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      continue;
+    }
+    if (response.ok) {
+      const result = await response.json() as GeminiResponse;
+      const text = result.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text)
+        .filter((part): part is string => typeof part === "string")
+        .join("") ?? "";
+      if (!text.trim()) throw new Error("Gemini returned no text for the video edit plan.");
+      return text;
+    }
+    if (response.status === 429 || response.status >= 500) {
+      lastError = new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
+      continue;
+    }
     throw new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
   }
-
-  const result = await response.json() as GeminiResponse;
-  const text = result.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text)
-    .filter((part): part is string => typeof part === "string")
-    .join("") ?? "";
-  if (!text.trim()) throw new Error("Gemini returned no text for the video edit plan.");
-  return text;
+  throw lastError ?? new Error("Gemini request failed after retries.");
 }
 
 interface GeminiFile {
