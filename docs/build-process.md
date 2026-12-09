@@ -298,7 +298,7 @@ FilmCraft parity wave 11 (effect catalogue): the per-clip effect bin now holds 1
 
 FilmCraft parity wave 13 (pen tool lite): shapes now support a "polygon" kind with a 3-24 point list, rendered as an SVG polygon plate with rotation around its bounding box, alongside rect and ellipse. The shape.add command accepts polygons and shape.remove/marker.remove join the command registry.
 
-Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, the 30-transition set, wide import support (AV1/VP8/9, DNxHD, MXF, AVI, MPEG-2/TS, image sequences, camera RAW), hardware codecs, destination uploads, render caching, AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
+Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, destination uploads (the S3 path needs AWS credentials in this environment), AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
 
 The media bin's Source monitor streams video through an admin-protected route. Admins can explicitly generate a local storyboard to detect scene changes and draw an audio waveform; scene markers seek the source preview. This processing runs on the application server and does not send source media to an AI provider.
 
@@ -1176,3 +1176,17 @@ The shape model already stored `polygon` points and `path` data, but the editor 
 - `shape.update` now accepts `kind`, `x`, `y`, `width`, `height`, `points` and `path`.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 26 files / 297 tests passed. The new `video-edit-bezier.test.ts` rasterizes a cubic and quadratic path to PNG with sharp, composites it in FFmpeg and decodes the result. In the browser I added a shape, switched it to polygon (4 seeded points, Add point worked), then to path (path field prefilled), and the draft saved.
+
+## J/K/L shuttle transport
+
+The program monitor now has keyboard shuttle control.
+
+- **L** plays forward; press again for 2x, 4x and 8x.
+- **J** plays backward; press again for faster reverse. Browsers cannot play at a negative rate, so reverse shuttle steps the playhead back on a 50 ms timer.
+- **K** or **Space** pauses and resets the rate to 1x.
+- **Shift+J** and **Shift+L** step one frame back or forward.
+- **Home** and **End** jump to the start or end.
+- Keys are ignored while typing in a field.
+- The transport row shows J, K and L buttons with the active button highlighted and a speed badge.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 26 files / 297 tests passed. In the browser, L gave 1x, 2x and 4x playback, K paused and reset the rate, and J reversed the playhead from 2 s toward 0. The screenshot above shows the transport row.

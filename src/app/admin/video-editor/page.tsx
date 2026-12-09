@@ -412,6 +412,9 @@ export default function AdminVideoEditorPage() {
   const [workspace, setWorkspace] = useState<VideoEditWorkspace | null>(null);
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
+  const [shuttleRate, setShuttleRate] = useState(0);
+  const shuttleTimerRef = useRef<number | null>(null);
+  const shuttleRateRef = useRef(0);
   const [trimMonitorIndex, setTrimMonitorIndex] = useState<number | null>(null);
   const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
@@ -1367,6 +1370,123 @@ export default function AdminVideoEditorPage() {
     const time = programVideoRef.current?.currentTime;
     return Number.isFinite(time) && typeof time === "number" && time > 0 ? time : 0;
   };
+
+  /**
+   * J/K/L shuttle transport. Forward shuttle uses native playback rate; reverse
+   * shuttle steps the playhead back on a timer because browsers do not play
+   * video at a negative rate.
+   */
+  const stopShuttle = useCallback(() => {
+    if (shuttleTimerRef.current !== null) {
+      window.clearInterval(shuttleTimerRef.current);
+      shuttleTimerRef.current = null;
+    }
+    const video = programVideoRef.current;
+    if (video) {
+      video.pause();
+      video.playbackRate = 1;
+    }
+    shuttleRateRef.current = 0;
+    setShuttleRate(0);
+  }, []);
+
+  const startShuttle = useCallback((rate: number) => {
+    if (shuttleTimerRef.current !== null) {
+      window.clearInterval(shuttleTimerRef.current);
+      shuttleTimerRef.current = null;
+    }
+    const video = programVideoRef.current;
+    if (!video) return;
+    if (rate === 0) {
+      stopShuttle();
+      return;
+    }
+    shuttleRateRef.current = rate;
+    setShuttleRate(rate);
+    if (rate > 0) {
+      video.playbackRate = rate;
+      void video.play().catch(() => {
+        shuttleRateRef.current = 0;
+        setShuttleRate(0);
+      });
+      return;
+    }
+    video.pause();
+    const frameStep = 1 / getFramesPerSecond(jobDetail?.plan?.frameRate ?? 30);
+    shuttleTimerRef.current = window.setInterval(() => {
+      const current = programVideoRef.current;
+      if (!current) return;
+      const next = current.currentTime - frameStep * Math.abs(rate) * 2;
+      if (next <= 0) {
+        current.currentTime = 0;
+        stopShuttle();
+        return;
+      }
+      current.currentTime = next;
+    }, 50);
+  }, [jobDetail?.plan?.frameRate, stopShuttle]);
+
+  const stepProgramFrames = useCallback((frames: number) => {
+    const video = programVideoRef.current;
+    if (!video) return;
+    stopShuttle();
+    const frameStep = 1 / getFramesPerSecond(jobDetail?.plan?.frameRate ?? 30);
+    video.currentTime = Math.max(0, Math.min(video.duration || Infinity, video.currentTime + frames * frameStep));
+  }, [jobDetail?.plan?.frameRate, stopShuttle]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (
+        target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.tagName === "SELECT" ||
+        target.isContentEditable
+      )) return;
+      if (!programVideoRef.current) return;
+      const key = event.key.toLowerCase();
+      if (key === "j") {
+        event.preventDefault();
+        if (event.shiftKey) { stepProgramFrames(-1); return; }
+        const next = shuttleRateRef.current < 0 ? shuttleRateRef.current * 2 : -1;
+        startShuttle(Math.max(-8, next));
+        return;
+      }
+      if (key === "k" || key === " ") {
+        event.preventDefault();
+        stopShuttle();
+        return;
+      }
+      if (key === "l") {
+        event.preventDefault();
+        if (event.shiftKey) { stepProgramFrames(1); return; }
+        const next = shuttleRateRef.current > 0 ? shuttleRateRef.current * 2 : 1;
+        startShuttle(Math.min(8, next));
+        return;
+      }
+      if (key === "home") {
+        event.preventDefault();
+        stopShuttle();
+        if (programVideoRef.current) programVideoRef.current.currentTime = 0;
+        return;
+      }
+      if (key === "end") {
+        event.preventDefault();
+        stopShuttle();
+        const video = programVideoRef.current;
+        if (video && Number.isFinite(video.duration)) video.currentTime = video.duration;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (shuttleTimerRef.current !== null) {
+        window.clearInterval(shuttleTimerRef.current);
+        shuttleTimerRef.current = null;
+      }
+    };
+  }, [startShuttle, stepProgramFrames, stopShuttle]);
 
   const addTrack = (kind: "video" | "audio") => {
     const current = planRef.current;
@@ -2468,16 +2588,46 @@ export default function AdminVideoEditorPage() {
                   />
                   <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
                     <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
-                    <div className="flex gap-1">
+                    <div className="flex items-center gap-1">
+                      <div className="flex gap-1" role="group" aria-label="Shuttle transport">
+                        <button
+                          type="button"
+                          onClick={() => startShuttle(shuttleRate < 0 ? Math.max(-8, shuttleRate * 2) : -1)}
+                          title="Play backward (J). Press again for 2x and 4x."
+                          aria-label="Shuttle backward"
+                          aria-pressed={shuttleRate < 0}
+                          className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800 aria-pressed:border-amber-500 aria-pressed:text-amber-300"
+                        >
+                          J
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stopShuttle}
+                          title="Pause (K or Space)"
+                          aria-label="Pause transport"
+                          className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
+                        >
+                          K
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => startShuttle(shuttleRate > 0 ? Math.min(8, shuttleRate * 2) : 1)}
+                          title="Play forward (L). Press again for 2x and 4x."
+                          aria-label="Shuttle forward"
+                          aria-pressed={shuttleRate > 0}
+                          className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800 aria-pressed:border-amber-500 aria-pressed:text-amber-300"
+                        >
+                          L
+                        </button>
+                      </div>
+                      {shuttleRate !== 0 && (
+                        <span className="rounded-sm bg-zinc-800 px-1.5 py-0.5 text-[9px] text-amber-300">
+                          {shuttleRate > 0 ? `${shuttleRate}x` : `-${Math.abs(shuttleRate)}x`}
+                        </span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          const video = programVideoRef.current;
-                          if (video) video.currentTime = Math.max(
-                            0,
-                            video.currentTime - 1 / getFramesPerSecond(jobDetail.plan?.frameRate ?? 30)
-                          );
-                        }}
+                        onClick={() => stepProgramFrames(-1)}
                         className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
                         aria-label="Step program video back one frame"
                       >
@@ -2485,13 +2635,7 @@ export default function AdminVideoEditorPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
-                          const video = programVideoRef.current;
-                          if (video) video.currentTime = Math.min(
-                            video.duration || 0,
-                            video.currentTime + 1 / getFramesPerSecond(jobDetail.plan?.frameRate ?? 30)
-                          );
-                        }}
+                        onClick={() => stepProgramFrames(1)}
                         className="rounded-sm border border-zinc-700 px-2 py-1 hover:bg-zinc-800"
                         aria-label="Step program video forward one frame"
                       >
