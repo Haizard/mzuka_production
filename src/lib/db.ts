@@ -89,10 +89,23 @@ export function resolveDatabaseUrl(env: Record<string, string | undefined> = pro
   const directCandidates = [env.DATABASE_URL, env.DIRECT_URL];
 
   // A reachable pooler beats an unreachable direct host.
-  const candidates =
+  const orderedCandidates =
     env.DATABASE_URL && isSupabaseDirectHost(env.DATABASE_URL)
       ? [...poolerCandidates, ...directCandidates]
       : [...directCandidates, ...poolerCandidates];
+
+  // Transaction-mode poolers (port 6543, pgbouncer=true) release the
+  // connection after each query. Prefer them over session-mode poolers
+  // (port 5432), which hold one client per connection and exhaust the
+  // small session pool on Vercel.
+  const isTransactionPooler = (value: string | undefined) => {
+    if (!value) return false;
+    return /[:/]6543\b/.test(value) || /pgbouncer=true/i.test(value);
+  };
+  const candidates = [
+    ...orderedCandidates.filter(isTransactionPooler),
+    ...orderedCandidates.filter((value) => !isTransactionPooler(value)),
+  ];
 
   const connectionString = candidates.map(cleanEnvValue).find((value) => {
     if (!value) return false;
@@ -121,6 +134,6 @@ function createPrismaClient() {
 
 export const prisma = globalForPrisma.prisma ?? createPrismaClient();
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
-}
+// Keep one client per process in production too, so a warm Vercel function
+// instance does not open a new connection on every request.
+globalForPrisma.prisma = prisma;
