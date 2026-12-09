@@ -961,7 +961,9 @@ async function getOrCreateVideoEditorGallery(userId: string): Promise<string> {
   const existing = await prisma.gallery.findFirst({ where: { title: "Video Editor Uploads" } });
   if (existing) return existing.id;
 
-  let booking = await prisma.booking.findFirst({ where: { clientId: userId } });
+  let booking = await prisma.booking.findFirst({
+    where: { clientId: userId, gallery: null },
+  });
   if (!booking) {
     booking = await prisma.booking.create({
       data: {
@@ -975,11 +977,14 @@ async function getOrCreateVideoEditorGallery(userId: string): Promise<string> {
     });
   }
 
+  const existingGallery = await prisma.gallery.findUnique({ where: { bookingId: booking.id } });
+  if (existingGallery) return existingGallery.id;
+
   const gallery = await prisma.gallery.create({
     data: {
       bookingId: booking.id,
       title: "Video Editor Uploads",
-      slug: `video-editor-uploads-${Date.now()}`,
+      slug: `video-editor-uploads-${Date.now()}-${randomUUID().slice(0, 8)}`,
       expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
     },
   });
