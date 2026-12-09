@@ -96,7 +96,7 @@ import {
   trimTrackClipSource,
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
-import { parseOtioJson } from "@/lib/video-edit-import";
+import { parseTimelineFile } from "@/lib/video-edit-import";
 import {
   buildEdl,
   buildFcpxml,
@@ -271,6 +271,9 @@ interface EditPlan {
     backgroundColor?: string;
     backgroundOpacity?: number;
     shadow?: boolean;
+    letterSpacing?: number;
+    italic?: boolean;
+    smallCaps?: boolean;
   }>;
   shapes?: Array<{
     kind: "rect" | "ellipse" | "polygon" | "path";
@@ -413,6 +416,8 @@ export default function AdminVideoEditorPage() {
   const [workspace, setWorkspace] = useState<VideoEditWorkspace | null>(null);
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
+  const [draggingShapePoint, setDraggingShapePoint] = useState<{ shapeIndex: number; pointIndex: number } | null>(null);
+  const [trimLooping, setTrimLooping] = useState(false);
   const [shuttleRate, setShuttleRate] = useState(0);
   const shuttleTimerRef = useRef<number | null>(null);
   const shuttleRateRef = useRef(0);
@@ -538,7 +543,7 @@ export default function AdminVideoEditorPage() {
     if (!editedPlan) return;
     try {
       const text = await file.text();
-      const imported = parseOtioJson(text, {
+      const imported = parseTimelineFile(text, {
         filenames: [],
         frameRate: editedPlan.frameRate,
       });
@@ -1019,6 +1024,26 @@ export default function AdminVideoEditorPage() {
       return;
     }
     updateShape(index, { kind });
+  };
+
+  const moveShapePoint = (
+    event: React.PointerEvent<SVGSVGElement>,
+    shapeIndex: number
+  ) => {
+    if (!draggingShapePoint || draggingShapePoint.shapeIndex !== shapeIndex) return;
+    const shape = planRef.current?.shapes?.[shapeIndex];
+    if (!shape?.points) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width <= 0 || box.height <= 0) return;
+    const x = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+    const y = Math.min(1, Math.max(0, (event.clientY - box.top) / box.height));
+    updateShape(shapeIndex, {
+      points: shape.points.map((point, pointIndex) =>
+        pointIndex === draggingShapePoint.pointIndex
+          ? { x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) }
+          : point
+      ),
+    });
   };
 
   const addShape = () => {
@@ -2242,7 +2267,7 @@ export default function AdminVideoEditorPage() {
               onClick={() => otioInputRef.current?.click()}
               className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
             >
-              Import OTIO
+              Import timeline
             </button>
             <input
               ref={edlInputRef}
@@ -2258,9 +2283,9 @@ export default function AdminVideoEditorPage() {
             <input
               ref={otioInputRef}
               type="file"
-              accept=".otio,.json,application/json"
+              accept=".otio,.json,.xml,.fcpxml,application/json,text/xml"
               className="hidden"
-              aria-label="Import OpenTimelineIO file"
+              aria-label="Import timeline file"
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void handleImportOtio(file);
@@ -3849,6 +3874,39 @@ export default function AdminVideoEditorPage() {
                                   />
                                   Shadow
                                 </label>
+                                <label className="flex items-center gap-1 pt-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={overlay.italic ?? false}
+                                    onChange={(event) => updateOverlay(index, { italic: event.target.checked })}
+                                    aria-label={`Title ${index + 1} italic`}
+                                    className="accent-amber-500"
+                                  />
+                                  Italic
+                                </label>
+                                <label className="flex items-center gap-1 pt-3">
+                                  <input
+                                    type="checkbox"
+                                    checked={overlay.smallCaps ?? false}
+                                    onChange={(event) => updateOverlay(index, { smallCaps: event.target.checked })}
+                                    aria-label={`Title ${index + 1} small caps`}
+                                    className="accent-amber-500"
+                                  />
+                                  Small caps
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span>Letter spacing</span>
+                                  <input
+                                    type="range"
+                                    min={-0.1}
+                                    max={0.3}
+                                    step={0.01}
+                                    value={overlay.letterSpacing ?? 0}
+                                    onChange={(event) => updateOverlay(index, { letterSpacing: Number(event.target.value) })}
+                                    aria-label={`Title ${index + 1} letter spacing`}
+                                    className="w-full accent-amber-500"
+                                  />
+                                </label>
                                 <label className="space-y-0.5">
                                   <span>Offset X</span>
                                   <input
@@ -3961,6 +4019,39 @@ export default function AdminVideoEditorPage() {
                                       </button>
                                     </div>
                                   </div>
+                                  <svg
+                                    viewBox="0 0 100 100"
+                                    preserveAspectRatio="none"
+                                    role="img"
+                                    aria-label={`Shape ${index + 1} pen preview`}
+                                    onPointerMove={(event) => moveShapePoint(event, index)}
+                                    onPointerUp={() => setDraggingShapePoint(null)}
+                                    onPointerLeave={() => setDraggingShapePoint(null)}
+                                    className="h-20 w-full touch-none rounded border border-zinc-800 bg-zinc-950"
+                                  >
+                                    <polygon
+                                      points={(shape.points ?? []).map((point) => `${point.x * 100},${point.y * 100}`).join(" ")}
+                                      fill={shape.color}
+                                      fillOpacity={shape.opacity}
+                                      stroke="#71717a"
+                                      strokeWidth="0.5"
+                                    />
+                                    {(shape.points ?? []).map((point, pointIndex) => (
+                                      <circle
+                                        key={pointIndex}
+                                        cx={point.x * 100}
+                                        cy={point.y * 100}
+                                        r="2.5"
+                                        role="button"
+                                        aria-label={`Drag shape ${index + 1} point ${pointIndex + 1}`}
+                                        onPointerDown={(event) => {
+                                          event.preventDefault();
+                                          setDraggingShapePoint({ shapeIndex: index, pointIndex });
+                                        }}
+                                        className="cursor-grab fill-amber-400"
+                                      />
+                                    ))}
+                                  </svg>
                                   <div className="grid grid-cols-2 gap-1">
                                     {(shape.points ?? []).map((point, pointIndex) => (
                                       <div key={pointIndex} className="flex items-center gap-1 text-[9px] text-zinc-500">
@@ -5003,6 +5094,12 @@ export default function AdminVideoEditorPage() {
                       controls
                       preload="metadata"
                       src={`/api/admin/video-editor/sources/${encodeURIComponent(assetId)}`}
+                      onTimeUpdate={(event) => {
+                        const video = event.currentTarget;
+                        if (trimLooping && video.currentTime >= segment.endSeconds - 1e-3) {
+                          video.currentTime = segment.startSeconds;
+                        }
+                      }}
                       className="aspect-video w-full rounded-sm border border-black bg-black"
                     />
                   ) : (
@@ -5040,6 +5137,24 @@ export default function AdminVideoEditorPage() {
                     <span>Duration: {(segment.endSeconds - segment.startSeconds).toFixed(2)}s</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        const video = event.currentTarget.closest("div[role=dialog]")?.querySelector("video");
+                        if (!video) return;
+                        if (trimLooping) {
+                          setTrimLooping(false);
+                          video.pause();
+                          return;
+                        }
+                        setTrimLooping(true);
+                        video.currentTime = segment.startSeconds;
+                        void video.play().catch(() => setTrimLooping(false));
+                      }}
+                      className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                    >
+                      {trimLooping ? "Stop loop" : "Play loop"}
+                    </button>
                     <button type="button" onClick={() => handleSlipSegment(trimMonitorIndex, -0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s earlier</button>
                     <button type="button" onClick={() => handleSlipSegment(trimMonitorIndex, 0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s later</button>
                     <button type="button" onClick={() => setTrimMonitorIndex(null)} className="ml-auto rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Done</button>
@@ -5074,6 +5189,12 @@ export default function AdminVideoEditorPage() {
                     controls
                     preload="metadata"
                     src={`/api/admin/video-editor/sources/${encodeURIComponent(assetId)}`}
+                    onTimeUpdate={(event) => {
+                      const video = event.currentTarget;
+                      if (trimLooping && video.currentTime >= clip.sourceEndSeconds - 1e-3) {
+                        video.currentTime = clip.sourceStartSeconds;
+                      }
+                    }}
                     className="aspect-video w-full rounded-sm border border-black bg-black"
                   />
                 ) : (
@@ -5111,6 +5232,24 @@ export default function AdminVideoEditorPage() {
                   <span>Duration: {((clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed).toFixed(2)}s</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      const video = event.currentTarget.closest("div[role=dialog]")?.querySelector("video");
+                      if (!video) return;
+                      if (trimLooping) {
+                        setTrimLooping(false);
+                        video.pause();
+                        return;
+                      }
+                      setTrimLooping(true);
+                      video.currentTime = clip.sourceStartSeconds;
+                      void video.play().catch(() => setTrimLooping(false));
+                    }}
+                    className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {trimLooping ? "Stop loop" : "Play loop"}
+                  </button>
                   <button type="button" onClick={() => handleSlipTrackClip(track.id, trimTrackClip.clipIndex, -0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s earlier</button>
                   <button type="button" onClick={() => handleSlipTrackClip(track.id, trimTrackClip.clipIndex, 0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s later</button>
                   <button type="button" onClick={() => setTrimTrackClip(null)} className="ml-auto rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Done</button>

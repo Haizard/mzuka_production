@@ -209,3 +209,234 @@ export function parseOtioJson(
   }
   return parseOtio(document, options);
 }
+
+/* ------------------------------------------------------------------------- *
+ * Final Cut Pro XML import (FCPXML 1.x and FCP7 xmeml)
+ * ------------------------------------------------------------------------- */
+
+function attribute(attributes: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name}="([^"]*)"`).exec(attributes);
+  return match?.[1];
+}
+
+/** Reads an FCPXML time such as "1001/30000s", "5s" or "0s" as seconds. */
+export function parseFcpxmlTime(value: string | undefined, fallbackRate: number): number {
+  if (!value) return 0;
+  const trimmed = value.trim().replace(/s$/, "");
+  if (!trimmed) return 0;
+  const fraction = /^(-?\d+)\/(\d+)$/.exec(trimmed);
+  if (fraction) {
+    const numerator = Number(fraction[1]);
+    const denominator = Number(fraction[2]);
+    return denominator > 0 ? numerator / denominator : 0;
+  }
+  const numeric = Number(trimmed);
+  if (Number.isFinite(numeric)) return numeric;
+  return 0;
+}
+
+function numberElement(block: string, tag: string): number | undefined {
+  const match = new RegExp(`<${tag}>\\s*(-?[\\d.]+)\\s*</${tag}>`).exec(block);
+  return match ? Number(match[1]) : undefined;
+}
+
+function nameElement(block: string, tag: string): string | undefined {
+  const match = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(block);
+  return match?.[1]?.trim();
+}
+
+function matchClipNumber(name: string | undefined, filenames: string[], fallback: number): number | undefined {
+  if (name) {
+    const index = filenames.findIndex((filename) => filename === name ||
+      name.startsWith(filename) || filename.startsWith(name));
+    if (index >= 0) return index + 1;
+    const placeholder = /^clip-(\d+)/.exec(name.trim());
+    if (placeholder) return Number(placeholder[1]);
+  }
+  return fallback >= 0 && fallback < Math.max(1, filenames.length) ? fallback + 1 : undefined;
+}
+
+/** Parses an FCPXML document into plan fields. */
+export function parseFcpxml(
+  xml: string,
+  options: { filenames: string[]; frameRate?: number }
+): ImportedSequence {
+  const frameMatch = /frameDuration="(\d+)\/(\d+)s"/.exec(xml);
+  const frameRate = frameMatch
+    ? Number(frameMatch[2]) / Number(frameMatch[1])
+    : options.frameRate ?? 30;
+
+  const assets = new Map<string, string>();
+  const assetPattern = /<asset\b([^>]*)>/g;
+  let assetMatch: RegExpExecArray | null;
+  while ((assetMatch = assetPattern.exec(xml)) !== null) {
+    const attributes = assetMatch[1] ?? "";
+    const id = attribute(attributes, "id");
+    const name = attribute(attributes, "name") ?? attribute(attributes, "src");
+    if (id && name) assets.set(id, name);
+  }
+
+  const spineMatch = /<spine>([\s\S]*?)<\/spine>/.exec(xml);
+  if (!spineMatch) throw new Error("The FCPXML file has no spine.");
+
+  const segments: VideoEditPlan["segments"] = [];
+  const tracksByLane = new Map<number, ImportedSequence["tracks"][number]>();
+  let spineIndex = 0;
+
+  const clipPattern = /<clip\b([^>]*)>([\s\S]*?)<\/clip>/g;
+  let clipMatch: RegExpExecArray | null;
+  while ((clipMatch = clipPattern.exec(spineMatch[1] ?? "")) !== null) {
+    const attributes = clipMatch[1] ?? "";
+    const body = clipMatch[2] ?? "";
+    const startSeconds = parseFcpxmlTime(attribute(attributes, "start"), frameRate);
+    const durationSeconds = parseFcpxmlTime(attribute(attributes, "duration"), frameRate);
+    const offsetSeconds = parseFcpxmlTime(attribute(attributes, "offset"), frameRate);
+    if (durationSeconds <= 0) continue;
+    const ref = /<video\b[^>]*\bref="([^"]+)"/.exec(body)?.[1];
+    const assetName = ref ? assets.get(ref) : undefined;
+    const lane = Number(attribute(attributes, "lane") ?? "0");
+
+    if (!lane) {
+      const clipNumber = matchClipNumber(assetName, options.filenames, spineIndex);
+      spineIndex += 1;
+      if (clipNumber === undefined) {
+        throw new Error(`Could not match FCPXML clip "${attribute(attributes, "name") ?? spineIndex}" to a source file.`);
+      }
+      const volumeMatch = /<adjust-volume\s+amount="(-?[\d.]+)dB"/.exec(body);
+      const volumeDb = volumeMatch ? Number(volumeMatch[1]) : 0;
+      segments.push({
+        clipNumber,
+        startSeconds,
+        endSeconds: startSeconds + durationSeconds,
+        speed: 1,
+        volume: Math.min(2, Math.max(0, Math.pow(10, volumeDb / 20))),
+        hardCutAfter: false,
+      });
+      continue;
+    }
+
+    const clipNumber = matchClipNumber(assetName, options.filenames, -1);
+    if (clipNumber === undefined) continue;
+    const existing = tracksByLane.get(lane);
+    const track = existing ?? {
+      id: `video-${lane}`,
+      name: `V${lane + 1}`,
+      kind: "video" as const,
+      enabled: true,
+      locked: false,
+      solo: false,
+      muted: false,
+      clips: [],
+    };
+    track.clips.push({
+      clipNumber,
+      sourceStartSeconds: startSeconds,
+      sourceEndSeconds: startSeconds + durationSeconds,
+      timelineStartSeconds: offsetSeconds,
+      speed: 1,
+      volume: 1,
+    });
+    tracksByLane.set(lane, track);
+  }
+
+  if (segments.length === 0) throw new Error("The FCPXML file has no video clips on the spine.");
+  const tracks = [...tracksByLane.entries()].sort((left, right) => left[0] - right[0]).map(([, track]) => track);
+  return {
+    segments,
+    tracks,
+    markers: [],
+    transition: "cut",
+    transitionDurationSeconds: 0.3,
+    frameRate,
+  };
+}
+
+/** Parses an FCP7 (xmeml) document into plan fields. */
+export function parseFcp7Xml(
+  xml: string,
+  options: { filenames: string[]; frameRate?: number }
+): ImportedSequence {
+  const timebase = Number(/<timebase>(\d+)<\/timebase>/.exec(xml)?.[1] ?? 0);
+  const frameRate = timebase > 0 ? timebase : options.frameRate ?? 30;
+  const videoMatch = /<video>([\s\S]*?)<\/video>/.exec(xml);
+  if (!videoMatch) throw new Error("The FCP7 XML file has no video section.");
+
+  const segments: VideoEditPlan["segments"] = [];
+  const tracks: ImportedSequence["tracks"] = [];
+  const trackPattern = /<track>([\s\S]*?)<\/track>/g;
+  let trackMatch: RegExpExecArray | null;
+  let trackIndex = 0;
+
+  while ((trackMatch = trackPattern.exec(videoMatch[1] ?? "")) !== null) {
+    const trackBody = trackMatch[1] ?? "";
+    const items: NonNullable<ImportedSequence["tracks"][number]["clips"]> = [];
+    const itemPattern = /<clipitem\b[^>]*>([\s\S]*?)<\/clipitem>/g;
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemPattern.exec(trackBody)) !== null) {
+      const block = itemMatch[1] ?? "";
+      const fileName = nameElement(block, "name") ?? undefined;
+      const inFrame = numberElement(block, "in") ?? 0;
+      const outFrame = numberElement(block, "out") ?? 0;
+      const startFrame = numberElement(block, "start") ?? 0;
+      if (outFrame <= inFrame) continue;
+      const clipNumber = matchClipNumber(fileName, options.filenames, trackIndex === 0 ? items.length : -1);
+      if (clipNumber === undefined) continue;
+      const durationSeconds = (outFrame - inFrame) / frameRate;
+      items.push({
+        clipNumber,
+        sourceStartSeconds: inFrame / frameRate,
+        sourceEndSeconds: outFrame / frameRate,
+        timelineStartSeconds: startFrame / frameRate,
+        speed: 1,
+        volume: 1,
+      });
+      if (trackIndex === 0) {
+        segments.push({
+          clipNumber,
+          startSeconds: inFrame / frameRate,
+          endSeconds: outFrame / frameRate,
+          speed: 1,
+          volume: 1,
+          hardCutAfter: false,
+        });
+        void durationSeconds;
+      }
+    }
+    if (items.length > 0 && trackIndex > 0) {
+      tracks.push({
+        id: `video-${trackIndex}`,
+        name: `V${trackIndex + 1}`,
+        kind: "video",
+        enabled: true,
+        locked: false,
+        solo: false,
+        muted: false,
+        clips: items,
+      });
+    }
+    trackIndex += 1;
+  }
+
+  if (segments.length === 0) throw new Error("The FCP7 XML file has no video clips.");
+  return {
+    segments,
+    tracks,
+    markers: [],
+    transition: "cut",
+    transitionDurationSeconds: 0.3,
+    frameRate,
+  };
+}
+
+/** Picks the right parser for a timeline file by its content. */
+export function parseTimelineFile(
+  text: string,
+  options: { filenames: string[]; frameRate?: number }
+): ImportedSequence {
+  const head = text.trimStart().slice(0, 400);
+  if (head.startsWith("<?xml") || head.includes("<fcpxml") || head.includes("<xmeml")) {
+    if (head.includes("<xmeml") || text.includes("<xmeml")) return parseFcp7Xml(text, options);
+    return parseFcpxml(text, options);
+  }
+  return parseOtioJson(text, options);
+}

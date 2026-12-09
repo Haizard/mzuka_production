@@ -202,6 +202,9 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       backgroundColor: HEX_COLOR.optional(),
       backgroundOpacity: z.number().finite().min(0).max(1).optional(),
       shadow: z.boolean().optional(),
+      letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
+      italic: z.boolean().optional(),
+      smallCaps: z.boolean().optional(),
     }).strict(),
     (plan, params) => ({
       ...plan,
@@ -232,6 +235,9 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
       offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
       shadow: z.boolean().optional(),
+      letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
+      italic: z.boolean().optional(),
+      smallCaps: z.boolean().optional(),
     }).strict(),
     (plan, params) => {
       const overlay = plan.overlays[params.index];

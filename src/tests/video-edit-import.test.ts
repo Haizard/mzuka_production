@@ -100,3 +100,44 @@ describe("OTIO import", () => {
     expect(unmatched.segments[0]?.clipNumber).toBe(1);
   });
 });
+
+import { buildFcpxml, buildXmeml } from "@/lib/video-edit-interchange";
+import { parseFcpxml, parseFcpxmlTime, parseFcp7Xml, parseTimelineFile } from "@/lib/video-edit-import";
+
+describe("Final Cut XML import", () => {
+  it("round-trips FCPXML", () => {
+    const xml = buildFcpxml(plan, sources, { width: 1280, height: 720 });
+    const imported = parseFcpxml(xml, { filenames: ["a.mp4", "b.mp4"] });
+    expect(imported.segments.length).toBeGreaterThanOrEqual(2);
+    expect(imported.segments[0]?.clipNumber).toBe(1);
+    expect(imported.segments[0]?.startSeconds).toBeCloseTo(1, 3);
+    expect(imported.tracks[0]?.clips[0]?.timelineStartSeconds).toBeCloseTo(2.5, 3);
+  });
+
+  it("round-trips FCP7 XML", () => {
+    const xml = buildXmeml(plan, sources);
+    const imported = parseFcp7Xml(xml, { filenames: ["a.mp4", "b.mp4"] });
+    expect(imported.frameRate).toBe(30);
+    expect(imported.segments[0]?.clipNumber).toBe(1);
+    expect(imported.segments[0]?.startSeconds).toBeCloseTo(1, 3);
+    expect(imported.segments[1]?.clipNumber).toBe(2);
+  });
+
+  it("chooses the parser from the file content", () => {
+    expect(parseTimelineFile(buildFcpxml(plan, sources, { width: 1280, height: 720 }), {
+      filenames: ["a.mp4", "b.mp4"],
+    }).segments.length).toBeGreaterThan(0);
+    expect(parseTimelineFile(buildXmeml(plan, sources), {
+      filenames: ["a.mp4", "b.mp4"],
+    }).segments.length).toBeGreaterThan(0);
+    expect(() => parseTimelineFile("<fcpxml version=\"1.9\"></fcpxml>", { filenames: ["a.mp4"] }))
+      .toThrow(/spine/);
+  });
+
+  it("reads FCPXML time values", () => {
+    expect(parseFcpxmlTime("1001/30000s", 30)).toBeCloseTo(0.033367, 5);
+    expect(parseFcpxmlTime("5s", 30)).toBe(5);
+    expect(parseFcpxmlTime("0s", 30)).toBe(0);
+    expect(parseFcpxmlTime(undefined, 30)).toBe(0);
+  });
+});

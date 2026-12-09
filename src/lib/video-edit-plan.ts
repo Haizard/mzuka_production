@@ -1131,6 +1131,9 @@ export const VideoEditPlanSchema = z.object({
     backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     backgroundOpacity: z.number().finite().min(0).max(1).optional(),
     shadow: z.boolean().optional(),
+    letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
+    italic: z.boolean().optional(),
+    smallCaps: z.boolean().optional(),
   }).strict()).max(8).default([]),
   shapes: z.array(z.object({
     kind: z.enum(["rect", "ellipse", "polygon", "path"]),
@@ -1792,6 +1795,10 @@ export interface VideoEditTextStyle {
   backgroundColor?: string;
   backgroundOpacity?: number;
   shadow?: boolean;
+  /** Tracking in em units; negative tightens, positive opens the line. */
+  letterSpacing?: number;
+  italic?: boolean;
+  smallCaps?: boolean;
 }
 
 /**
@@ -1842,10 +1849,16 @@ export function buildTextOverlaySvg(
       `</filter></defs>`
     : "";
   const shadowAttribute = style.shadow ? " filter=\"url(#title-shadow)\"" : "";
+  const letterSpacing = Math.abs(style.letterSpacing ?? 0) > 1e-6
+    ? ` letter-spacing="${((style.letterSpacing ?? 0) * fontSize).toFixed(2)}"`
+    : "";
+  const fontStyle = style.italic ? " font-style=\"italic\"" : "";
+  const fontVariant = style.smallCaps ? " font-variant-caps=\"small-caps\"" : "";
 
   return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${shadowDefs}` +
     `${background}<text x="${x}" y="${y}" text-anchor="${textAnchor}" dominant-baseline="middle" ` +
-    `font-family="${VIDEO_EDIT_FONT_STACKS[style.fontFamily ?? "sans"]}" font-size="${fontSize}" ` +
+    `font-family="${VIDEO_EDIT_FONT_STACKS[style.fontFamily ?? "sans"]}" font-size="${fontSize}"` +
+    `${letterSpacing}${fontStyle}${fontVariant} ` +
     `font-weight="${style.fontWeight ?? 600}" fill="${style.color ?? "#ffffff"}"${outline}${shadowAttribute}>` +
     `${safeText}</text></svg>`;
 }

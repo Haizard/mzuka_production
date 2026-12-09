@@ -11,6 +11,7 @@
     "test:watch": "vitest",
     "video:worker": "tsx src/lib/video-edit-worker-cli.ts",
     "video:commands": "tsx src/lib/video-edit-commands-cli.ts",
+    "video:mcp": "tsx src/lib/video-edit-mcp-cli.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

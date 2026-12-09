@@ -298,7 +298,7 @@ FilmCraft parity wave 11 (effect catalogue): the per-clip effect bin now holds 1
 
 FilmCraft parity wave 13 (pen tool lite): shapes now support a "polygon" kind with a 3-24 point list, rendered as an SVG polygon plate with rotation around its bounding box, alongside rect and ellipse. The shape.add command accepts polygons and shape.remove/marker.remove join the command registry.
 
-Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the full OpenType text engine (no font upload or advanced shaping yet), destination uploads (the S3 path needs AWS credentials in this environment), AAF/OMF import and export (no Avid SDK), FCPXML and FCP7 XML import, and the remaining command catalogue beyond the current 35 commands, plus an MCP server.
+Still not ported at FilmCraft's depth: draggable bezier curve handles (pen points drag, but segments stay straight), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), font upload and advanced OpenType shaping (tracking, italic and small caps work), destination uploads (the S3 path needs AWS credentials in this environment), AAF/OMF import and export (no Avid SDK), and the remaining command catalogue beyond the current 35 commands.
 
 The media bin's Source monitor streams video through an admin-protected route. Admins can explicitly generate a local storyboard to detect scene changes and draw an audio waveform; scene markers seek the source preview. This processing runs on the application server and does not send source media to an AI provider.
 
@@ -1200,3 +1200,13 @@ Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 26 files / 297 tests passed.
 - The media bin has an **Import OTIO** button (`.otio`, `.json`).
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 28 files / 305 tests passed. The channel test runs the CLI through `tsx`; the import test round-trips a two-segment plan with a V2 track and a marker.
+
+## Import, MCP, typography, pen drag and loop preview
+
+- **FCPXML and FCP7 XML import**: `parseFcpxml`, `parseFcp7Xml` and `parseTimelineFile` read a spine or video track back into segments, lanes and tracks. The media bin's **Import timeline** button accepts `.otio`, `.json`, `.xml` and `.fcpxml` and picks the parser from the content.
+- **MCP server**: `src/lib/video-edit-mcp.ts` answers `initialize`, `ping`, `tools/list` and `tools/call` over JSON-RPC. `npm run video:mcp` serves it on stdio with two tools: `video_edit_list_commands` and `video_edit_apply_commands`.
+- **Typography**: titles accept `letterSpacing` (em), `italic` and `smallCaps`, in the plan, the commands and the Style panel.
+- **Pen drag**: the polygon editor draws a live preview with one handle per point. Drag a handle to move the point; the numeric rows follow.
+- **Loop preview**: both trim monitors have **Play loop**, which plays the source and wraps at the out point, so a trim can be judged while it plays.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 29 files / 314 tests passed. In the browser I dragged pen point 1 from 0.1/0.62 to 0.3/0.3 and the polygon and inputs updated, and Play loop kept the source between 0.5 s and 2.5 s after more than two seconds of playback.

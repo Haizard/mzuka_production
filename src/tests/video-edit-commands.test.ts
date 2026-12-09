@@ -6,7 +6,7 @@ import {
   listVideoEditCommands,
   type VideoEditCommandContext,
 } from "../lib/video-edit-commands";
-import { createManualVideoEditPlan, validateVideoEditPlan } from "../lib/video-edit-plan";
+import { buildTextOverlaySvg, createManualVideoEditPlan, validateVideoEditPlan } from "../lib/video-edit-plan";
 
 const durations = [8, 3];
 const context: VideoEditCommandContext = { durations, hasMusicTrack: false };
@@ -183,5 +183,33 @@ describe("video edit commands", () => {
       [{ name: "export.range", params: { startSeconds: 0, endSeconds: 600 } }],
       context
     )).toThrow(/within the rendered video/);
+  });
+});
+
+describe("title typography", () => {
+  it("carries tracking, italic and small caps into the title card", () => {
+    const decorated = applyVideoEditCommand(base, "overlay.add", {
+      text: "Opening",
+      startSeconds: 0,
+      endSeconds: 2,
+      letterSpacing: 0.08,
+      italic: true,
+      smallCaps: true,
+    }, context);
+
+    const overlay = decorated.overlays[0]!;
+    expect(overlay).toMatchObject({ letterSpacing: 0.08, italic: true, smallCaps: true });
+
+    const svg = buildTextOverlaySvg(overlay.text, overlay.position, decorated.aspectRatio, decorated.quality, overlay);
+    expect(svg).toContain("letter-spacing=");
+    expect(svg).toContain('font-style="italic"');
+    expect(svg).toContain("font-variant-caps");
+
+    const updated = applyVideoEditCommand(decorated, "overlay.update", {
+      index: 0,
+      letterSpacing: -0.02,
+      italic: false,
+    }, context);
+    expect(updated.overlays[0]).toMatchObject({ letterSpacing: -0.02, italic: false });
   });
 });
