@@ -91,7 +91,9 @@ import {
   insertTrackClipWithSyncLock,
   nestTrackRange,
   patchTrackTargeting,
+  slipTrackClip,
   threePointEdit,
+  trimTrackClipSource,
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
 import {
@@ -408,6 +410,7 @@ export default function AdminVideoEditorPage() {
   const [selectedGalleryId, setSelectedGalleryId] = useState("");
   const [selectedVideoIds, setSelectedVideoIds] = useState<string[]>([]);
   const [trimMonitorIndex, setTrimMonitorIndex] = useState<number | null>(null);
+  const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
@@ -1054,6 +1057,44 @@ export default function AdminVideoEditorPage() {
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not slip this clip.");
     }
+  };
+
+  const handleSlipTrackClip = (trackId: string, clipIndex: number, deltaSeconds: number) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    const clip = track?.clips[clipIndex];
+    const sourceDuration = clip ? jobDetail?.sourceDurations?.[clip.clipNumber - 1] : undefined;
+    if (!current || !track || !clip || sourceDuration === undefined) return;
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) => entry.id === trackId
+        ? {
+          ...entry,
+          clips: entry.clips.map((item, index) => index === clipIndex
+            ? slipTrackClip(item, deltaSeconds, sourceDuration, current.frameRate)
+            : item),
+        }
+        : entry),
+    });
+  };
+
+  const handleTrimTrackClip = (trackId: string, clipIndex: number, edge: "in" | "out", sourceSeconds: number) => {
+    const current = planRef.current;
+    const track = current?.tracks?.find((entry) => entry.id === trackId);
+    const clip = track?.clips[clipIndex];
+    const sourceDuration = clip ? jobDetail?.sourceDurations?.[clip.clipNumber - 1] : undefined;
+    if (!current || !track || !clip || sourceDuration === undefined) return;
+    updatePlanDraft({
+      ...current,
+      tracks: (current.tracks ?? []).map((entry) => entry.id === trackId
+        ? {
+          ...entry,
+          clips: entry.clips.map((item, index) => index === clipIndex
+            ? trimTrackClipSource(item, edge, sourceSeconds, sourceDuration, current.frameRate)
+            : item),
+        }
+        : entry),
+    });
   };
 
   const handleRollCut = (boundaryIndex: number, deltaSeconds: number) => {
@@ -4353,6 +4394,16 @@ export default function AdminVideoEditorPage() {
                                     <div className="flex items-end gap-1 xl:col-span-2">
                                       <button
                                         type="button"
+                                        onClick={() => {
+                                          setTrimMonitorIndex(null);
+                                          setTrimTrackClip({ trackId: track.id, clipIndex: index });
+                                        }}
+                                        className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
+                                      >
+                                        Trim…
+                                      </button>
+                                      <button
+                                        type="button"
                                         onClick={() => moveTrackClipToPlayhead(track.id, index, "overwrite")}
                                         disabled={track.locked}
                                         className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
@@ -4699,6 +4750,76 @@ export default function AdminVideoEditorPage() {
           </div>
         </div>
       )}
+
+      {trimTrackClip !== null && editedPlan && (() => {
+        const track = (editedPlan.tracks ?? []).find((entry) => entry.id === trimTrackClip.trackId);
+        const clip = track?.clips[trimTrackClip.clipIndex];
+        if (!track || !clip) return null;
+        const assetId = jobDetail?.sourceAssetIds?.[clip.clipNumber - 1];
+        const sourceDuration = jobDetail?.sourceDurations?.[clip.clipNumber - 1] ?? 0;
+        const frameStep = 1 / getFramesPerSecond(editedPlan.frameRate);
+        const minimum = getMinimumSegmentDuration(editedPlan.frameRate);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Track clip trim monitor">
+            <div className="w-full max-w-3xl rounded-lg border border-zinc-700 bg-[#1d1d1d] p-4 shadow-2xl">
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-zinc-100">
+                    Trim monitor · {track.name} · Clip {clip.clipNumber}
+                  </h2>
+                  <button type="button" onClick={() => setTrimTrackClip(null)} className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800">Close</button>
+                </div>
+                {assetId ? (
+                  <video
+                    controls
+                    preload="metadata"
+                    src={`/api/admin/video-editor/sources/${encodeURIComponent(assetId)}`}
+                    className="aspect-video w-full rounded-sm border border-black bg-black"
+                  />
+                ) : (
+                  <div className="rounded border border-dashed border-zinc-700 p-6 text-center text-xs text-zinc-500">Source preview unavailable.</div>
+                )}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-1 text-xs text-zinc-300">
+                    <span>In point (seconds)</span>
+                    <input
+                      type="number"
+                      step={frameStep}
+                      min={0}
+                      max={Math.max(0, clip.sourceEndSeconds - minimum)}
+                      value={clip.sourceStartSeconds}
+                      onChange={(event) => handleTrimTrackClip(track.id, trimTrackClip.clipIndex, "in", Number(event.target.value))}
+                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
+                    />
+                  </label>
+                  <label className="space-y-1 text-xs text-zinc-300">
+                    <span>Out point (seconds)</span>
+                    <input
+                      type="number"
+                      step={frameStep}
+                      min={clip.sourceStartSeconds + minimum}
+                      max={sourceDuration}
+                      value={clip.sourceEndSeconds}
+                      onChange={(event) => handleTrimTrackClip(track.id, trimTrackClip.clipIndex, "out", Number(event.target.value))}
+                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
+                  <span>Timeline in: {formatTimecode(clip.timelineStartSeconds, editedPlan.frameRate)}</span>
+                  <span>Selected: {formatTimecode(clip.sourceStartSeconds, editedPlan.frameRate)}–{formatTimecode(clip.sourceEndSeconds, editedPlan.frameRate)}</span>
+                  <span>Duration: {((clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed).toFixed(2)}s</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => handleSlipTrackClip(track.id, trimTrackClip.clipIndex, -0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s earlier</button>
+                  <button type="button" onClick={() => handleSlipTrackClip(track.id, trimTrackClip.clipIndex, 0.5)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Slip source 0.5s later</button>
+                  <button type="button" onClick={() => setTrimTrackClip(null)} className="ml-auto rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">Done</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

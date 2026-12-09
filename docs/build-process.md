@@ -1140,3 +1140,14 @@ Added source patching and sync locks to the multi-track timeline.
 - Editor: each track has a **Patch** button, a **Sync** flag and an **Insert at playhead** button.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 290 tests passed.
+
+## Track clip trim monitor
+
+Extends the trim monitor to clips on the extra video and audio tracks.
+
+- `trimTrackClipSource` moves one edge of a track clip and keeps the opposite edge fixed; trimming the in point moves the clip start on the timeline.
+- `slipTrackClip` shifts the whole source range inside the source clip and clamps it to the source duration.
+- New commands: `trackClip.trim` (edge plus delta) and `trackClip.slip`.
+- Editor: each track clip has a **Trim…** button. The modal shows the source video, editable in/out points, timeline position, duration and slip buttons.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 292 tests passed. Verified in the browser: opened the trim monitor for a V1 track clip, set the out point to 2 s, slipped later, and saw the range move to 0.5–2.5 s with the duration still 2.00 s.

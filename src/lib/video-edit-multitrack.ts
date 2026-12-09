@@ -395,6 +395,54 @@ export function flattenNestedSequence(sequence: NestedSequence, frameRate?: numb
   })));
 }
 
+/**
+ * Dynamic trim of a track clip: keeps the opposite edge fixed on the timeline,
+ * so trimming the in point moves the clip's start (and its source in point)
+ * together, like dragging an edge in a trim monitor.
+ */
+export function trimTrackClipSource(
+  clip: TrackClip,
+  edge: "in" | "out",
+  sourceSeconds: number,
+  sourceDuration: number,
+  frameRate?: number
+): TrackClip {
+  const minimum = frameRate ? 1 / getFramesPerSecond(frameRate) : EPSILON;
+  if (edge === "out") {
+    const end = snap(
+      Math.min(sourceDuration, Math.max(clip.sourceStartSeconds + minimum, sourceSeconds)),
+      frameRate
+    );
+    return { ...clip, sourceEndSeconds: end };
+  }
+  const start = snap(
+    Math.min(clip.sourceEndSeconds - minimum, Math.max(0, sourceSeconds)),
+    frameRate
+  );
+  const delta = start - clip.sourceStartSeconds;
+  return {
+    ...clip,
+    sourceStartSeconds: start,
+    timelineStartSeconds: Math.max(0, snap(clip.timelineStartSeconds + delta / clip.speed, frameRate)),
+  };
+}
+
+/** Moves a clip's whole source range without changing its timeline position. */
+export function slipTrackClip(
+  clip: TrackClip,
+  deltaSeconds: number,
+  sourceDuration: number,
+  frameRate?: number
+): TrackClip {
+  const length = clip.sourceEndSeconds - clip.sourceStartSeconds;
+  const maximum = Math.max(0, sourceDuration - length);
+  const start = snap(
+    Math.min(maximum, Math.max(0, clip.sourceStartSeconds + deltaSeconds)),
+    frameRate
+  );
+  return { ...clip, sourceStartSeconds: start, sourceEndSeconds: snap(start + length, frameRate) };
+}
+
 export type TrackPatchKind = "video" | "audio";
 
 export interface TrackPatchTargeting {

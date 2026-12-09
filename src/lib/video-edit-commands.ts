@@ -15,6 +15,7 @@ import {
   type VideoEditMotion,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { slipTrackClip, trimTrackClipSource } from "@/lib/video-edit-multitrack";
 
 /**
  * Command registry for the video editor.
@@ -493,6 +494,73 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
             ? { videoTrackId: track.id }
             : { audioTrackId: track.id }),
         },
+      };
+    }
+  ),
+  defineCommand(
+    "trackClip.slip",
+    "Slip a track clip's source range without moving it on the timeline.",
+    z.object({
+      trackId: z.string().trim().min(1).max(40),
+      clipIndex: z.number().int().min(0).max(39),
+      deltaSeconds: z.number().finite().min(-30).max(30),
+    }).strict(),
+    (plan, params, context) => {
+      const track = (plan.tracks ?? []).find((candidate) => candidate.id === params.trackId);
+      const clip = track?.clips[params.clipIndex];
+      if (!track || !clip) throw new Error(`Track ${params.trackId} has no clip ${params.clipIndex + 1}.`);
+      const sourceDuration = context.durations[clip.clipNumber - 1];
+      if (sourceDuration === undefined) {
+        throw new Error(`Track ${track.name} references unavailable clip ${clip.clipNumber}.`);
+      }
+      return {
+        ...plan,
+        tracks: (plan.tracks ?? []).map((candidate) => candidate.id === track.id
+          ? {
+            ...candidate,
+            clips: candidate.clips.map((entry, index) => index === params.clipIndex
+              ? slipTrackClip(entry, params.deltaSeconds, sourceDuration, plan.frameRate)
+              : entry),
+          }
+          : candidate),
+      };
+    }
+  ),
+  defineCommand(
+    "trackClip.trim",
+    "Move a track clip's in or out point by a delta, keeping the other edge fixed.",
+    z.object({
+      trackId: z.string().trim().min(1).max(40),
+      clipIndex: z.number().int().min(0).max(39),
+      edge: z.enum(["in", "out"]),
+      deltaSeconds: z.number().finite().min(-30).max(30),
+    }).strict(),
+    (plan, params, context) => {
+      const track = (plan.tracks ?? []).find((candidate) => candidate.id === params.trackId);
+      const clip = track?.clips[params.clipIndex];
+      if (!track || !clip) throw new Error(`Track ${params.trackId} has no clip ${params.clipIndex + 1}.`);
+      const sourceDuration = context.durations[clip.clipNumber - 1];
+      if (sourceDuration === undefined) {
+        throw new Error(`Track ${track.name} references unavailable clip ${clip.clipNumber}.`);
+      }
+      return {
+        ...plan,
+        tracks: (plan.tracks ?? []).map((candidate) => candidate.id === track.id
+          ? {
+            ...candidate,
+            clips: candidate.clips.map((entry, index) => {
+              if (index !== params.clipIndex) return entry;
+              const current = params.edge === "in" ? entry.sourceStartSeconds : entry.sourceEndSeconds;
+              return trimTrackClipSource(
+                entry,
+                params.edge,
+                current + params.deltaSeconds,
+                sourceDuration,
+                plan.frameRate
+              );
+            }),
+          }
+          : candidate),
       };
     }
   ),

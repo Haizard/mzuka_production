@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ffmpegPath from "ffmpeg-static";
 import { describe, expect, it } from "vitest";
+import { applyVideoEditCommand } from "@/lib/video-edit-commands";
 import {
   buildFfmpegArgs,
   getRenderableTracks,
@@ -26,7 +27,9 @@ import {
   patchTrackTargeting,
   resolveMulticamCuts,
   rippleSyncLockedTracks,
+  slipTrackClip,
   threePointEdit,
+  trimTrackClipSource,
   trackClipDuration,
   trackClipEnd,
   type TrackClip,
@@ -615,6 +618,69 @@ describe("multi-track timeline", () => {
     expect(inserted[0]?.clips[1]?.clipNumber).toBe(3);
     expect(inserted[1]?.clips[0]?.timelineStartSeconds).toBe(4);
     expect(inserted[2]?.clips[0]?.timelineStartSeconds).toBe(3);
+  });
+
+  it("trims a track clip edge and slips its source", () => {
+    const original = clip({ timelineStartSeconds: 5, sourceStartSeconds: 2, sourceEndSeconds: 6 });
+
+    const trimmedIn = trimTrackClipSource(original, "in", 3, 10, 30);
+    expect(trimmedIn.sourceStartSeconds).toBe(3);
+    expect(trimmedIn.sourceEndSeconds).toBe(6);
+    expect(trimmedIn.timelineStartSeconds).toBe(6);
+
+    const trimmedOut = trimTrackClipSource(original, "out", 4, 10, 30);
+    expect(trimmedOut.sourceEndSeconds).toBe(4);
+    expect(trimmedOut.timelineStartSeconds).toBe(5);
+
+    const slipped = slipTrackClip(clip({ sourceStartSeconds: 0, sourceEndSeconds: 2 }), 1, 5, 30);
+    expect(slipped.sourceStartSeconds).toBe(1);
+    expect(slipped.sourceEndSeconds).toBe(3);
+    expect(slipped.timelineStartSeconds).toBe(0);
+
+    const clamped = slipTrackClip(clip({ sourceStartSeconds: 3, sourceEndSeconds: 5 }), 5, 5, 30);
+    expect(clamped.sourceStartSeconds).toBe(3);
+    expect(clamped.sourceEndSeconds).toBe(5);
+  });
+
+  it("applies track clip trim and slip commands", () => {
+    const plan: VideoEditPlan = {
+      ...basePlan,
+      tracks: [{
+        id: "video-2",
+        name: "V2",
+        kind: "video",
+        enabled: true,
+        locked: false,
+        solo: false,
+        muted: false,
+        clips: [clip({ timelineStartSeconds: 1, sourceStartSeconds: 0, sourceEndSeconds: 2 })],
+      }],
+    };
+    const context = { durations: [6], hasMusicTrack: false };
+
+    const trimmed = applyVideoEditCommand(
+      plan,
+      "trackClip.trim",
+      { trackId: "video-2", clipIndex: 0, edge: "out", deltaSeconds: -1 },
+      context
+    );
+    expect(trimmed.tracks?.[0]?.clips[0]?.sourceEndSeconds).toBe(1);
+
+    const slipped = applyVideoEditCommand(
+      plan,
+      "trackClip.slip",
+      { trackId: "video-2", clipIndex: 0, deltaSeconds: 2 },
+      context
+    );
+    expect(slipped.tracks?.[0]?.clips[0]?.sourceStartSeconds).toBe(2);
+    expect(slipped.tracks?.[0]?.clips[0]?.sourceEndSeconds).toBe(4);
+
+    expect(() => applyVideoEditCommand(
+      plan,
+      "trackClip.slip",
+      { trackId: "video-9", clipIndex: 0, deltaSeconds: 1 },
+      context
+    )).toThrow(/has no clip/);
   });
 
   it("rejects a plan that patches a missing or wrong-kind track", () => {
