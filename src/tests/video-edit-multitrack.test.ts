@@ -424,6 +424,84 @@ describe("multi-track timeline", () => {
     expect(graph).toContain("amix=inputs=4:duration=first");
   });
 
+  it("mutes and solos mix buses", () => {
+    const base = {
+      ...basePlan,
+      audioBuses: [
+        { id: "verb", name: "Verb", kind: "fx" as const, faderDb: -6, reverb: { decaySeconds: 0.8, wet: 0.3 } },
+        { id: "sub", name: "Sub", kind: "submix" as const },
+      ],
+      tracks: [{
+        id: "audio-2",
+        name: "A2",
+        kind: "audio" as const,
+        enabled: true,
+        locked: false,
+        solo: false,
+        muted: false,
+        output: "sub",
+        sends: [{ busId: "verb", levelDb: -10 }],
+        clips: [{
+          clipNumber: 1,
+          sourceStartSeconds: 0,
+          sourceEndSeconds: 1,
+          timelineStartSeconds: 0,
+          speed: 1,
+          volume: 1,
+        }],
+      }],
+    };
+
+    const graphFor = (buses: typeof base.audioBuses) => {
+      const plan = validateVideoEditPlan({ ...base, audioBuses: buses }, [2]);
+      const args = buildFfmpegArgs(plan, ["/tmp/a.mp4"], [true], "/tmp/out.mp4");
+      return args[args.indexOf("-filter_complex") + 1]!;
+    };
+
+    const both = graphFor(base.audioBuses);
+    expect(both).toContain("bus0in");
+    expect(both).toContain("bus1in");
+
+    const muted = graphFor([
+      { ...base.audioBuses[0]! },
+      { ...base.audioBuses[1]!, muted: true },
+    ]);
+    expect(muted).toContain("bus0in");
+    expect(muted).not.toContain("bus1in");
+
+    const soloVerb = graphFor([
+      { ...base.audioBuses[0]!, solo: true },
+      { ...base.audioBuses[1]! },
+    ]);
+    expect(soloVerb).toContain("bus0in");
+    expect(soloVerb).not.toContain("bus1in");
+
+    // A bus that feeds the soloed bus stays active.
+    const soloSub = graphFor([
+      { ...base.audioBuses[0]!, output: "sub" },
+      { ...base.audioBuses[1]!, solo: true },
+    ]);
+    expect(soloSub).toContain("bus0in");
+    expect(soloSub).toContain("bus1in");
+  });
+
+  it("applies bus mute and solo commands", () => {
+    const plan = validateVideoEditPlan({
+      ...basePlan,
+      audioBuses: [{ id: "verb", name: "Verb", kind: "fx" }],
+    }, [2]);
+    const context = { durations: [2], hasMusicTrack: false };
+
+    const muted = applyVideoEditCommand(plan, "bus.mute", { busId: "verb", muted: true }, context);
+    expect(muted.audioBuses?.[0]?.muted).toBe(true);
+
+    const soloed = applyVideoEditCommand(plan, "bus.solo", { busId: "verb", solo: true }, context);
+    expect(soloed.audioBuses?.[0]?.solo).toBe(true);
+
+    expect(() => applyVideoEditCommand(plan, "bus.mute", { busId: "nope", muted: true }, context))
+      .toThrow(/does not exist/);
+  });
+
   it("records and plays back fader automation", () => {
     const automated = validateVideoEditPlan({
       ...basePlan,

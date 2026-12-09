@@ -27,6 +27,8 @@ export type MixerBus = {
   name: string;
   kind: "submix" | "fx";
   output?: string;
+  muted?: boolean;
+  solo?: boolean;
   faderDb?: number;
   reverb?: { decaySeconds: number; wet: number };
   delay?: { timeMs: number; feedback: number; wet: number };
@@ -373,6 +375,26 @@ export function AudioMixer({
                     <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
                   ))}
                 </select>
+                <label className="inline-flex items-center gap-1 text-[9px] text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bus.muted)}
+                    onChange={(event) => onChangeBus(bus.id, { muted: event.target.checked })}
+                    aria-label={`Mute bus ${bus.name}`}
+                    className="accent-amber-500"
+                  />
+                  Mute
+                </label>
+                <label className="inline-flex items-center gap-1 text-[9px] text-zinc-400">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(bus.solo)}
+                    onChange={(event) => onChangeBus(bus.id, { solo: event.target.checked })}
+                    aria-label={`Solo bus ${bus.name}`}
+                    className="accent-amber-500"
+                  />
+                  Solo
+                </label>
                 <button
                   type="button"
                   onClick={() => onRemoveBus(bus.id)}

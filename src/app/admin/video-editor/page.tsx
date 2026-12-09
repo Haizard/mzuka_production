@@ -176,6 +176,8 @@ type EditAudioBus = {
   name: string;
   kind: "submix" | "fx";
   output?: string;
+  muted?: boolean;
+  solo?: boolean;
   faderDb?: number;
   reverb?: { decaySeconds: number; wet: number };
   delay?: { timeMs: number; feedback: number; wet: number };

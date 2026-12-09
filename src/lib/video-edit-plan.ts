@@ -997,6 +997,9 @@ export const VideoEditAudioBusSchema = z.object({
   name: z.string().trim().min(1).max(40),
   kind: z.enum(["submix", "fx"]),
   output: z.string().trim().min(1).max(40).optional(),
+  /** A muted bus drops its inputs; a soloed bus mutes the other buses. */
+  muted: z.boolean().optional(),
+  solo: z.boolean().optional(),
   faderDb: z.number().finite().min(-60).max(12).optional(),
   reverb: z.object({
     decaySeconds: z.number().finite().min(0.1).max(10),
@@ -2148,6 +2151,31 @@ export function buildFfmpegArgs(
   const busInputs = new Map<string, string[]>(audioBuses.map((bus) => [bus.id, []]));
   const masterLabels: string[] = [];
 
+  // Bus mute and solo: a muted bus is dropped, and solo keeps only the soloed
+  // buses plus the buses that feed them.
+  const busById = new Map(audioBuses.map((bus) => [bus.id, bus]));
+  const anyBusSolo = audioBuses.some((bus) => bus.solo && !bus.muted);
+  const activeBusIds = new Set<string>();
+  for (const bus of audioBuses) {
+    if (bus.muted) continue;
+    if (!anyBusSolo || bus.solo) {
+      activeBusIds.add(bus.id);
+      continue;
+    }
+    const seen = new Set<string>();
+    let outputId = bus.output;
+    while (outputId && outputId !== "master" && !seen.has(outputId)) {
+      seen.add(outputId);
+      const upstream = busById.get(outputId);
+      if (!upstream) break;
+      if (upstream.solo && !upstream.muted) {
+        activeBusIds.add(bus.id);
+        break;
+      }
+      outputId = upstream.output;
+    }
+  }
+
   const panFilterFor = (pan: number) =>
     Math.abs(pan) > 1e-6
       ? `pan=stereo|c0=${(pan > 0 ? 1 - pan : 1).toFixed(3)}*c0|c1=${(pan < 0 ? 1 + pan : 1).toFixed(3)}*c1`
@@ -2210,8 +2238,11 @@ export function buildFfmpegArgs(
       current = `${trackBase}fader`;
     }
 
-    const sends = (track.sends ?? []).filter((send) => busInputs.has(send.busId));
-    const outputBusId = track.output && track.output !== "master" && busInputs.has(track.output)
+    const sends = (track.sends ?? []).filter(
+      (send) => busInputs.has(send.busId) && activeBusIds.has(send.busId)
+    );
+    const outputBusId = track.output && track.output !== "master" &&
+      busInputs.has(track.output) && activeBusIds.has(track.output)
       ? track.output
       : null;
 
@@ -2248,6 +2279,10 @@ export function buildFfmpegArgs(
     if (nextIndex < 0) break;
     const bus = remainingBuses.splice(nextIndex, 1)[0]!;
     const busIndex = audioBuses.indexOf(bus);
+    if (!activeBusIds.has(bus.id)) {
+      processedBusIds.add(bus.id);
+      continue;
+    }
     const inputs = busInputs.get(bus.id) ?? [];
     if (inputs.length === 0) { processedBusIds.add(bus.id); continue; }
     const busBase = `bus${busIndex}`;

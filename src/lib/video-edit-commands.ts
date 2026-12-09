@@ -498,6 +498,42 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }
   ),
   defineCommand(
+    "bus.mute",
+    "Mute or unmute a mix bus, dropping or restoring its inputs.",
+    z.object({
+      busId: z.string().trim().min(1).max(40),
+      muted: z.boolean(),
+    }).strict(),
+    (plan, params) => {
+      const bus = (plan.audioBuses ?? []).find((candidate) => candidate.id === params.busId);
+      if (!bus) throw new Error(`Mix bus ${params.busId} does not exist.`);
+      return {
+        ...plan,
+        audioBuses: (plan.audioBuses ?? []).map((candidate) =>
+          candidate.id === bus.id ? { ...candidate, muted: params.muted } : candidate
+        ),
+      };
+    }
+  ),
+  defineCommand(
+    "bus.solo",
+    "Solo or unsolo a mix bus; soloed buses keep the buses that feed them.",
+    z.object({
+      busId: z.string().trim().min(1).max(40),
+      solo: z.boolean(),
+    }).strict(),
+    (plan, params) => {
+      const bus = (plan.audioBuses ?? []).find((candidate) => candidate.id === params.busId);
+      if (!bus) throw new Error(`Mix bus ${params.busId} does not exist.`);
+      return {
+        ...plan,
+        audioBuses: (plan.audioBuses ?? []).map((candidate) =>
+          candidate.id === bus.id ? { ...candidate, solo: params.solo } : candidate
+        ),
+      };
+    }
+  ),
+  defineCommand(
     "trackClip.slip",
     "Slip a track clip's source range without moving it on the timeline.",
     z.object({

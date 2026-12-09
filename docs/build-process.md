@@ -298,7 +298,7 @@ FilmCraft parity wave 11 (effect catalogue): the per-clip effect bin now holds 1
 
 FilmCraft parity wave 13 (pen tool lite): shapes now support a "polygon" kind with a 3-24 point list, rendered as an SVG polygon plate with rotation around its bounding box, alongside rect and ellipse. The shape.add command accepts polygons and shape.remove/marker.remove join the command registry.
 
-Still not ported at FilmCraft's depth: a true pen/bezier mask tool (shapes are rectangle and ellipse only, polygon is a straight-segment pen), per-track patching/targeting and sync locks, trim/slip monitors and dynamic trimming, bus-to-bus routing and the remaining mixer surface (inserts, sends, submixes, automation modes) with its own DSP effects, the OpenType text/shape/pen engine, the 30-transition set, wide import support (AV1/VP8/9, DNxHD, MXF, AVI, MPEG-2/TS, image sequences, camera RAW), hardware codecs, destination uploads, render caching, AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
+Still not ported at FilmCraft's depth: a true pen/bezier mask tool (shapes are rectangle and ellipse only, polygon is a straight-segment pen), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, the 30-transition set, wide import support (AV1/VP8/9, DNxHD, MXF, AVI, MPEG-2/TS, image sequences, camera RAW), hardware codecs, destination uploads, render caching, AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
 
 The media bin's Source monitor streams video through an admin-protected route. Admins can explicitly generate a local storyboard to detect scene changes and draw an audio waveform; scene markers seek the source preview. This processing runs on the application server and does not send source media to an AI provider.
 
@@ -1151,3 +1151,16 @@ Extends the trim monitor to clips on the extra video and audio tracks.
 - Editor: each track clip has a **Trim…** button. The modal shows the source video, editable in/out points, timeline position, duration and slip buttons.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 292 tests passed. Verified in the browser: opened the trim monitor for a V1 track clip, set the out point to 2 s, slipped later, and saw the range move to 0.5–2.5 s with the duration still 2.00 s.
+
+## Bus mute and solo
+
+Completed the mixer bus surface.
+
+- Mix buses gained optional `muted` and `solo` flags.
+- A muted bus drops its inputs. When any bus is soloed, only soloed buses and the buses that feed them reach the master.
+- Track sends and track outputs to an inactive bus are dropped, so a muted bus cannot leak audio.
+- New commands: `bus.mute` and `bus.solo`.
+- Mixer UI: each bus strip has **Mute** and **Solo** checkboxes next to its output selector.
+- Bus-to-bus output routing was already rendered in dependency order; the docs list now records that only custom DSP plugins remain.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 294 tests passed. Verified in the browser: added an audio track and a mix bus, checked the bus Mute box and saw it stay on.
