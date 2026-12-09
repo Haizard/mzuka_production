@@ -1210,3 +1210,13 @@ Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 28 files / 305 tests passed.
 - **Loop preview**: both trim monitors have **Play loop**, which plays the source and wraps at the out point, so a trim can be judged while it plays.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 29 files / 314 tests passed. In the browser I dragged pen point 1 from 0.1/0.62 to 0.3/0.3 and the polygon and inputs updated, and Play loop kept the source between 0.5 s and 2.5 s after more than two seconds of playback.
+
+## Supabase pooler user and Vercel login
+
+Vercel showed `P1000` on `/login`: "Authentication failed ... credentials for `postgres` are not valid". The user name in that error was the bare `postgres`. Supabase's Supavisor pooler needs the tenant-qualified name `postgres.<project-ref>`.
+
+- `src/lib/db.ts` now has `findProjectRef` and `qualifyPoolerUser`. When the chosen URL uses a `*.pooler.supabase.com` host with the bare `postgres` user, the app adds the project ref. It reads the ref from `SUPABASE_PROJECT_REF`, then from any env value that holds `postgres.<ref>` or `db.<ref>.supabase.co`.
+- `prisma.config.ts` has the same logic for CLI commands.
+- A correct URL, such as one from Supabase's Connect panel, is left unchanged.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/db.test.ts` 11 tests passed. Not verified on Vercel: the deploy still needs the correct database password in its environment variables.

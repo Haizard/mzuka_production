@@ -17,6 +17,49 @@ function isSupabaseDirectHost(value: string) {
   }
 }
 
+/**
+ * Supabase's Supavisor pooler rejects the bare `postgres` user. It needs the
+ * tenant-qualified name `postgres.<project-ref>`. Find the ref in any env value.
+ */
+export function findProjectRef(env: Record<string, string | undefined>) {
+  const explicit = env.SUPABASE_PROJECT_REF;
+  if (explicit && /^[a-z0-9]{15,}$/i.test(explicit)) {
+    return explicit;
+  }
+
+  for (const value of Object.values(env)) {
+    if (!value) continue;
+    const pooler = value.match(/\/\/postgres\.([a-z0-9]{15,}):/i);
+    if (pooler) return pooler[1];
+    const direct = value.match(/@db\.([a-z0-9]{15,})\.supabase\.co/i);
+    if (direct) return direct[1];
+  }
+
+  return undefined;
+}
+
+/** Qualify a bare `postgres` user on a Supabase pooler host with the project ref. */
+export function qualifyPoolerUser(
+  connectionString: string,
+  env: Record<string, string | undefined> = process.env,
+) {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return connectionString;
+  }
+
+  if (!/\.pooler\.supabase\.com$/i.test(url.hostname)) return connectionString;
+  if (url.username !== "postgres") return connectionString;
+
+  const ref = findProjectRef(env);
+  if (!ref) return connectionString;
+
+  url.username = `postgres.${ref}`;
+  return url.toString();
+}
+
 export function resolveDatabaseUrl(env: Record<string, string | undefined> = process.env) {
   const poolerCandidates = [
     env.SESSION_POOLER_URL,
@@ -47,7 +90,7 @@ export function resolveDatabaseUrl(env: Record<string, string | undefined> = pro
     );
   }
 
-  return connectionString;
+  return qualifyPoolerUser(connectionString, env);
 }
 
 function createPrismaClient() {

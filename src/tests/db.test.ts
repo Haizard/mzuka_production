@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveDatabaseUrl } from "../lib/db";
+import { findProjectRef, resolveDatabaseUrl } from "../lib/db";
 
 describe("resolveDatabaseUrl", () => {
   it("prefers DATABASE_URL when it is available", () => {
@@ -64,5 +64,48 @@ describe("resolveDatabaseUrl", () => {
     });
 
     expect(resolved).toBe("postgresql://session.example/db");
+  });
+
+  it("adds the project ref to a bare postgres user on the Supabase pooler", () => {
+    const resolved = resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://postgres:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+      SUPABASE_PROJECT_REF: "abcdefghijklmnopqrst",
+    });
+
+    expect(resolved).toBe(
+      "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+    );
+  });
+
+  it("takes the project ref from another Supabase URL", () => {
+    const resolved = resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://postgres:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+      NEXT_PUBLIC_SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+      DIRECT_URL: "postgresql://postgres:pw@db.abcdefghijklmnopqrst.supabase.co:5432/postgres",
+      NEXT_PUBLIC_SUPABASE_FALLBACK: "ignored",
+    });
+
+    expect(resolved).toBe(
+      "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+    );
+  });
+
+  it("does not change a pooler URL that already has a qualified user", () => {
+    const resolved = resolveDatabaseUrl({
+      DATABASE_URL: "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+      SUPABASE_PROJECT_REF: "zzzzzzzzzzzzzzzzzzzz",
+    });
+
+    expect(resolved).toBe(
+      "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+    );
+  });
+
+  it("reads the project ref from a pooler user name", () => {
+    expect(
+      findProjectRef({
+        X: "postgresql://postgres.abcdefghijklmnopqrst:pw@aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+      }),
+    ).toBe("abcdefghijklmnopqrst");
   });
 });

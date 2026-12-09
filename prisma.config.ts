@@ -9,6 +9,41 @@ function isSupabaseDirectHost(value: string) {
   }
 }
 
+function findProjectRef() {
+  const explicit = process.env.SUPABASE_PROJECT_REF;
+  if (explicit && /^[a-z0-9]{15,}$/i.test(explicit)) {
+    return explicit;
+  }
+
+  for (const value of Object.values(process.env)) {
+    if (!value) continue;
+    const pooler = value.match(/\/\/postgres\.([a-z0-9]{15,}):/i);
+    if (pooler) return pooler[1];
+    const direct = value.match(/@db\.([a-z0-9]{15,})\.supabase\.co/i);
+    if (direct) return direct[1];
+  }
+
+  return undefined;
+}
+
+function qualifyPoolerUser(connectionString: string) {
+  let url: URL;
+  try {
+    url = new URL(connectionString);
+  } catch {
+    return connectionString;
+  }
+
+  if (!/\.pooler\.supabase\.com$/i.test(url.hostname)) return connectionString;
+  if (url.username !== "postgres") return connectionString;
+
+  const ref = findProjectRef();
+  if (!ref) return connectionString;
+
+  url.username = `postgres.${ref}`;
+  return url.toString();
+}
+
 function resolveDatabaseUrl() {
   const poolerCandidates = [
     process.env.SESSION_POOLER_URL,
@@ -32,7 +67,7 @@ function resolveDatabaseUrl() {
     return value.startsWith("postgresql://") || value.startsWith("postgres://");
   });
 
-  return connectionString;
+  return connectionString ? qualifyPoolerUser(connectionString) : connectionString;
 }
 
 export default defineConfig({
