@@ -1142,7 +1142,9 @@ export const VideoEditPlanSchema = z.object({
       x: z.number().finite().min(0).max(1),
       y: z.number().finite().min(0).max(1),
     })).min(3).max(24).optional(),
-    path: z.string().trim().min(1).max(4000).optional(),
+    path: z.string().trim().min(1).max(4000)
+      .regex(/^[MmZzLlHhVvCcSsQqTtAa0-9+\-.,\s]*$/, "SVG path contains unsupported characters.")
+      .optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#000000"),
     opacity: z.number().finite().min(0).max(1).default(1),
     rotation: z.number().finite().min(-180).max(180).default(0),

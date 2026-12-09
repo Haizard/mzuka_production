@@ -278,6 +278,7 @@ interface EditPlan {
     width?: number;
     height?: number;
     points?: Array<{ x: number; y: number }>;
+    path?: string;
     color: string;
     opacity: number;
     rotation: number;
@@ -957,6 +958,40 @@ export default function AdminVideoEditorPage() {
         shapeIndex === index ? { ...shape, ...patch } : shape
       ),
     } : current);
+  };
+
+  const changeShapeKind = (
+    index: number,
+    kind: NonNullable<EditPlan["shapes"]>[number]["kind"]
+  ) => {
+    const shape = planRef.current?.shapes?.[index];
+    if (!shape) return;
+    const clamp = (value: number) => Math.max(0, Math.min(1, Number(value.toFixed(3))));
+    const x = shape.x ?? 0.1;
+    const y = shape.y ?? 0.1;
+    const width = shape.width ?? 0.4;
+    const height = shape.height ?? 0.14;
+    if (kind === "polygon") {
+      const points = shape.points && shape.points.length >= 3
+        ? shape.points
+        : [
+          { x, y },
+          { x: clamp(x + width), y },
+          { x: clamp(x + width), y: clamp(y + height) },
+          { x, y: clamp(y + height) },
+        ];
+      updateShape(index, { kind, points });
+      return;
+    }
+    if (kind === "path") {
+      updateShape(index, {
+        kind,
+        path: shape.path ??
+          `M ${x} ${y} L ${(x + width).toFixed(3)} ${y} L ${(x + width).toFixed(3)} ${(y + height).toFixed(3)} Z`,
+      });
+      return;
+    }
+    updateShape(index, { kind });
   };
 
   const addShape = () => {
@@ -3662,7 +3697,7 @@ export default function AdminVideoEditorPage() {
                             <div>
                               <h4 className="text-xs font-medium text-zinc-300">Shapes</h4>
                               <p className="mt-0.5 text-[10px] text-zinc-500">
-                                Rectangle and ellipse plates for lower thirds, bars and highlight blocks.
+                                Rectangle, ellipse, pen polygon and SVG path plates for lower thirds, bars and masks.
                               </p>
                             </div>
                             <button
@@ -3683,31 +3718,107 @@ export default function AdminVideoEditorPage() {
                                 <span>Kind</span>
                                 <select
                                   value={shape.kind}
-                                  onChange={(event) => updateShape(index, { kind: event.target.value as "rect" | "ellipse" })}
+                                  onChange={(event) => changeShapeKind(index, event.target.value as NonNullable<EditPlan["shapes"]>[number]["kind"])}
                                   aria-label={`Shape ${index + 1} kind`}
                                   className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-1 text-[10px] text-white"
                                 >
                                   <option value="rect">Rectangle</option>
                                   <option value="ellipse">Ellipse</option>
-                                                                     <option value="polygon">Polygon</option>
-                                   <option value="path">SVG path</option>
+                                  <option value="polygon">Polygon</option>
+                                  <option value="path">SVG path</option>
                                 </select>
                               </label>
-                              {(["x", "y", "width", "height"] as const).map((key) => (
-                                <label key={key} className="space-y-0.5 text-[9px] text-zinc-500">
-                                  <span>{key === "width" ? "Width" : key === "height" ? "Height" : key.toUpperCase()}</span>
+                              {shape.kind === "path" ? (
+                                <label className="space-y-0.5 text-[9px] text-zinc-500 sm:col-span-3 xl:col-span-4">
+                                  <span>Path data (M, L, C, Q, Z)</span>
                                   <input
-                                    type="number"
-                                    min={0}
-                                    max={1}
-                                    step={0.01}
-                                    value={shape[key]}
-                                    onChange={(event) => updateShape(index, { [key]: Number(event.target.value) } as Partial<NonNullable<EditPlan["shapes"]>[number]>)}
-                                    aria-label={`Shape ${index + 1} ${key}`}
-                                    className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                    type="text"
+                                    value={shape.path ?? ""}
+                                    onChange={(event) => updateShape(index, { path: event.target.value })}
+                                    aria-label={`Shape ${index + 1} path data`}
+                                    placeholder="M 0.1 0.1 L 0.5 0.1 L 0.3 0.4 Z"
+                                    className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 font-mono text-[10px] text-white"
                                   />
                                 </label>
-                              ))}
+                              ) : shape.kind === "polygon" ? (
+                                <div className="space-y-1 sm:col-span-3 xl:col-span-4">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[9px] text-zinc-500">Pen points</span>
+                                    <div className="flex gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const points = shape.points ?? [];
+                                          if (points.length >= 24) return;
+                                          const last = points[points.length - 1] ?? { x: 0.5, y: 0.5 };
+                                          updateShape(index, {
+                                            points: [...points, { x: Math.min(1, last.x + 0.1), y: last.y }],
+                                          });
+                                        }}
+                                        disabled={(shape.points ?? []).length >= 24}
+                                        className="rounded border border-zinc-700 px-1.5 py-0.5 text-[9px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                      >
+                                        Add point
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const points = shape.points ?? [];
+                                          if (points.length <= 3) return;
+                                          updateShape(index, { points: points.slice(0, -1) });
+                                        }}
+                                        disabled={(shape.points ?? []).length <= 3}
+                                        className="rounded border border-zinc-700 px-1.5 py-0.5 text-[9px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                      >
+                                        Remove last
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-2 gap-1">
+                                    {(shape.points ?? []).map((point, pointIndex) => (
+                                      <div key={pointIndex} className="flex items-center gap-1 text-[9px] text-zinc-500">
+                                        <span className="w-6">P{pointIndex + 1}</span>
+                                        {(["x", "y"] as const).map((axis) => (
+                                          <input
+                                            key={axis}
+                                            type="number"
+                                            min={0}
+                                            max={1}
+                                            step={0.01}
+                                            value={point[axis]}
+                                            aria-label={`Shape ${index + 1} point ${pointIndex + 1} ${axis}`}
+                                            onChange={(event) => {
+                                              const points = (shape.points ?? []).map((entry, entryIndex) =>
+                                                entryIndex === pointIndex
+                                                  ? { ...entry, [axis]: Number(event.target.value) }
+                                                  : entry
+                                              );
+                                              updateShape(index, { points });
+                                            }}
+                                            className="w-14 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-white"
+                                          />
+                                        ))}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ) : (
+                                (["x", "y", "width", "height"] as const).map((key) => (
+                                  <label key={key} className="space-y-0.5 text-[9px] text-zinc-500">
+                                    <span>{key === "width" ? "Width" : key === "height" ? "Height" : key.toUpperCase()}</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={1}
+                                      step={0.01}
+                                      value={shape[key]}
+                                      onChange={(event) => updateShape(index, { [key]: Number(event.target.value) } as Partial<NonNullable<EditPlan["shapes"]>[number]>)}
+                                      aria-label={`Shape ${index + 1} ${key}`}
+                                      className="w-full rounded border border-zinc-700 bg-zinc-950 px-1 py-1 text-[10px] text-white"
+                                    />
+                                  </label>
+                                ))
+                              )}
                               <label className="space-y-0.5 text-[9px] text-zinc-500">
                                 <span>Opacity</span>
                                 <input

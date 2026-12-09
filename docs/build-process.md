@@ -298,7 +298,7 @@ FilmCraft parity wave 11 (effect catalogue): the per-clip effect bin now holds 1
 
 FilmCraft parity wave 13 (pen tool lite): shapes now support a "polygon" kind with a 3-24 point list, rendered as an SVG polygon plate with rotation around its bounding box, alongside rect and ellipse. The shape.add command accepts polygons and shape.remove/marker.remove join the command registry.
 
-Still not ported at FilmCraft's depth: a true pen/bezier mask tool (shapes are rectangle and ellipse only, polygon is a straight-segment pen), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, the 30-transition set, wide import support (AV1/VP8/9, DNxHD, MXF, AVI, MPEG-2/TS, image sequences, camera RAW), hardware codecs, destination uploads, render caching, AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
+Still not ported at FilmCraft's depth: a full on-canvas pen tool with draggable bezier handles (shape points are typed or generated, not drawn with the mouse), custom mixer DSP plugins (the built-in reverb and delay are FFmpeg echo filters, not a plugin host), live trim while playing, the OpenType text/shape/pen engine, the 30-transition set, wide import support (AV1/VP8/9, DNxHD, MXF, AVI, MPEG-2/TS, image sequences, camera RAW), hardware codecs, destination uploads, render caching, AAF/OMF and timeline import, and the 650-command registry with CLI, JSON control channel and MCP server.
 
 The media bin's Source monitor streams video through an admin-protected route. Admins can explicitly generate a local storyboard to detect scene changes and draw an audio waveform; scene markers seek the source preview. This processing runs on the application server and does not send source media to an AI provider.
 
@@ -1164,3 +1164,15 @@ Completed the mixer bus surface.
 - Bus-to-bus output routing was already rendered in dependency order; the docs list now records that only custom DSP plugins remain.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 25 files / 294 tests passed. Verified in the browser: added an audio track and a mix bus, checked the bus Mute box and saw it stay on.
+
+## Pen shapes: polygons and SVG paths
+
+The shape model already stored `polygon` points and `path` data, but the editor only showed rectangle fields, so those kinds could not be built.
+
+- The kind selector now switches geometry. Rectangle and ellipse keep X/Y/width/height.
+- Polygon shows one X/Y row per pen point with **Add point** and **Remove last** (3 to 24 points). Switching to polygon seeds four points from the current box.
+- SVG path shows a path-data field (M, L, C, Q, Z). Switching to path seeds a closed rectangle path from the current box.
+- Path data is limited to path command characters, so a quote or markup cannot enter the SVG.
+- `shape.update` now accepts `kind`, `x`, `y`, `width`, `height`, `points` and `path`.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run` 26 files / 297 tests passed. The new `video-edit-bezier.test.ts` rasterizes a cubic and quadratic path to PNG with sharp, composites it in FFmpeg and decodes the result. In the browser I added a shape, switched it to polygon (4 seeded points, Add point worked), then to path (path field prefilled), and the draft saved.

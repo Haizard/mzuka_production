@@ -288,6 +288,18 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "Merge geometry or style changes into an existing shape plate.",
     z.object({
       index: z.number().int().min(0).max(7),
+      kind: z.enum(["rect", "ellipse", "polygon", "path"]).optional(),
+      x: z.number().finite().min(0).max(1).optional(),
+      y: z.number().finite().min(0).max(1).optional(),
+      width: z.number().finite().min(0.01).max(1).optional(),
+      height: z.number().finite().min(0.01).max(1).optional(),
+      points: z.array(z.object({
+        x: z.number().finite().min(0).max(1),
+        y: z.number().finite().min(0).max(1),
+      })).min(3).max(24).optional(),
+      path: z.string().trim().min(1).max(4000)
+        .regex(/^[MmZzLlHhVvCcSsQqTtAa0-9+\-.,\s]*$/, "SVG path contains unsupported characters.")
+        .optional(),
       color: HEX_COLOR.optional(),
       opacity: z.number().finite().min(0).max(1).optional(),
       rotation: z.number().finite().min(-180).max(180).optional(),

@@ -17,6 +17,56 @@ function run(name: string, params: unknown) {
 }
 
 describe("video edit commands", () => {
+  it("edits pen polygons and SVG paths", () => {
+    const added = run("shape.add", {
+      kind: "polygon",
+      points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.1 }, { x: 0.3, y: 0.4 }],
+      startSeconds: 0,
+      endSeconds: 1,
+    });
+    expect(added.shapes?.[0]?.points).toHaveLength(3);
+
+    const withCurve = applyVideoEditCommand(added, "shape.update", {
+      index: 0,
+      points: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.5, y: 0.1 },
+        { x: 0.5, y: 0.5 },
+        { x: 0.1, y: 0.5 },
+      ],
+    }, context);
+    expect(validateVideoEditPlan(withCurve, durations).shapes?.[0]?.points).toHaveLength(4);
+
+    const asPath = applyVideoEditCommand(withCurve, "shape.update", {
+      index: 0,
+      kind: "path",
+      path: "M 0.1 0.1 C 0.3 0.2 0.4 0.3 0.5 0.1 Z",
+    }, context);
+    expect(validateVideoEditPlan(asPath, durations).shapes?.[0]?.path).toContain("C 0.3");
+  });
+
+  it("rejects polygon and path geometry that cannot render", () => {
+    expect(() => run("shape.add", {
+      kind: "polygon",
+      points: [{ x: 0.1, y: 0.1 }, { x: 0.5, y: 0.1 }],
+      startSeconds: 0,
+      endSeconds: 1,
+    })).toThrow();
+
+    expect(() => validateVideoEditPlan({
+      ...base,
+      shapes: [{
+        kind: "path",
+        path: 'M 0 0 L 1 1" onload="alert(1)',
+        color: "#000000",
+        opacity: 1,
+        rotation: 0,
+        startSeconds: 0,
+        endSeconds: 1,
+      }],
+    }, durations)).toThrow(/unsupported characters/);
+  });
+
   it("publishes a self-describing catalogue", () => {
     expect(VIDEO_EDIT_COMMAND_NAMES).toEqual(expect.arrayContaining([
       "segment.split",
