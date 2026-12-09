@@ -44,6 +44,20 @@ function qualifyPoolerUser(connectionString: string) {
   return url.toString();
 }
 
+function cleanEnvValue(value: string | undefined) {
+  if (!value) return undefined;
+  let text = value.trim();
+  while (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith("`") && text.endsWith("`")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text || undefined;
+}
+
 function resolveDatabaseUrl() {
   const poolerCandidates = [
     process.env.SESSION_POOLER_URL,
@@ -59,7 +73,7 @@ function resolveDatabaseUrl() {
       ? [...poolerCandidates, ...directCandidates]
       : [...directCandidates, ...poolerCandidates];
 
-  const connectionString = candidates.find((value) => {
+  const connectionString = candidates.map(cleanEnvValue).find((value) => {
     if (!value) return false;
     if (/[\s"'`]/.test(value)) {
       return false;

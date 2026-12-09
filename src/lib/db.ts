@@ -60,6 +60,24 @@ export function qualifyPoolerUser(
   return url.toString();
 }
 
+/**
+ * Vercel keeps a value exactly as it was pasted. A value copied from a .env
+ * file often arrives with quotes around it, so remove them here.
+ */
+export function cleanEnvValue(value: string | undefined) {
+  if (!value) return undefined;
+  let text = value.trim();
+  while (
+    text.length >= 2 &&
+    ((text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith("`") && text.endsWith("`")))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  return text || undefined;
+}
+
 export function resolveDatabaseUrl(env: Record<string, string | undefined> = process.env) {
   const poolerCandidates = [
     env.SESSION_POOLER_URL,
@@ -76,7 +94,7 @@ export function resolveDatabaseUrl(env: Record<string, string | undefined> = pro
       ? [...poolerCandidates, ...directCandidates]
       : [...directCandidates, ...poolerCandidates];
 
-  const connectionString = candidates.find((value) => {
+  const connectionString = candidates.map(cleanEnvValue).find((value) => {
     if (!value) return false;
     if (/[\s"'`]/.test(value)) {
       return false;

@@ -1220,3 +1220,12 @@ Vercel showed `P1000` on `/login`: "Authentication failed ... credentials for `p
 - A correct URL, such as one from Supabase's Connect panel, is left unchanged.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/db.test.ts` 11 tests passed. Not verified on Vercel: the deploy still needs the correct database password in its environment variables.
+
+## Quoted env values and the database health check
+
+A value pasted into Vercel keeps its quote marks. The app rejected such a value and then failed to find any database URL.
+
+- `cleanEnvValue` in `src/lib/db.ts` (and the same helper in `prisma.config.ts`) now trims spaces and removes one or more matching quotes around a value before it is checked.
+- New route `GET /api/health/db` answers with the host, port, user, database and password length that the deployment uses, plus the number of users in the `User` table. It never returns the password. On failure it returns the error code and message, and any known problem with the URL.
+
+Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/db.test.ts` 14 tests passed. The route returned `ok: true`, host `aws-0-eu-west-1.pooler.supabase.com`, user `postgres.ffyawwrdgcqgwkmjuvya`, 22 users.
