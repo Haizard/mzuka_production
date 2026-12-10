@@ -1239,3 +1239,14 @@ The AI planner sometimes returned captions or overlays whose snapped end time sa
 - `src/lib/video-editor-storage.ts`: `copyFileToLocalMedia` now removes an existing destination before copying, so regenerating or retrying an edit no longer fails with `EEXIST`.
 
 Checks: `npx tsc --noEmit` exit 0; `npx vitest run src/tests/video-edit-plan.test.ts` 57 tests passed; `npx vitest run src/tests/gemini-video-edit.test.ts` 2 tests passed. Verified end to end: job `cmxgdjx0h000u2vflifskfu76` reached `AWAITING_REVIEW` at 100% progress with no error.
+
+## Access control on the health routes
+
+Both diagnostic routes were open to anyone. `/api/health/video-editor` returned job prompts, the signed-in user and a stack trace. `/api/health/db` returned the database host, user and the error text.
+
+- `src/app/api/health/db/route.ts` and `src/app/api/health/video-editor/route.ts` now call `getCurrentUser()` first. Only an approved account with the role `FOUNDER`, `ADMIN` or `STAFF` may read them. Every other caller gets `403` with `{"ok": false, "error": "Not allowed."}`.
+- The video editor route no longer returns a stack trace.
+- Removed the unused `cleanEnvValue` import in the database route.
+- Added `.playwright-mcp/` to `.gitignore`. It holds browser console logs from earlier debugging.
+
+Checks: `npx tsc --noEmit` exit 0. On a local dev server, an anonymous request got `403`. A signed-in `STAFF` account got `200` on both routes. A signed-in `CLIENT` account got `403` on both.

@@ -53,3 +53,5 @@ next-env.d.ts
 *.jpeg
 !public/**/*.jpeg
 !src/images/**/*.jpeg
+
+.playwright-mcp/

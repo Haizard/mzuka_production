@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { cleanEnvValue, prisma, resolveDatabaseUrl } from "@/lib/db";
+import { getCurrentUser } from "@/lib/auth";
+import { prisma, resolveDatabaseUrl } from "@/lib/db";
+
+const STAFF_ROLES = ["FOUNDER", "ADMIN", "STAFF"];
 
 const KNOWN_VARIABLES = [
   "DATABASE_URL",
@@ -14,9 +17,16 @@ const KNOWN_VARIABLES = [
 
 /**
  * Shows which database the deployment tries to reach, and whether the login
- * works. It never returns a password. Open /api/health/db on the deployment.
+ * works. It never returns a password. Only approved staff accounts may read
+ * it, because it shows host, user and error text.
  */
 export async function GET() {
+  const user = await getCurrentUser();
+
+  if (!user || !STAFF_ROLES.includes(user.role) || user.approvalStatus !== "APPROVED") {
+    return NextResponse.json({ ok: false, error: "Not allowed." }, { status: 403 });
+  }
+
   const present = KNOWN_VARIABLES.filter((name) => Boolean(process.env[name]));
 
   let connectionString: string;

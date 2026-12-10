@@ -2,12 +2,21 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
+const STAFF_ROLES = ["FOUNDER", "ADMIN", "STAFF"];
+
+/**
+ * Diagnostic route for the video editor. It stays in the app, but only staff
+ * accounts can read it. Everyone else gets 403, because the answer holds job
+ * prompts and user details.
+ */
 export async function GET() {
   const user = await getCurrentUser();
 
-  const auth = user
-    ? { id: user.id, role: user.role, staffRole: user.staffRole, approvalStatus: user.approvalStatus }
-    : null;
+  if (!user || !STAFF_ROLES.includes(user.role) || user.approvalStatus !== "APPROVED") {
+    return NextResponse.json({ ok: false, error: "Not allowed." }, { status: 403 });
+  }
+
+  const auth = { id: user.id, role: user.role, staffRole: user.staffRole, approvalStatus: user.approvalStatus };
 
   try {
     const [galleries, jobs] = await Promise.all([
@@ -52,7 +61,6 @@ export async function GET() {
         error: error instanceof Error ? error.message : String(error),
         code: (error as { code?: string }).code ?? null,
         name: error instanceof Error ? error.name : null,
-        stack: error instanceof Error ? error.stack?.split("\n").slice(0, 8) : null,
       },
       { status: 500 },
     );
