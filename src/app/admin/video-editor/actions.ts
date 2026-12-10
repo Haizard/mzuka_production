@@ -10,6 +10,9 @@ import {
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
+import { VideoEditQualityReportSchema } from "@/lib/video-edit-quality";
+import { isWhisperEnabled } from "@/lib/video-whisper";
+import { VIDEO_TRANSCRIPTION_MODELS, VideoTranscriptSchema } from "@/lib/video-transcript";
 import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-editor-storage";
 import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
 import { randomUUID } from "node:crypto";
@@ -23,6 +26,8 @@ const CreateJobSchema = z.object({
   aiProvider: z.enum(["BEDROCK", "GEMINI"]).optional(),
   visualUnderstanding: z.boolean().default(false),
   visualProvider: z.enum(["BEDROCK", "GEMINI"]).optional(),
+  whisperTranscription: z.boolean().default(false),
+  whisperModel: z.enum(VIDEO_TRANSCRIPTION_MODELS).default("base"),
   hasMusicTrack: z.boolean().default(false),
 }).superRefine((data, context) => {
   if (data.planningMode === "AI" && data.prompt.length < 10) {
@@ -118,6 +123,7 @@ export async function getVideoEditWorkspaceAction() {
 
   return {
     canApprove: canManageGalleries(user),
+    whisperAvailable: isWhisperEnabled(),
     aiProviders: {
       BEDROCK: isAiProviderConfigured("BEDROCK"),
       GEMINI: isAiProviderConfigured("GEMINI"),
@@ -171,6 +177,12 @@ export async function createVideoEditJobAction(input: unknown) {
       error: `${visualProvider === "GEMINI" ? "Gemini" : "Bedrock"} is not configured for video understanding.`,
     };
   }
+  if (parsed.data.whisperTranscription && !isWhisperEnabled()) {
+    return {
+      success: false as const,
+      error: "Local Whisper is disabled. Set VIDEO_EDITOR_WHISPER_ENABLED=true after configuring the video worker.",
+    };
+  }
 
   const videos = await prisma.mediaAsset.findMany({
     where: {
@@ -195,6 +207,8 @@ export async function createVideoEditJobAction(input: unknown) {
         planningMode: parsed.data.planningMode,
         visualUnderstanding: parsed.data.visualUnderstanding,
         visualProvider,
+        whisperTranscription: parsed.data.whisperTranscription,
+        whisperModel: parsed.data.whisperModel,
         outputStorageProvider: getVideoEditStorageProvider(),
         status: parsed.data.hasMusicTrack ? "AWAITING_UPLOAD" : "QUEUED",
       },
@@ -213,6 +227,8 @@ export async function createVideoEditJobAction(input: unknown) {
           planningMode: parsed.data.planningMode,
           visualUnderstanding: parsed.data.visualUnderstanding,
           visualProvider,
+          whisperTranscription: parsed.data.whisperTranscription,
+          whisperModel: parsed.data.whisperModel,
         },
       },
     });
@@ -406,6 +422,9 @@ export async function createVideoEditBatchAction(input: unknown) {
       visualUnderstanding: true,
       visualProvider: true,
       visualAnalysis: true,
+      whisperTranscription: true,
+      whisperModel: true,
+      transcript: true,
       sourceDurations: true,
       musicStorageProvider: true,
       musicKey: true,
@@ -461,6 +480,9 @@ export async function createVideoEditBatchAction(input: unknown) {
           visualUnderstanding: source.visualUnderstanding,
           visualProvider: source.visualProvider,
           visualAnalysis: source.visualAnalysis ?? undefined,
+          whisperTranscription: source.whisperTranscription,
+          whisperModel: source.whisperModel,
+          transcript: source.transcript ?? undefined,
           outputStorageProvider: source.outputStorageProvider,
           status: "QUEUED",
           plan,
@@ -556,6 +578,8 @@ export async function getVideoEditJobAction(jobId: string) {
       error: true,
       plan: true,
       visualAnalysis: true,
+      transcript: true,
+      qualityReport: true,
       planCheckpoints: true,
       sourceDurations: true,
       sourceAssetIds: true,
@@ -576,6 +600,18 @@ export async function getVideoEditJobAction(jobId: string) {
     : VideoVisualAnalysisSchema.safeParse(job.visualAnalysis);
   if (visualAnalysis && !visualAnalysis.success) {
     return { success: false as const, error: "Stored video analysis is invalid." };
+  }
+  const qualityReport = job.qualityReport === null
+    ? null
+    : VideoEditQualityReportSchema.safeParse(job.qualityReport);
+  if (qualityReport && !qualityReport.success) {
+    return { success: false as const, error: "Stored render quality report is invalid." };
+  }
+  const transcript = job.transcript === null
+    ? null
+    : VideoTranscriptSchema.safeParse(job.transcript);
+  if (transcript && !transcript.success) {
+    return { success: false as const, error: "Stored Whisper transcript is invalid." };
   }
 
   const sourceDurations = SourceDurationsSchema.safeParse(job.sourceDurations);
@@ -606,6 +642,8 @@ export async function getVideoEditJobAction(jobId: string) {
       error: job.error,
       plan: job.plan ? VideoEditPlanSchema.parse(job.plan) : null,
       visualAnalysis: visualAnalysis?.success ? visualAnalysis.data : null,
+      transcript: transcript?.success ? transcript.data : null,
+      qualityReport: qualityReport?.success ? qualityReport.data : null,
       checkpoints: checkpoints.data,
       sourceDurations: sourceDurations.success ? sourceDurations.data : null,
       sourceAssetIds: sourceAssetIds.success ? sourceAssetIds.data : null,
@@ -711,6 +749,9 @@ export async function createVideoEditRevisionAction(jobId: string) {
       visualUnderstanding: true,
       visualProvider: true,
       visualAnalysis: true,
+      whisperTranscription: true,
+      whisperModel: true,
+      transcript: true,
       outputStorageProvider: true,
       status: true,
       plan: true,
@@ -746,6 +787,9 @@ export async function createVideoEditRevisionAction(jobId: string) {
         visualUnderstanding: source.visualUnderstanding,
         visualProvider: source.visualProvider,
         visualAnalysis: source.visualAnalysis ?? undefined,
+        whisperTranscription: source.whisperTranscription,
+        whisperModel: source.whisperModel,
+        transcript: source.transcript ?? undefined,
         outputStorageProvider: source.outputStorageProvider,
         status: "AWAITING_PLAN_REVIEW",
         progress: 45,
@@ -798,6 +842,9 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
       visualUnderstanding: true,
       visualProvider: true,
       visualAnalysis: true,
+      whisperTranscription: true,
+      whisperModel: true,
+      transcript: true,
       outputStorageProvider: true,
       status: true,
       plan: true,
@@ -844,6 +891,9 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
         visualUnderstanding: source.visualUnderstanding,
         visualProvider: source.visualProvider,
         visualAnalysis: source.visualAnalysis ?? undefined,
+        whisperTranscription: source.whisperTranscription,
+        whisperModel: source.whisperModel,
+        transcript: source.transcript ?? undefined,
         outputStorageProvider: source.outputStorageProvider,
         status: "QUEUED",
         revisionContext: plan,

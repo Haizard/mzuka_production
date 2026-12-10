@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const VideoVisualAnalysisSchema = z.object({
   summary: z.string().trim().min(1).max(2000),
+  audioSummary: z.string().trim().max(2000).optional(),
   clips: z.array(z.object({
     clipNumber: z.number().int().min(1).max(5),
     summary: z.string().trim().min(1).max(800),
@@ -10,6 +11,18 @@ export const VideoVisualAnalysisSchema = z.object({
       endSeconds: z.number().finite().positive(),
       description: z.string().trim().min(1).max(400),
     }).strict()).max(12),
+    dialogue: z.array(z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      text: z.string().trim().min(1).max(500),
+      speaker: z.string().trim().min(1).max(80).optional(),
+    }).strict()).max(100).optional(),
+    audioHighlights: z.array(z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      kind: z.enum(["MUSIC", "BEAT", "SOUND", "SILENCE"]),
+      description: z.string().trim().min(1).max(300),
+    }).strict()).max(40).optional(),
   }).strict()).min(1).max(5),
 }).strict();
 
@@ -28,6 +41,16 @@ export function validateVideoVisualAnalysis(input: unknown, durations: number[])
     for (const highlight of clip.highlights) {
       if (highlight.endSeconds <= highlight.startSeconds || highlight.endSeconds > duration) {
         throw new Error(`The video analysis returned invalid timestamps for clip ${clip.clipNumber}.`);
+      }
+    }
+    for (const cue of clip.dialogue ?? []) {
+      if (cue.endSeconds <= cue.startSeconds || cue.endSeconds > duration) {
+        throw new Error(`The transcript returned invalid timestamps for clip ${clip.clipNumber}.`);
+      }
+    }
+    for (const cue of clip.audioHighlights ?? []) {
+      if (cue.endSeconds <= cue.startSeconds || cue.endSeconds > duration) {
+        throw new Error(`The audio analysis returned invalid timestamps for clip ${clip.clipNumber}.`);
       }
     }
   }

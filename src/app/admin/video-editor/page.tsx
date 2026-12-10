@@ -68,6 +68,7 @@ import {
   getMinimumSegmentDuration,
   getVideoEditDuration,
   getVideoEditOutputSize,
+  getVideoSegmentStartSeconds,
   parseCaptions,
   rollVideoEditCut,
   rollVideoEditLayer,
@@ -98,6 +99,8 @@ import {
   type ThreePointMode,
 } from "@/lib/video-edit-multitrack";
 import { parseTimelineFile } from "@/lib/video-edit-import";
+import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
+import { buildWhisperCaptionCues, type VideoTranscript } from "@/lib/video-transcript";
 import {
   buildEdl,
   buildFcpxml,
@@ -133,6 +136,7 @@ interface VideoEditJobSummary {
 
 interface VideoEditWorkspace {
   canApprove: boolean;
+  whisperAvailable: boolean;
   aiProviders: { BEDROCK: boolean; GEMINI: boolean };
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
@@ -305,6 +309,7 @@ interface VideoEditJobDetail {
   plan: EditPlan | null;
   visualAnalysis?: {
     summary: string;
+    audioSummary?: string;
     clips: Array<{
       clipNumber: number;
       summary: string;
@@ -313,8 +318,22 @@ interface VideoEditJobDetail {
         endSeconds: number;
         description: string;
       }>;
+      dialogue?: Array<{
+        startSeconds: number;
+        endSeconds: number;
+        text: string;
+        speaker?: string;
+      }>;
+      audioHighlights?: Array<{
+        startSeconds: number;
+        endSeconds: number;
+        kind: "MUSIC" | "BEAT" | "SOUND" | "SILENCE";
+        description: string;
+      }>;
     }>;
   } | null;
+  transcript?: VideoTranscript | null;
+  qualityReport?: VideoEditQualityReport | null;
   sourceDurations: number[] | null;
   sourceAssetIds: string[] | null;
   hasMusicTrack: boolean;
@@ -430,6 +449,8 @@ export default function AdminVideoEditorPage() {
   const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
   const [visualProvider, setVisualProvider] = useState<"BEDROCK" | "GEMINI">("GEMINI");
   const [useVisualUnderstanding, setUseVisualUnderstanding] = useState(false);
+  const [useWhisperTranscription, setUseWhisperTranscription] = useState(false);
+  const [whisperModel, setWhisperModel] = useState<"tiny" | "base" | "small">("base");
   const [prompt, setPrompt] = useState("");
   const [revisionPrompt, setRevisionPrompt] = useState("");
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -480,6 +501,7 @@ export default function AdminVideoEditorPage() {
   const [batchQualities, setBatchQualities] = useState<ExportQuality[]>([]);
   const [isBatching, setIsBatching] = useState(false);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [captionNotice, setCaptionNotice] = useState<string | null>(null);
   const [isControllingJob, setIsControllingJob] = useState(false);
   const planRef = useRef<EditPlan | null>(null);
   const programVideoRef = useRef<HTMLVideoElement>(null);
@@ -866,6 +888,8 @@ export default function AdminVideoEditorPage() {
         aiProvider: planningMode === "AI" ? aiProvider : undefined,
         visualUnderstanding: planningMode === "AI" && useVisualUnderstanding,
         visualProvider: planningMode === "AI" && useVisualUnderstanding ? visualProvider : undefined,
+        whisperTranscription: useWhisperTranscription,
+        whisperModel,
         hasMusicTrack: Boolean(selectedMusicFile),
       });
       if (!result.success) {
@@ -891,6 +915,7 @@ export default function AdminVideoEditorPage() {
       });
       setPrompt("");
       setUseVisualUnderstanding(false);
+      setUseWhisperTranscription(false);
       if (selectedMusicFile) {
         const uploaded = await uploadMusicFile(result.jobId, selectedMusicFile);
         if (!uploaded) return;
@@ -1164,6 +1189,97 @@ export default function AdminVideoEditorPage() {
     const captions = (mode === "replace" ? parsed : [...(current.captions ?? []), ...parsed])
       .slice(0, 200);
     updatePlanDraft({ ...current, captions });
+    setPageError(null);
+  };
+
+  const addAnalyzedDialogueCaptions = () => {
+    const current = planRef.current;
+    const analysis = jobDetail?.visualAnalysis;
+    if (!current || !analysis) return;
+
+    const duration = getVideoEditDuration(current);
+    const existing = current.captions ?? [];
+    const generated: NonNullable<EditPlan["captions"]> = [];
+    let skipped = 0;
+
+    current.segments.forEach((segment, segmentIndex) => {
+      const sourceDialogue = analysis.clips.find((clip) => clip.clipNumber === segment.clipNumber)?.dialogue ?? [];
+      const timelineStart = getVideoSegmentStartSeconds(current, segmentIndex);
+      for (const cue of sourceDialogue) {
+        const sourceStart = Math.max(cue.startSeconds, segment.startSeconds);
+        const sourceEnd = Math.min(cue.endSeconds, segment.endSeconds);
+        if (sourceEnd - sourceStart < 0.08) continue;
+
+        const startSeconds = snapSecondsToFrame(
+          Math.max(0, timelineStart + (sourceStart - segment.startSeconds) / segment.speed),
+          current.frameRate,
+        );
+        const endSeconds = snapSecondsToFrame(
+          Math.min(duration, timelineStart + (sourceEnd - segment.startSeconds) / segment.speed),
+          current.frameRate,
+        );
+        const text = cue.text.trim();
+        if (!text || text.length > 200 || endSeconds <= startSeconds) {
+          skipped += 1;
+          continue;
+        }
+
+        const overlaps = [...existing, ...generated].some((caption) =>
+          startSeconds < caption.endSeconds && endSeconds > caption.startSeconds
+        );
+        if (overlaps) {
+          skipped += 1;
+          continue;
+        }
+        generated.push({ startSeconds, endSeconds, text });
+      }
+    });
+
+    const captions = [...existing, ...generated]
+      .sort((left, right) => left.startSeconds - right.startSeconds)
+      .slice(0, 200);
+    const capped = Math.max(0, existing.length + generated.length - captions.length);
+    updatePlanDraft({ ...current, captions });
+    setCaptionNotice(
+      generated.length > 0
+        ? `Added ${generated.length} dialogue caption${generated.length === 1 ? "" : "s"}${skipped + capped > 0 ? `; skipped ${skipped + capped} overlapping, long, or over-limit cue${skipped + capped === 1 ? "" : "s"}` : ""}. Review the text and timings below.`
+        : "No dialogue captions could be added without overlapping existing cues. Remove or adjust the conflicting captions and try again.",
+    );
+    setPageError(null);
+  };
+
+  const addWhisperTranscriptCaptions = () => {
+    const current = planRef.current;
+    const transcript = jobDetail?.transcript;
+    if (!current || !transcript) return;
+    const existing = current.captions ?? [];
+    const candidates = buildWhisperCaptionCues(current, transcript);
+    const additions: NonNullable<EditPlan["captions"]> = [];
+    let skipped = 0;
+    for (const cue of candidates) {
+      if ([...existing, ...additions].some((caption) =>
+        cue.startSeconds < caption.endSeconds && cue.endSeconds > caption.startSeconds
+      )) {
+        skipped += 1;
+        continue;
+      }
+      if (existing.length + additions.length >= 200) {
+        skipped += 1;
+        continue;
+      }
+      additions.push(cue);
+    }
+    if (additions.length === 0) {
+      setCaptionNotice("No Whisper captions could be added. Check for existing caption overlaps or an empty transcript.");
+      return;
+    }
+    updatePlanDraft({
+      ...current,
+      captions: [...existing, ...additions].sort((left, right) => left.startSeconds - right.startSeconds),
+    });
+    setCaptionNotice(
+      `Added ${additions.length} Whisper caption${additions.length === 1 ? "" : "s"}${skipped > 0 ? `; skipped ${skipped} overlapping or over-limit cue${skipped === 1 ? "" : "s"}` : ""}. Review and edit the text and timings below.`,
+    );
     setPageError(null);
   };
 
@@ -2144,14 +2260,28 @@ export default function AdminVideoEditorPage() {
     }
   };
 
-  const handleAiRevision = async () => {
+  const buildReviewRevisionPrompt = () => {
+    const review = jobDetail?.qualityReport?.editorialReview;
+    if (!review) return null;
+    const notes = review.issues.map((issue) => {
+      const timing = issue.startSeconds === undefined
+        ? ""
+        : `At ${formatTime(issue.startSeconds)}${issue.endSeconds === undefined ? "" : `–${formatTime(issue.endSeconds)}`}: `;
+      return `- ${timing}${issue.description}`;
+    });
+    return `Revise the video using these advisory review notes. Fix likely defects while preserving the current creative direction and all choices not mentioned. Review the new render before approval.\n\n${review.summary}\n${notes.join("\n")}`.slice(0, 2000);
+  };
+
+  const handleAiRevision = async (promptOverride?: string) => {
     if (!activeJobId) return;
+    const prompt = (promptOverride ?? revisionPrompt).trim();
+    if (prompt.length < 10) return;
     setIsAiRevising(true);
     setPageError(null);
     try {
       const result = await createAiVideoEditRevisionAction({
         jobId: activeJobId,
-        prompt: revisionPrompt,
+        prompt,
         aiProvider,
       });
       if (!result.success) {
@@ -2520,9 +2650,9 @@ export default function AdminVideoEditorPage() {
                   className="mt-1 accent-amber-500"
                 />
                 <span>
-                  Analyze the selected videos with AI
+                  Analyze picture, dialogue, and sound with AI
                   <span className="mt-1 block text-xs text-zinc-400">
-                    Sends the full video files, including audio, to the selected provider. The analysis is used to guide the edit plan.
+                    Sends the full source videos and rendered preview, including audio, to the selected provider. It returns timestamped dialogue, visual highlights, music cues, and an advisory review. Provider use may incur charges.
                   </span>
                 </span>
               </label>
@@ -2552,6 +2682,47 @@ export default function AdminVideoEditorPage() {
               )}
             </div>
           )}
+
+          <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+            <label className={`flex items-start gap-2 text-sm ${workspace?.whisperAvailable ? "text-zinc-200" : "text-zinc-500"}`}>
+              <input
+                type="checkbox"
+                checked={useWhisperTranscription}
+                disabled={!workspace?.whisperAvailable}
+                onChange={(event) => setUseWhisperTranscription(event.target.checked)}
+                className="mt-1 accent-amber-500"
+              />
+              <span>
+                Local word-level transcription (Whisper)
+                <span className="mt-1 block text-xs text-zinc-400">
+                  Runs on the video worker and stores word timings for editable captions. Source audio is not sent to a speech provider.
+                </span>
+              </span>
+            </label>
+            {!workspace?.whisperAvailable ? (
+              <p className="text-xs text-amber-200">
+                Install openai-whisper on the video worker and set VIDEO_EDITOR_WHISPER_ENABLED=true on the app to enable this option.
+              </p>
+            ) : useWhisperTranscription ? (
+              <label className="block space-y-1 text-xs text-zinc-400">
+                <span>Whisper model</span>
+                <select
+                  value={whisperModel}
+                  onChange={(event) => {
+                    if (event.target.value === "tiny" || event.target.value === "base" || event.target.value === "small") {
+                      setWhisperModel(event.target.value);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
+                >
+                  <option value="tiny">Tiny · fastest, lowest memory</option>
+                  <option value="base">Base · balanced</option>
+                  <option value="small">Small · higher accuracy, more memory</option>
+                </select>
+                <span className="block">The first run downloads the selected model if it is not cached.</span>
+              </label>
+            ) : null}
+          </div>
 
           <label className="block space-y-2 text-sm">
             <span className="flex items-center gap-2 text-zinc-300">
@@ -2807,10 +2978,57 @@ export default function AdminVideoEditorPage() {
                 </div>
               )}
 
+              {jobDetail.qualityReport && (
+                <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="font-medium text-white">Automatic render checks</h3>
+                    <span className={`rounded-full px-2 py-1 text-[10px] uppercase tracking-wider ${jobDetail.qualityReport.overall === "PASS" ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"}`}>
+                      {jobDetail.qualityReport.overall === "PASS" ? "Passed" : "Review flags"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-500">Technical checks only; watch the preview for pacing, framing, and creative quality.</p>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {jobDetail.qualityReport.checks.map((check) => (
+                      <div key={check.label} className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
+                        <div className="flex items-center gap-2 text-xs text-zinc-200">
+                          <span className={check.status === "PASS" ? "text-emerald-400" : "text-amber-400"}>{check.status === "PASS" ? "✓" : "!"}</span>
+                          {check.label}
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{check.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                  {jobDetail.qualityReport.reviewNotice && (
+                    <p className="rounded border border-amber-900/70 bg-amber-950/30 p-2.5 text-xs text-amber-200">{jobDetail.qualityReport.reviewNotice}</p>
+                  )}
+                  {jobDetail.qualityReport.editorialReview && (
+                    <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-3">
+                      <h4 className="text-xs font-medium text-zinc-200">AI editorial notes · advisory</h4>
+                      <p className="text-xs text-zinc-400">{jobDetail.qualityReport.editorialReview.summary}</p>
+                      {jobDetail.qualityReport.editorialReview.issues.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {jobDetail.qualityReport.editorialReview.issues.map((issue, index) => (
+                            <p key={`${issue.category}-${index}`} className={`text-xs ${issue.severity === "CHECK" ? "text-amber-200" : "text-zinc-400"}`}>
+                              {issue.startSeconds !== undefined ? `${formatTime(issue.startSeconds)}${issue.endSeconds !== undefined ? `–${formatTime(issue.endSeconds)}` : ""} · ` : ""}
+                              {issue.severity === "CHECK" ? "Check" : "Note"} · {issue.category.toLowerCase()} · {issue.description}
+                            </p>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-emerald-300">No specific issues flagged. Please still review the video yourself.</p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
+
               {jobDetail.visualAnalysis && (
                 <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-                  <h3 className="font-medium text-white">AI video understanding</h3>
+                  <h3 className="font-medium text-white">AI footage and audio analysis</h3>
                   <p className="text-sm text-zinc-300">{jobDetail.visualAnalysis.summary}</p>
+                  {jobDetail.visualAnalysis.audioSummary && (
+                    <p className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-400">Sound: {jobDetail.visualAnalysis.audioSummary}</p>
+                  )}
                   <div className="space-y-3">
                     {jobDetail.visualAnalysis.clips.map((clip) => (
                       <div key={clip.clipNumber} className="space-y-1.5">
@@ -2820,7 +3038,49 @@ export default function AdminVideoEditorPage() {
                             {formatTime(highlight.startSeconds)}–{formatTime(highlight.endSeconds)} · {highlight.description}
                           </p>
                         ))}
+                        {(clip.dialogue ?? []).map((cue, index) => (
+                          <p key={`dialogue-${cue.startSeconds}-${index}`} className="pl-3 text-xs text-sky-200">
+                            {formatTime(cue.startSeconds)}–{formatTime(cue.endSeconds)} · {cue.speaker ? `${cue.speaker}: ` : ""}{cue.text}
+                          </p>
+                        ))}
+                        {(clip.audioHighlights ?? []).map((cue, index) => (
+                          <p key={`audio-${cue.startSeconds}-${index}`} className="pl-3 text-xs text-violet-300">
+                            {formatTime(cue.startSeconds)}–{formatTime(cue.endSeconds)} · {cue.kind.toLowerCase()} · {cue.description}
+                          </p>
+                        ))}
                       </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {jobDetail.transcript && (
+                <section className="space-y-2 rounded-lg border border-violet-900/60 bg-violet-950/20 p-4">
+                  <h3 className="font-medium text-violet-100">Local Whisper transcript · {jobDetail.transcript.model}</h3>
+                  <p className="text-xs text-violet-200/80">
+                    {jobDetail.transcript.clips.map((clip) =>
+                      `Clip ${clip.clipNumber}: ${clip.words.length.toLocaleString()} words · ${clip.language}`
+                    ).join("  ·  ")}
+                  </p>
+                  <div className="space-y-2">
+                    {jobDetail.transcript.clips.map((clip) => (
+                      <details key={clip.clipNumber} className="rounded border border-violet-900/40 bg-black/20 p-2">
+                        <summary className="cursor-pointer text-xs text-zinc-300">Review word timings · Clip {clip.clipNumber}</summary>
+                        <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1">
+                          {clip.words.slice(0, 400).map((word, index) => (
+                            <span
+                              key={`${word.startSeconds}-${index}`}
+                              title={`${formatTime(word.startSeconds)}–${formatTime(word.endSeconds)}${word.confidence === undefined ? "" : ` · confidence ${Math.round(word.confidence * 100)}%`}`}
+                              className="text-[11px] text-violet-100"
+                            >
+                              <span className="mr-1 font-mono text-[9px] text-zinc-500">{formatTime(word.startSeconds)}</span>{word.text}
+                            </span>
+                          ))}
+                        </div>
+                        {clip.words.length > 400 && (
+                          <p className="mt-2 text-[10px] text-zinc-500">Showing the first 400 of {clip.words.length.toLocaleString()} words. Caption generation uses the full transcript.</p>
+                        )}
+                      </details>
                     ))}
                   </div>
                 </section>
@@ -4261,6 +4521,26 @@ export default function AdminVideoEditorPage() {
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2">
+                            {jobDetail.visualAnalysis?.clips.some((clip) => (clip.dialogue?.length ?? 0) > 0) && (
+                              <button
+                                type="button"
+                                onClick={addAnalyzedDialogueCaptions}
+                                disabled={(editedPlan.captions?.length ?? 0) >= 200}
+                                className="rounded border border-sky-800 bg-sky-950/40 px-2 py-1.5 text-xs text-sky-200 hover:bg-sky-900/50 disabled:opacity-40"
+                              >
+                                Add analyzed dialogue
+                              </button>
+                            )}
+                            {jobDetail.transcript && (
+                              <button
+                                type="button"
+                                onClick={addWhisperTranscriptCaptions}
+                                disabled={(editedPlan.captions?.length ?? 0) >= 200}
+                                className="rounded border border-violet-800 bg-violet-950/40 px-2 py-1.5 text-xs text-violet-200 hover:bg-violet-900/50 disabled:opacity-40"
+                              >
+                                Build captions from Whisper words
+                              </button>
+                            )}
                             <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">
                               <Upload className="h-3.5 w-3.5" /> Import file
                               <input
@@ -4293,6 +4573,9 @@ export default function AdminVideoEditorPage() {
                             </button>
                           </div>
                         </div>
+                        {captionNotice && (
+                          <p role="status" className="text-xs text-sky-200">{captionNotice}</p>
+                        )}
                         <textarea
                           value={captionDraft}
                           onChange={(event) => setCaptionDraft(event.target.value)}
@@ -5042,6 +5325,30 @@ export default function AdminVideoEditorPage() {
 
               {jobDetail.status === "AWAITING_REVIEW" && (
                 <div className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+                  {(jobDetail.qualityReport?.editorialReview?.issues.length ?? 0) > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setRevisionPrompt(buildReviewRevisionPrompt() ?? "")}
+                        className="rounded border border-sky-800 bg-sky-950/40 px-2.5 py-1.5 text-xs text-sky-200 hover:bg-sky-900/50"
+                      >
+                        Draft revision from AI review notes
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prompt = buildReviewRevisionPrompt();
+                          if (prompt) void handleAiRevision(prompt);
+                        }}
+                        title="Queues a new revision from these notes. The new render still requires review before approval."
+                        disabled={isAiRevising || !workspace?.aiProviders[aiProvider]}
+                        className="inline-flex items-center gap-1.5 rounded border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-xs text-amber-200 hover:bg-amber-900/50 disabled:opacity-40"
+                      >
+                        {isAiRevising ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                        Create revision from notes
+                      </button>
+                    </>
+                  )}
                   <label className="block space-y-2 text-sm">
                     <span className="text-zinc-300">Ask AI for a revision</span>
                     <textarea
@@ -5056,7 +5363,7 @@ export default function AdminVideoEditorPage() {
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      onClick={handleAiRevision}
+                      onClick={() => void handleAiRevision()}
                       disabled={isAiRevising || revisionPrompt.trim().length < 10 || !workspace?.aiProviders[aiProvider]}
                       className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-400 disabled:opacity-50"
                     >

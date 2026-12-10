@@ -345,6 +345,10 @@ model VideoEditJob {
   visualUnderstanding   Boolean               @default(false)
   visualProvider        VideoEditAiProvider?
   visualAnalysis        Json?
+  whisperTranscription  Boolean               @default(false)
+  whisperModel          String                @default("base")
+  transcript            Json?
+  qualityReport         Json?
   outputStorageProvider MediaStorageProvider  @default(S3)
   status                VideoEditJobStatus    @default(QUEUED)
   progress              Int                   @default(0)
