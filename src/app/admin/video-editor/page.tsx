@@ -24,6 +24,7 @@ import {
 import {
   approveVideoEditAction,
   createAiVideoEditRevisionAction,
+  createVideoGenerationJobAction,
   createVideoEditBatchAction,
   createVideoEditJobAction,
   createVideoEditRevisionAction,
@@ -35,6 +36,7 @@ import {
   saveVideoEditPlanCheckpointAction,
   saveVideoEditPlanDraftAction,
   submitVideoEditPlanAction,
+  translateVideoCaptionsAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -80,6 +82,7 @@ import {
   type VideoEditAudioInsert,
   type VideoEditBlendMode,
   type VideoEditCodec,
+  type VideoEditCaptionStyle,
   type VideoEditEffect,
   type VideoEditGrade,
   type VideoEditMotion,
@@ -100,7 +103,7 @@ import {
 } from "@/lib/video-edit-multitrack";
 import { parseTimelineFile } from "@/lib/video-edit-import";
 import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
-import { buildWhisperCaptionCues, type VideoTranscript } from "@/lib/video-transcript";
+import { buildWhisperCaptionCues, findSpeechBoundaryIssues, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
 import {
   buildEdl,
   buildFcpxml,
@@ -134,12 +137,27 @@ interface VideoEditJobSummary {
   createdAt: string;
 }
 
+interface VideoGenerationJobSummary {
+  id: string;
+  galleryId: string;
+  videoEditJobId: string | null;
+  galleryTitle: string;
+  prompt: string;
+  status: "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED";
+  progress: number;
+  error: string | null;
+  mediaAssetId: string | null;
+  createdAt: string;
+}
+
 interface VideoEditWorkspace {
   canApprove: boolean;
   whisperAvailable: boolean;
+  videoGenerationAvailable: boolean;
   aiProviders: { BEDROCK: boolean; GEMINI: boolean };
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
+  generatedShots: VideoGenerationJobSummary[];
 }
 
 type EditTrackClip = {
@@ -217,7 +235,9 @@ interface EditPlan {
     startSeconds: number;
     endSeconds: number;
     text: string;
+    speaker?: string;
   }>;
+  captionStyle?: VideoEditCaptionStyle;
   audioChain?: {
     highpassHz?: number;
     lowpassHz?: number;
@@ -303,6 +323,7 @@ interface EditPlan {
 
 interface VideoEditJobDetail {
   id: string;
+  galleryId?: string;
   status: string;
   progress: number;
   error: string | null;
@@ -317,6 +338,14 @@ interface VideoEditJobDetail {
         startSeconds: number;
         endSeconds: number;
         description: string;
+      }>;
+      shots?: Array<{
+        startSeconds: number;
+        endSeconds: number;
+        shotType: string;
+        cameraMovement: string;
+        subjectDescription: string;
+        confidence: number;
       }>;
       dialogue?: Array<{
         startSeconds: number;
@@ -453,6 +482,11 @@ export default function AdminVideoEditorPage() {
   const [whisperModel, setWhisperModel] = useState<"tiny" | "base" | "small">("base");
   const [prompt, setPrompt] = useState("");
   const [revisionPrompt, setRevisionPrompt] = useState("");
+  const [generationPrompt, setGenerationPrompt] = useState("");
+  const [generationDuration, setGenerationDuration] = useState(6);
+  const [generationAspectRatio, setGenerationAspectRatio] = useState<"16:9" | "9:16">("16:9");
+  const [isGeneratingShot, setIsGeneratingShot] = useState(false);
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
   const [editedPlan, setEditedPlan] = useState<EditPlan | null>(null);
@@ -502,6 +536,8 @@ export default function AdminVideoEditorPage() {
   const [isBatching, setIsBatching] = useState(false);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [captionNotice, setCaptionNotice] = useState<string | null>(null);
+  const [captionTargetLanguage, setCaptionTargetLanguage] = useState("Swahili");
+  const [isTranslatingCaptions, setIsTranslatingCaptions] = useState(false);
   const [isControllingJob, setIsControllingJob] = useState(false);
   const planRef = useRef<EditPlan | null>(null);
   const programVideoRef = useRef<HTMLVideoElement>(null);
@@ -685,6 +721,34 @@ export default function AdminVideoEditorPage() {
   }, [loadWorkspace]);
 
   useEffect(() => {
+    if (!workspace?.generatedShots.some((shot) => shot.status === "QUEUED" || shot.status === "PROCESSING")) return;
+    const timer = setTimeout(() => void loadWorkspace(), 5_000);
+    return () => clearTimeout(timer);
+  }, [workspace?.generatedShots, loadWorkspace]);
+
+  useEffect(() => {
+    const attachedShotReady = workspace?.generatedShots.some((shot) =>
+      shot.status === "COMPLETED"
+      && shot.videoEditJobId === activeJobId
+      && shot.mediaAssetId
+      && !jobDetail?.sourceAssetIds?.includes(shot.mediaAssetId)
+    );
+    if (!activeJobId || jobDetail?.status !== "AWAITING_PLAN_REVIEW" || !attachedShotReady) return;
+    let active = true;
+    void getVideoEditJobAction(activeJobId).then((result) => {
+      if (!active || !result.success) return;
+      setJobDetail((current) => current ? {
+        ...current,
+        sourceAssetIds: result.job.sourceAssetIds,
+        sourceDurations: result.job.sourceDurations,
+      } : current);
+    }).catch((error: unknown) => {
+      if (active) setPageError(error instanceof Error ? error.message : "Could not refresh generated source clips.");
+    });
+    return () => { active = false; };
+  }, [activeJobId, jobDetail?.sourceAssetIds, jobDetail?.status, workspace?.generatedShots]);
+
+  useEffect(() => {
     if (jobDetail?.status !== "AWAITING_PLAN_REVIEW" || !activeJobId || !editedPlan) return;
     const serialized = JSON.stringify(editedPlan);
     if (serialized === lastSavedPlanRef.current) return;
@@ -750,6 +814,12 @@ export default function AdminVideoEditorPage() {
   }, [activeJobId, jobDetail?.status, loadWorkspace, resetPlanDraft]);
 
   const selectedGallery = workspace?.galleries.find((gallery) => gallery.id === selectedGalleryId);
+  const attachGeneratedShotToCurrentDraft = Boolean(
+    activeJobId
+    && jobDetail?.status === "AWAITING_PLAN_REVIEW"
+    && jobDetail.galleryId === selectedGalleryId
+    && (jobDetail.sourceAssetIds?.length ?? 0) < 5
+  );
   const activeSourceVideo = selectedGallery?.videos.find((video) => video.id === activeSourceAssetId)
     ?? selectedGallery?.videos[0]
     ?? null;
@@ -758,6 +828,45 @@ export default function AdminVideoEditorPage() {
     setSelectedGalleryId(galleryId);
     setSelectedVideoIds([]);
     setActiveSourceAssetId(null);
+  };
+
+  const handleGenerateShot = async () => {
+    if (!selectedGalleryId) return;
+    setIsGeneratingShot(true);
+    setPageError(null);
+    setGenerationNotice(null);
+    try {
+      const result = await createVideoGenerationJobAction({
+        galleryId: selectedGalleryId,
+        ...(attachGeneratedShotToCurrentDraft && activeJobId ? { videoEditJobId: activeJobId } : {}),
+        prompt: generationPrompt,
+        durationSeconds: generationDuration,
+        aspectRatio: generationAspectRatio,
+      });
+      if (!result.success) {
+        setPageError(result.error);
+        return;
+      }
+      setGenerationPrompt("");
+      setGenerationNotice(attachGeneratedShotToCurrentDraft
+        ? "Shot queued. It will be added to the open draft as another source when generation finishes."
+        : "Shot queued. It will appear in this gallery when generation finishes.");
+      await loadWorkspace();
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not queue the generated shot.");
+    } finally {
+      setIsGeneratingShot(false);
+    }
+  };
+
+  const handleAddGeneratedShotAsSource = (shot: VideoGenerationJobSummary) => {
+    if (!shot.mediaAssetId) return;
+    handleGalleryChange(shot.galleryId);
+    setSelectedVideoIds([shot.mediaAssetId]);
+    setActiveSourceAssetId(shot.mediaAssetId);
+    setPlanningMode("AI");
+    setPrompt("Build a polished short edit using this AI-generated shot. Preserve its original motion and sound, and add an intentional opening and ending.");
+    setGenerationNotice("Generated shot selected as the source for a new edit.");
   };
 
   const handleDirectUpload = async (file: File) => {
@@ -1231,7 +1340,7 @@ export default function AdminVideoEditorPage() {
           skipped += 1;
           continue;
         }
-        generated.push({ startSeconds, endSeconds, text });
+        generated.push({ startSeconds, endSeconds, text, ...(cue.speaker ? { speaker: cue.speaker } : {}) });
       }
     });
 
@@ -1300,6 +1409,43 @@ export default function AdminVideoEditorPage() {
       ...current,
       captions: (current.captions ?? []).filter((_, captionIndex) => captionIndex !== index),
     } : current);
+  };
+
+  const translateCaptions = async () => {
+    const current = planRef.current;
+    if (!current?.captions?.length) return;
+    setIsTranslatingCaptions(true);
+    setPageError(null);
+    try {
+      const result = await translateVideoCaptionsAction({
+        captions: current.captions,
+        targetLanguage: captionTargetLanguage,
+        aiProvider,
+      });
+      if (!result.success) {
+        setPageError(result.error);
+        return;
+      }
+      updatePlanDraft((draft) => draft ? { ...draft, captions: result.captions } : draft);
+      setCaptionNotice(`Translated ${result.captions.length} cues into ${captionTargetLanguage}. Review the wording and timings before rendering.`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not translate these captions.");
+    } finally {
+      setIsTranslatingCaptions(false);
+    }
+  };
+
+  const repairTranscriptCuts = () => {
+    const current = planRef.current;
+    const transcript = jobDetail?.transcript;
+    if (!current || !transcript) return;
+    const before = findSpeechBoundaryIssues(current, transcript).length;
+    const repaired = repairSpeechBoundaries(current, transcript);
+    const after = findSpeechBoundaryIssues(repaired, transcript).length;
+    updatePlanDraft(repaired);
+    setCaptionNotice(after < before
+      ? `Moved ${before - after} cut${before - after === 1 ? "" : "s"} to a word boundary. Review the new trim points before rendering.`
+      : "No speech cut could be repaired without creating a too-short clip.");
   };
 
   const handleSlipSegment = (index: number, deltaSeconds: number) => {
@@ -2557,6 +2703,53 @@ export default function AdminVideoEditorPage() {
             )}
           </div>
 
+          <section className="space-y-2 border-t border-zinc-700 pt-3" aria-label="AI generated video shots">
+            <div>
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">Generate a replacement shot</h3>
+              <p className="mt-1 text-[10px] text-zinc-500">Creates a new MP4 in the selected gallery. Generation uses the paid Gemini video API and may incur provider charges.</p>
+            </div>
+            <textarea
+              value={generationPrompt}
+              onChange={(event) => setGenerationPrompt(event.target.value)}
+              maxLength={4000}
+              rows={3}
+              placeholder="Describe the shot, subject, movement, lighting, and style. Avoid text that should appear inside the video."
+              aria-label="Generated shot prompt"
+              className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600"
+            />
+            <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+              <label className="space-y-1 text-[10px] text-zinc-400">
+                <span>Duration</span>
+                <select value={generationDuration} onChange={(event) => setGenerationDuration(Number(event.target.value))} className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                  {[3, 5, 6, 8, 10, 12, 15].map((seconds) => <option key={seconds} value={seconds}>{seconds} seconds</option>)}
+                </select>
+              </label>
+              <label className="space-y-1 text-[10px] text-zinc-400">
+                <span>Format</span>
+                <select value={generationAspectRatio} onChange={(event) => setGenerationAspectRatio(event.target.value as "16:9" | "9:16")} className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                  <option value="16:9">Landscape</option><option value="9:16">Portrait</option>
+                </select>
+              </label>
+              <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || generationPrompt.trim().length < 10 || isGeneratingShot} className="inline-flex items-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
+                {isGeneratingShot ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                {isGeneratingShot ? "Queueing…" : "Generate shot"}
+              </button>
+            </div>
+            {!workspace?.videoGenerationAvailable && <p className="text-[10px] text-amber-300">Set GEMINI_API_KEY for the app and worker to enable video generation.</p>}
+            {generationNotice && <p role="status" className="text-[10px] text-sky-200">{generationNotice}</p>}
+            {workspace?.generatedShots.slice(0, 6).map((shot) => (
+              <div key={shot.id} className="space-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2">
+                <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <span className="font-medium text-zinc-200">{shot.status === "COMPLETED" ? "Ready" : shot.status === "FAILED" ? "Failed" : `${shot.status.toLowerCase()} · ${shot.progress}%`}</span>
+                  <span className="truncate text-zinc-500">{shot.galleryTitle}</span>
+                </div>
+                <p className="line-clamp-2 text-[10px] text-zinc-500">{shot.prompt}</p>
+                {shot.error && <p className="text-[10px] text-red-300">{shot.error}</p>}
+                {shot.mediaAssetId && <button type="button" onClick={() => handleAddGeneratedShotAsSource(shot)} className="rounded border border-sky-800 px-2 py-1 text-[10px] text-sky-200 hover:bg-sky-950/40">Use shot as source</button>}
+              </div>
+            ))}
+          </section>
+
           <div className="space-y-2 border-t border-zinc-700 pt-2">
             <div className="flex items-center justify-between text-[10px] uppercase tracking-wide text-zinc-500">
               <h3 className="font-semibold text-zinc-300">Source monitor</h3>
@@ -3033,6 +3226,11 @@ export default function AdminVideoEditorPage() {
                     {jobDetail.visualAnalysis.clips.map((clip) => (
                       <div key={clip.clipNumber} className="space-y-1.5">
                         <p className="text-sm text-zinc-200">Clip {clip.clipNumber}: {clip.summary}</p>
+                        {(clip.shots ?? []).map((shot, index) => (
+                          <p key={`shot-${shot.startSeconds}-${index}`} className="pl-3 text-xs text-emerald-200/90">
+                            {formatTime(shot.startSeconds)}–{formatTime(shot.endSeconds)} · {shot.shotType} · {shot.subjectDescription} · {shot.cameraMovement} ({Math.round(shot.confidence * 100)}% confidence)
+                          </p>
+                        ))}
                         {clip.highlights.map((highlight, index) => (
                           <p key={`${highlight.startSeconds}-${index}`} className="pl-3 text-xs text-zinc-400">
                             {formatTime(highlight.startSeconds)}–{formatTime(highlight.endSeconds)} · {highlight.description}
@@ -4532,14 +4730,23 @@ export default function AdminVideoEditorPage() {
                               </button>
                             )}
                             {jobDetail.transcript && (
-                              <button
-                                type="button"
-                                onClick={addWhisperTranscriptCaptions}
-                                disabled={(editedPlan.captions?.length ?? 0) >= 200}
-                                className="rounded border border-violet-800 bg-violet-950/40 px-2 py-1.5 text-xs text-violet-200 hover:bg-violet-900/50 disabled:opacity-40"
-                              >
-                                Build captions from Whisper words
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={addWhisperTranscriptCaptions}
+                                  disabled={(editedPlan.captions?.length ?? 0) >= 200}
+                                  className="rounded border border-violet-800 bg-violet-950/40 px-2 py-1.5 text-xs text-violet-200 hover:bg-violet-900/50 disabled:opacity-40"
+                                >
+                                  Build captions from Whisper words
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={repairTranscriptCuts}
+                                  className="rounded border border-emerald-800 bg-emerald-950/40 px-2 py-1.5 text-xs text-emerald-200 hover:bg-emerald-900/50"
+                                >
+                                  Repair cuts inside words
+                                </button>
+                              </>
                             )}
                             <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-zinc-700 px-2 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800">
                               <Upload className="h-3.5 w-3.5" /> Import file
@@ -4602,11 +4809,76 @@ export default function AdminVideoEditorPage() {
                             Replace cues
                           </button>
                           <span className="self-center text-[10px] text-zinc-500">
-                            {editedPlan.captions?.length ?? 0}/200 cues · burned in at the bottom of the frame
+                              {editedPlan.captions?.length ?? 0}/200 cues · burned in at the selected position
                           </span>
                         </div>
+                        <div className="grid gap-2 rounded border border-zinc-800 bg-zinc-950/50 p-2 sm:grid-cols-[100px_100px_80px_1fr_auto]">
+                          <label className="space-y-1 text-[10px] text-zinc-400">
+                            <span>Caption position</span>
+                            <select
+                              value={editedPlan.captionStyle?.position ?? "bottom"}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                captionStyle: { ...current.captionStyle, position: event.target.value as "top" | "center" | "bottom" },
+                              } : current)}
+                              className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-1 text-xs text-white"
+                            >
+                              <option value="bottom">Bottom</option><option value="center">Center</option><option value="top">Top</option>
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[10px] text-zinc-400">
+                            <span>Typeface</span>
+                            <select
+                              value={editedPlan.captionStyle?.fontFamily ?? "sans"}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                captionStyle: { ...current.captionStyle, fontFamily: event.target.value as "sans" | "serif" | "mono" },
+                              } : current)}
+                              className="w-full rounded border border-zinc-700 bg-zinc-900 px-1 py-1 text-xs text-white"
+                            >
+                              <option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option>
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[10px] text-zinc-400">
+                            <span>Text color</span>
+                            <input
+                              type="color"
+                              value={editedPlan.captionStyle?.color ?? "#ffffff"}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                captionStyle: { ...current.captionStyle, color: event.target.value },
+                              } : current)}
+                              className="h-7 w-full rounded border border-zinc-700 bg-zinc-900 p-0.5"
+                            />
+                          </label>
+                          <label className="space-y-1 text-[10px] text-zinc-400">
+                            <span>Background strength</span>
+                            <input
+                              type="range" min={0} max={1} step={0.05}
+                              value={editedPlan.captionStyle?.backgroundOpacity ?? 0.5}
+                              onChange={(event) => updatePlanDraft((current) => current ? {
+                                ...current,
+                                captionStyle: { ...current.captionStyle, backgroundOpacity: Number(event.target.value) },
+                              } : current)}
+                              className="mt-2 w-full accent-amber-500"
+                            />
+                          </label>
+                          <div className="flex items-end gap-1">
+                            <input
+                              value={captionTargetLanguage}
+                              onChange={(event) => setCaptionTargetLanguage(event.target.value)}
+                              aria-label="Caption translation language"
+                              maxLength={60}
+                              className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                              placeholder="Language"
+                            />
+                            <button type="button" onClick={() => void translateCaptions()} disabled={isTranslatingCaptions || !(editedPlan.captions?.length) || captionTargetLanguage.trim().length < 2 || !workspace?.aiProviders[aiProvider]} className="rounded border border-violet-800 px-2 py-1.5 text-[10px] text-violet-200 disabled:opacity-40">
+                              {isTranslatingCaptions ? "Translating…" : "Translate"}
+                            </button>
+                          </div>
+                        </div>
                         {(editedPlan.captions ?? []).map((caption, index) => (
-                          <div key={index} className="grid gap-2 sm:grid-cols-[60px_75px_75px_minmax(120px,1fr)_auto]">
+                          <div key={index} className="grid gap-2 sm:grid-cols-[40px_75px_75px_minmax(120px,1fr)_100px_auto]">
                             <span className="self-center text-[10px] text-zinc-500">#{index + 1}</span>
                             <input
                               type="number"
@@ -4637,6 +4909,15 @@ export default function AdminVideoEditorPage() {
                               onChange={(event) => updateCaption(index, { text: event.target.value })}
                               aria-label={`Cue ${index + 1} text`}
                               className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-white"
+                            />
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={caption.speaker ?? ""}
+                              onChange={(event) => updateCaption(index, { speaker: event.target.value || undefined })}
+                              aria-label={`Cue ${index + 1} speaker`}
+                              placeholder="Speaker"
+                              className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
                             />
                             <button
                               type="button"

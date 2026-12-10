@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,6 +23,7 @@ import {
   getVideoEditOutputExtension,
   getVideoEditOutputSize,
   getVideoEditOutputMimeType,
+  getVideoCaptionDisplayText,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
   VIDEO_EDIT_TRANSITIONS,
   validateVideoEditPlan,
@@ -32,19 +33,28 @@ import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { transcribeVideoSourcesWithWhisper } from "@/lib/video-whisper";
 import {
+  buildPlannerTranscriptContext,
   findSpeechBoundaryIssues,
   VideoTranscriptSchema,
   VideoTranscriptionModelSchema,
 } from "@/lib/video-transcript";
 import {
   createVideoEditQualityReport,
+  parseEbuR128Summary,
   VideoEditEditorialReviewSchema,
   type VideoEditEditorialReview,
 } from "@/lib/video-edit-quality";
 import {
+  deleteGeminiVideoInteraction,
+  downloadGeminiGeneratedVideo,
+  getGeminiVideoInteraction,
+  startGeminiVideoGeneration,
+} from "@/lib/video-generation";
+import {
   copyFileToLocalMedia,
   copyLocalMediaToFile,
   createLocalMediaKey,
+  getVideoEditStorageProvider,
   removeLocalMediaFile,
   type VideoEditAiProvider,
 } from "@/lib/video-editor-storage";
@@ -370,7 +380,8 @@ async function generatePlan(
   durations: number[],
   hasMusicTrack: boolean,
   previousPlan?: VideoEditPlan,
-  visualAnalysis?: unknown
+  visualAnalysis?: unknown,
+  transcript?: import("@/lib/video-transcript").VideoTranscript
 ) {
   const systemPrompt = [
       "You create a concise, executable video edit plan.",
@@ -394,6 +405,7 @@ async function generatePlan(
       "videoLayers must be an array of at most 6 picture-in-picture clip objects with clipNumber (1-based), sourceStartSeconds, sourceEndSeconds, timelineStartSeconds, speed (0.25 to 2), scale (0.15 to 1), position (top-left, top-right, bottom-left, bottom-right) and an optional blend of normal, screen, multiply, overlay, add, darken, or lighten. Use an empty array unless the edit request asks for B-roll, an inset, or a picture-in-picture shot.",
       "overlays must be an array of objects with text, startSeconds, endSeconds, and position (top, center, or bottom); use an empty array when no text was requested.",
       "captions may be an array of {startSeconds, endSeconds, text} cues of at most 200 characters each; omit it unless the request asks for subtitles.",
+      ...(transcript ? ["Use the supplied word-level transcript and source timestamps for semantic edits: keep requested names or phrases, remove pauses only between words, and never place a cut inside a word. Do not paraphrase quoted dialogue or infer missing speech. The transcript may contain excerpts; use only its supplied words and say nothing about unseen transcript sections."] : []),
       'codec may be "h264", "hevc", "prores", "dnxhr", "mjpeg", "vp9", "h264_vt" (macOS hardware), or "hevc_vt" (macOS hardware); masterVolume (0 to 2) and normalizeLoudness (boolean) control the final program mix. Omit them unless the request asks for an export format or audio treatment.',
       `Choose only ranges inside the supplied clip durations, align all segment and overlay times to frameRate boundaries, keep the final edit at or below ${MAX_VIDEO_EDIT_DURATION_SECONDS} seconds, make each source range at least 0.5 seconds, and keep overlays inside the finished edit.`,
       ...(previousPlan ? ["Revise the supplied existing plan according to the new instruction; preserve valid choices that the instruction does not ask to change."] : []),
@@ -411,6 +423,7 @@ async function generatePlan(
       hasMusicTrack,
       ...(previousPlan ? { currentPlan: previousPlan } : {}),
       ...(visualAnalysis ? { visualAnalysis } : {}),
+      ...(transcript ? { wordLevelTranscript: buildPlannerTranscriptContext(transcript, prompt) } : {}),
     });
   const maxPlanAttempts = 3;
   let lastPlanError: unknown;
@@ -493,9 +506,9 @@ async function analyzeSourceVideos(
 ) {
   await assertJobProcessing(jobId);
   const systemPrompt = [
-    "Analyze the complete source videos for an editor. Describe visible events, camera movement, composition, lighting, meaningful moments, speech, music and sound.",
-    "Return only JSON with shape {summary:string,audioSummary:string,clips:[{clipNumber:number,summary:string,highlights:[{startSeconds:number,endSeconds:number,description:string}],dialogue:[{startSeconds:number,endSeconds:number,text:string,speaker?:string}],audioHighlights:[{startSeconds:number,endSeconds:number,kind:'MUSIC'|'BEAT'|'SOUND'|'SILENCE',description:string}]}]}.",
-    "Use one-based clip numbers matching the supplied order. Include up to 8 useful visual highlights, up to 100 concise timestamped speech cues, and up to 20 useful audio cues per clip. Timestamps must be in source-video seconds.",
+    "Analyze the complete source videos for an editor. Describe visible events, shot changes, camera movement, composition, lighting, meaningful moments, speech, music and sound.",
+    "Return only JSON with shape {summary:string,audioSummary:string,clips:[{clipNumber:number,summary:string,shots:[{startSeconds:number,endSeconds:number,shotType:string,cameraMovement:string,subjectDescription:string,confidence:number}],highlights:[{startSeconds:number,endSeconds:number,description:string}],dialogue:[{startSeconds:number,endSeconds:number,text:string,speaker?:string}],audioHighlights:[{startSeconds:number,endSeconds:number,kind:'MUSIC'|'BEAT'|'SOUND'|'SILENCE',description:string}]}]}.",
+    "Use one-based clip numbers matching the supplied order. Describe up to 100 distinct shots per clip with source timestamps and confidence from 0 to 1; group shots only when the visual composition remains continuous. Also include up to 8 useful edit highlights, 100 concise timestamped speech cues, and 20 useful audio cues per clip.",
     "Transcribe only words that are clearly audible; preserve the spoken language and do not invent or complete unclear speech. Split dialogue into short, accurately timed phrases. Identify speakers only with neutral labels such as Speaker 1.",
     "Describe music mood, tempo, obvious beat/drop changes and salient sound effects. Mark beat timestamps only when they are clearly audible; do not fabricate BPM or beat grids.",
     "Do not infer identities, private attributes, or facts not clearly visible. Say when a detail is uncertain.",
@@ -503,7 +516,7 @@ async function analyzeSourceVideos(
     "The source video files, including audio, are provided as analysis input. Do not output filenames or identify people.",
   ].join(" ");
   const userPrompt = JSON.stringify({
-    task: "Describe the selected videos and suggest edit-worthy moments, using source timestamps.",
+    task: "Map shot changes, describe what is visible, and suggest edit-worthy moments, using source timestamps.",
     clips: durations.map((duration, index) => ({
       clipNumber: index + 1,
       durationSeconds: Number(duration.toFixed(3)),
@@ -610,6 +623,14 @@ async function probeAudio(inputPath: string, jobId?: string) {
   if (!/\bAudio:/i.test(result.stderr)) {
     throw new Error("The uploaded soundtrack does not contain a readable audio stream.");
   }
+}
+
+async function analyzeAudioLoudness(inputPath: string, jobId?: string, durationSeconds = 0) {
+  const result = await runFfmpeg(
+    ["-hide_banner", "-i", inputPath, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"],
+    { timeoutMs: Math.max(120_000, durationSeconds * 2_000), acceptFailure: true, jobId },
+  );
+  return parseEbuR128Summary(result.stderr);
 }
 
 async function processClaimedJob(jobId: string) {
@@ -721,7 +742,8 @@ async function processClaimedJob(jobId: string) {
         clipDurations,
         hasMusicTrack,
         previousPlan,
-        visualAnalysis
+        visualAnalysis,
+        transcript
       );
       await updateProcessingJob(job.id, {
         progress: 45,
@@ -787,7 +809,13 @@ async function processClaimedJob(jobId: string) {
       if (!caption) continue;
       const captionPath = join(workspace, `caption-${index}.png`);
       await sharp(Buffer.from(
-        buildTextOverlaySvg(caption.text, "bottom", plan.aspectRatio, plan.quality)
+        buildTextOverlaySvg(
+          getVideoCaptionDisplayText(caption),
+          plan.captionStyle?.position ?? "bottom",
+          plan.aspectRatio,
+          plan.quality,
+          plan.captionStyle,
+        )
       )).png().toFile(captionPath);
       captionPaths.push(captionPath);
     }
@@ -843,6 +871,14 @@ async function processClaimedJob(jobId: string) {
     }
 
     const outputProbe = await probeVideo(outputPath, job.id);
+    let audioLoudness: ReturnType<typeof parseEbuR128Summary> | undefined;
+    if (outputProbe.hasAudio) {
+      try {
+        audioLoudness = await analyzeAudioLoudness(outputPath, job.id, outputProbe.duration);
+      } catch (error) {
+        console.warn(`[video-edit-worker] Loudness analysis unavailable for job ${job.id}:`, error);
+      }
+    }
     const qualityReportBase = createVideoEditQualityReport({
       probe: outputProbe,
       expectedDuration: renderDuration,
@@ -852,6 +888,7 @@ async function processClaimedJob(jobId: string) {
         plan.audio === "music" || plan.audio === "mix" || mediaInfo.some((item) => item.hasAudio)
       ),
       outputBytes: outputStats.size,
+      ...(audioLoudness ? { audioLoudness } : {}),
       ...(transcript ? { speechBoundaryIssues: findSpeechBoundaryIssues(plan, transcript) } : {}),
     });
     let editorialReview: VideoEditEditorialReview | undefined;
@@ -969,6 +1006,194 @@ export async function processNextVideoEditJob(): Promise<boolean> {
   return true;
 }
 
+async function assertVideoGenerationProcessing(jobId: string) {
+  const job = await prisma.videoGenerationJob.findUnique({ where: { id: jobId }, select: { status: true } });
+  if (!job) throw new Error("Generated video job no longer exists.");
+  if (job.status !== "PROCESSING") throw new Error(`Generated video job entered ${job.status.toLowerCase()} state.`);
+}
+
+async function processClaimedVideoGenerationJob(jobId: string) {
+  const job = await prisma.videoGenerationJob.findUnique({
+    where: { id: jobId },
+    include: { gallery: { select: { bookingId: true } } },
+  });
+  if (!job) throw new Error("Claimed generated video job no longer exists.");
+
+  const configuredTimeout = Number(process.env.GEMINI_VIDEO_GENERATION_TIMEOUT_MS);
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout >= 60_000
+    ? Math.min(configuredTimeout, 60 * 60 * 1000)
+    : 30 * 60 * 1000;
+  const workspace = await mkdtemp(join(tmpdir(), "mg-video-generation-"));
+  let interactionId = job.interactionId ?? undefined;
+  let outputKey: string | undefined;
+  let outputProvider: "S3" | "LOCAL" | undefined;
+  try {
+    await assertVideoGenerationProcessing(job.id);
+    await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { progress: 5 } });
+    let interaction = interactionId
+      ? await getGeminiVideoInteraction(interactionId)
+      : await startGeminiVideoGeneration({
+        prompt: job.prompt,
+        durationSeconds: job.durationSeconds,
+        aspectRatio: job.aspectRatio as "16:9" | "9:16",
+        resolution: "720p",
+      });
+    if (!interactionId) {
+      interactionId = interaction.id;
+      await prisma.videoGenerationJob.update({
+        where: { id: job.id },
+        data: { interactionId, progress: 10 },
+      });
+    }
+    const deadline = Date.now() + timeoutMs;
+    while (!(["completed", "failed", "cancelled"].includes(interaction.status.toLowerCase()))) {
+      await assertVideoGenerationProcessing(job.id);
+      if (Date.now() >= deadline) throw new Error("Gemini video generation exceeded its configured processing time limit.");
+      await delay(10_000);
+      interaction = await getGeminiVideoInteraction(interaction.id);
+      const elapsed = Date.now() + timeoutMs - deadline;
+      const progress = Math.min(80, 10 + Math.floor((elapsed / timeoutMs) * 70));
+      await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { progress } });
+    }
+    if (interaction.status.toLowerCase() !== "completed") {
+      const errorDetail = interaction.error === undefined ? "" : ` ${JSON.stringify(interaction.error).slice(0, 700)}`;
+      throw new Error(`Gemini video generation ${interaction.status.toLowerCase()}.${errorDetail}`);
+    }
+
+    await assertVideoGenerationProcessing(job.id);
+    const outputPath = join(workspace, "generated.mp4");
+    const generatedBytes = await downloadGeminiGeneratedVideo(interaction);
+    await writeFile(outputPath, generatedBytes, { flag: "wx" });
+    const outputInfo = await probeVideo(outputPath);
+    const outputStats = await stat(outputPath);
+    if (outputStats.size <= 0 || outputStats.size > 500_000_000) {
+      throw new Error("Generated video is empty or exceeds the 500 MB import limit.");
+    }
+
+    outputProvider = getVideoEditStorageProvider();
+    const filename = `ai-generated-${job.id}.mp4`;
+    outputKey = outputProvider === "LOCAL"
+      ? createLocalMediaKey("outputs", filename)
+      : buildS3Key(job.gallery.bookingId, "edited", filename);
+    if (outputProvider === "LOCAL") {
+      await copyFileToLocalMedia(outputPath, outputKey, 500_000_000);
+    } else {
+      await uploadFileToS3(outputKey, outputPath, "video/mp4");
+    }
+    await assertVideoGenerationProcessing(job.id);
+
+    const asset = await prisma.$transaction(async (transaction) => {
+      const current = await transaction.videoGenerationJob.findUnique({
+        where: { id: job.id },
+        select: { status: true, outputMediaAssetId: true },
+      });
+      if (!current || current.status !== "PROCESSING" || current.outputMediaAssetId) {
+        throw new Error("Generated video job changed before its output could be saved.");
+      }
+      const mediaAsset = await transaction.mediaAsset.create({
+        data: {
+          galleryId: job.galleryId,
+          kind: "VIDEO",
+          storageProvider: outputProvider,
+          originalKey: outputKey!,
+          filename,
+          mimeType: "video/mp4",
+          sizeBytes: BigInt(outputStats.size),
+          width: outputInfo.width,
+          height: outputInfo.height,
+          releaseStatus: "DRAFT",
+          uploadedByStaffId: job.createdById,
+        },
+        select: { id: true },
+      });
+      await transaction.videoGenerationJob.update({
+        where: { id: job.id },
+        data: {
+          status: "COMPLETED",
+          progress: 100,
+          outputKey,
+          outputMediaAssetId: mediaAsset.id,
+          error: null,
+        },
+      });
+      if (job.videoEditJobId) {
+        const parent = await transaction.videoEditJob.findUnique({
+          where: { id: job.videoEditJobId },
+          select: { galleryId: true, status: true, sourceAssetIds: true, sourceDurations: true },
+        });
+        const sourceIds = Array.isArray(parent?.sourceAssetIds)
+          && parent.sourceAssetIds.every((id): id is string => typeof id === "string" && id.length > 0)
+          ? parent.sourceAssetIds
+          : [];
+        const sourceDurations = Array.isArray(parent?.sourceDurations)
+          && parent.sourceDurations.every((duration): duration is number => typeof duration === "number" && Number.isFinite(duration) && duration > 0)
+          ? parent.sourceDurations
+          : [];
+        if (parent?.galleryId === job.galleryId && parent.status === "AWAITING_PLAN_REVIEW"
+          && sourceIds.length > 0 && sourceIds.length < MAX_CLIPS && sourceIds.length === sourceDurations.length
+          && !sourceIds.includes(mediaAsset.id)) {
+          await transaction.videoEditJob.update({
+            where: { id: job.videoEditJobId },
+            data: {
+              sourceAssetIds: [...sourceIds, mediaAsset.id],
+              sourceDurations: [...sourceDurations, outputInfo.duration],
+            },
+          });
+        }
+      }
+      return mediaAsset;
+    });
+    console.info(`[video-generation] Job ${job.id} created video asset ${asset.id}.`);
+  } catch (error) {
+    if (outputKey && outputProvider) {
+      try {
+        if (outputProvider === "LOCAL") await removeLocalMediaFile(outputKey);
+        else await deleteS3Object(outputKey);
+      } catch (cleanupError) {
+        console.error(`[video-generation] Could not clean up output for job ${job.id}:`, cleanupError);
+      }
+    }
+    const message = error instanceof Error ? error.message : "Unknown video generation failure.";
+    await prisma.videoGenerationJob.updateMany({
+      where: { id: job.id, status: "PROCESSING" },
+      data: { status: "FAILED", error: message.slice(0, 2000) },
+    });
+    console.error(`[video-generation] Job ${job.id} failed: ${message}`);
+  } finally {
+    if (interactionId) {
+      try {
+        await deleteGeminiVideoInteraction(interactionId);
+      } catch (error) {
+        console.warn(`[video-generation] Interaction cleanup failed for job ${job.id}:`, error);
+      }
+    }
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+export async function processNextVideoGenerationJob(): Promise<boolean> {
+  const staleBefore = new Date(Date.now() - 60 * 60 * 1000);
+  const candidate = await prisma.videoGenerationJob.findFirst({
+    where: { OR: [
+      { status: "QUEUED" },
+      { status: "PROCESSING", updatedAt: { lt: staleBefore } },
+    ] },
+    orderBy: { createdAt: "asc" },
+    select: { id: true },
+  });
+  if (!candidate) return false;
+  const claim = await prisma.videoGenerationJob.updateMany({
+    where: { id: candidate.id, OR: [
+      { status: "QUEUED" },
+      { status: "PROCESSING", updatedAt: { lt: staleBefore } },
+    ] },
+    data: { status: "PROCESSING", progress: 3 },
+  });
+  if (claim.count !== 1) return false;
+  await processClaimedVideoGenerationJob(candidate.id);
+  return true;
+}
+
 export async function runVideoEditWorker() {
   let stopping = false;
   const stop = () => {
@@ -978,8 +1203,12 @@ export async function runVideoEditWorker() {
   process.once("SIGTERM", stop);
 
   try {
+    let preferGeneration = false;
     while (!stopping) {
-      const processed = await processNextVideoEditJob();
+      const first = preferGeneration ? processNextVideoGenerationJob : processNextVideoEditJob;
+      const second = preferGeneration ? processNextVideoEditJob : processNextVideoGenerationJob;
+      const processed = await first() || await second();
+      preferGeneration = !preferGeneration;
       if (!processed && !stopping) await delay(5_000);
     }
   } finally {

@@ -785,6 +785,16 @@ describe("video edit motion, captions and interchange", () => {
     );
   });
 
+  it("keeps speaker attribution and caption style in the validated plan", () => {
+    const styled = validateVideoEditPlan({
+      ...plan,
+      captions: [{ startSeconds: 0, endSeconds: 2, text: "I do", speaker: "Speaker 1" }],
+      captionStyle: { position: "top", fontFamily: "serif", color: "#ffcc00", backgroundOpacity: 0.75 },
+    }, [8, 3]);
+    expect(styled.captions?.[0]?.speaker).toBe("Speaker 1");
+    expect(styled.captionStyle?.position).toBe("top");
+  });
+
   it("snaps caption cues and rejects cues outside the finished cut", () => {
     const captioned = validateVideoEditPlan({
       ...plan,

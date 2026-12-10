@@ -1172,7 +1172,20 @@ export const VideoEditPlanSchema = z.object({
     endSeconds: z.number().finite().positive(),
     text: z.string().trim().min(1).max(200)
       .refine((text) => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text), "Caption text contains unsupported control characters."),
+    speaker: z.string().trim().min(1).max(80).optional(),
   }).strict()).max(200).optional(),
+  captionStyle: z.object({
+    position: z.enum(["top", "center", "bottom"]).optional(),
+    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
+    fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+    color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    outlineColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    outlineWidth: z.number().finite().min(0).max(6).optional(),
+    backgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    backgroundOpacity: z.number().finite().min(0).max(1).optional(),
+    shadow: z.boolean().optional(),
+  }).strict().optional(),
   codec: z.enum(VIDEO_EDIT_CODECS).optional(),
   masterVolume: z.number().finite().min(0).max(2).optional(),
   normalizeLoudness: z.boolean().optional(),
@@ -1198,6 +1211,7 @@ export const VideoEditPlanSchema = z.object({
 }).strict();
 
 export type VideoEditPlan = z.infer<typeof VideoEditPlanSchema>;
+export type VideoEditCaptionStyle = NonNullable<VideoEditPlan["captionStyle"]>;
 
 const EXACT_FRAME_RATES: Record<number, number> = {
   23.976: 24_000 / 1_001,
@@ -2551,6 +2565,13 @@ export interface VideoEditCaption {
   startSeconds: number;
   endSeconds: number;
   text: string;
+  speaker?: string;
+}
+
+export function getVideoCaptionDisplayText(caption: Pick<VideoEditCaption, "text" | "speaker">) {
+  const text = caption.text.trim();
+  const speaker = caption.speaker?.trim();
+  return speaker ? `${speaker}: ${text}` : text;
 }
 
 const CAPTION_ENTITY_MAP: Record<string, string> = {
@@ -2639,8 +2660,8 @@ export function formatCaptions(
     const timing = `${formatCaptionTimestamp(caption.startSeconds, format)} --> ` +
       `${formatCaptionTimestamp(caption.endSeconds, format)}`;
     return format === "srt"
-      ? `${index + 1}\n${timing}\n${caption.text}`
-      : `${timing}\n${caption.text}`;
+      ? `${index + 1}\n${timing}\n${getVideoCaptionDisplayText(caption)}`
+      : `${timing}\n${getVideoCaptionDisplayText(caption)}`;
   });
   if (format === "srt") return `${blocks.join("\n\n")}\n`;
   return `WEBVTT\n\n${blocks.join("\n\n")}\n`;

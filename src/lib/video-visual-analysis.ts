@@ -11,6 +11,14 @@ export const VideoVisualAnalysisSchema = z.object({
       endSeconds: z.number().finite().positive(),
       description: z.string().trim().min(1).max(400),
     }).strict()).max(12),
+    shots: z.array(z.object({
+      startSeconds: z.number().finite().min(0),
+      endSeconds: z.number().finite().positive(),
+      shotType: z.string().trim().min(1).max(80),
+      cameraMovement: z.string().trim().min(1).max(100),
+      subjectDescription: z.string().trim().min(1).max(240),
+      confidence: z.number().finite().min(0).max(1),
+    }).strict().refine((shot) => shot.endSeconds > shot.startSeconds, "Shot end must follow its start.")).max(100).optional(),
     dialogue: z.array(z.object({
       startSeconds: z.number().finite().min(0),
       endSeconds: z.number().finite().positive(),
@@ -41,6 +49,11 @@ export function validateVideoVisualAnalysis(input: unknown, durations: number[])
     for (const highlight of clip.highlights) {
       if (highlight.endSeconds <= highlight.startSeconds || highlight.endSeconds > duration) {
         throw new Error(`The video analysis returned invalid timestamps for clip ${clip.clipNumber}.`);
+      }
+    }
+    for (const shot of clip.shots ?? []) {
+      if (shot.endSeconds <= shot.startSeconds || shot.endSeconds > duration) {
+        throw new Error(`The video analysis returned invalid shot timestamps for clip ${clip.clipNumber}.`);
       }
     }
     for (const cue of clip.dialogue ?? []) {

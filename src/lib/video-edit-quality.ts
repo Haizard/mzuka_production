@@ -37,6 +37,20 @@ export interface VideoProbeSummary {
   frameRate?: number;
 }
 
+export interface VideoAudioLoudnessSummary {
+  integratedLufs?: number;
+  truePeakDbfs?: number;
+}
+
+export function parseEbuR128Summary(stderr: string): VideoAudioLoudnessSummary {
+  const integrated = [...stderr.matchAll(/\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS\b/gi)].at(-1)?.[1];
+  const truePeak = [...stderr.matchAll(/\bPeak:\s*(-?\d+(?:\.\d+)?)\s*dBFS\b/gi)].at(-1)?.[1];
+  return {
+    ...(integrated !== undefined ? { integratedLufs: Number(integrated) } : {}),
+    ...(truePeak !== undefined ? { truePeakDbfs: Number(truePeak) } : {}),
+  };
+}
+
 export function createVideoEditQualityReport(input: {
   probe: VideoProbeSummary;
   expectedDuration: number;
@@ -44,6 +58,7 @@ export function createVideoEditQualityReport(input: {
   expectedFrameRate: number;
   audioExpected: boolean;
   outputBytes: number;
+  audioLoudness?: VideoAudioLoudnessSummary;
   speechBoundaryIssues?: Array<{
     clipNumber: number;
     edge: "in" | "out";
@@ -61,6 +76,25 @@ export function createVideoEditQualityReport(input: {
       ? `Rendered ${input.probe.duration.toFixed(2)} seconds as planned.`
       : `Expected ${input.expectedDuration.toFixed(2)} seconds; rendered ${input.probe.duration.toFixed(2)} seconds.`,
   });
+
+  if (input.audioExpected) {
+    const integrated = input.audioLoudness?.integratedLufs;
+    const peak = input.audioLoudness?.truePeakDbfs;
+    checks.push({
+      label: "Integrated loudness",
+      status: integrated !== undefined && Number.isFinite(integrated) && Math.abs(integrated + 16) <= 2 ? "PASS" : "WARN",
+      detail: integrated !== undefined && Number.isFinite(integrated)
+        ? `Measured ${integrated.toFixed(1)} LUFS; target is −16 LUFS ±2.`
+        : "Could not measure integrated loudness on the rendered audio.",
+    });
+    checks.push({
+      label: "True peak",
+      status: peak !== undefined && Number.isFinite(peak) && peak <= -1 ? "PASS" : "WARN",
+      detail: peak !== undefined && Number.isFinite(peak)
+        ? `Measured ${peak.toFixed(1)} dBFS; target is at or below −1 dBFS.`
+        : "Could not measure the rendered audio peak.",
+    });
+  }
 
   const dimensionsMatch = input.probe.width === input.expectedSize[0]
     && input.probe.height === input.expectedSize[1];

@@ -35,6 +35,49 @@ export type VideoSpeechBoundaryIssue = {
   word: string;
 };
 
+export function buildPlannerTranscriptContext(
+  transcript: VideoTranscript,
+  editRequest: string,
+  maxCharacters = 24_000,
+) {
+  const ignoredWords = new Set([
+    "about", "after", "before", "keep", "with", "from", "this", "that", "those", "these",
+    "every", "each", "when", "where", "what", "make", "more", "less", "into", "over", "under",
+    "remove", "delete", "edit", "video", "clip", "shot", "please", "should", "could", "would",
+  ]);
+  const requestTerms = new Set((editRequest.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])
+    .filter((word) => !ignoredWords.has(word)));
+  let remaining = maxCharacters;
+  const clips: Array<{ clipNumber: number; language: string; excerpt: string; truncated: boolean }> = [];
+  for (const clip of transcript.clips) {
+    const important = new Set<number>();
+    clip.words.forEach((word, index) => {
+      if (requestTerms.has(word.text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, ""))) {
+        for (let contextIndex = Math.max(0, index - 4); contextIndex <= Math.min(clip.words.length - 1, index + 4); contextIndex += 1) {
+          important.add(contextIndex);
+        }
+      }
+    });
+    for (let index = 0; index < Math.min(clip.words.length, 220); index += 1) important.add(index);
+    const ordered = [...important].sort((left, right) => left - right);
+    const excerptWords: string[] = [];
+    let previous = -2;
+    let truncated = false;
+    for (const index of ordered) {
+      const word = clip.words[index];
+      if (!word) continue;
+      const token = `${index === previous + 1 ? "" : " … "}${word.startSeconds.toFixed(2)}-${word.endSeconds.toFixed(2)} ${word.text}`;
+      if (token.length > remaining) { truncated = true; break; }
+      excerptWords.push(token);
+      remaining -= token.length;
+      previous = index;
+    }
+    clips.push({ clipNumber: clip.clipNumber, language: clip.language, excerpt: excerptWords.join(""), truncated });
+    if (remaining <= 0) break;
+  }
+  return { clips, truncated: clips.some((clip) => clip.truncated) || clips.length < transcript.clips.length };
+}
+
 export function findSpeechBoundaryIssues(
   plan: VideoEditPlan,
   transcript: VideoTranscript,
@@ -70,6 +113,36 @@ export function findSpeechBoundaryIssues(
     }
   });
   return issues;
+}
+
+/** Move a trim edge out of the middle of a clearly timed word when enough
+ * source material remains to keep the segment valid. Returns a fresh plan. */
+export function repairSpeechBoundaries(
+  plan: VideoEditPlan,
+  transcript: VideoTranscript,
+): VideoEditPlan {
+  const minimumDuration = 0.5;
+  const segments = plan.segments.map((segment) => {
+    const clip = transcript.clips.find((candidate) => candidate.clipNumber === segment.clipNumber);
+    if (!clip) return segment;
+    let startSeconds = segment.startSeconds;
+    let endSeconds = segment.endSeconds;
+    const startWord = clip.words.find((word) =>
+      startSeconds > word.startSeconds + 0.08 && startSeconds < word.endSeconds - 0.08
+    );
+    if (startWord && startWord.endSeconds < endSeconds - minimumDuration) {
+      startSeconds = snapSecondsToFrame(startWord.endSeconds, plan.frameRate);
+    }
+    const endWord = clip.words.find((word) =>
+      endSeconds > word.startSeconds + 0.08 && endSeconds < word.endSeconds - 0.08
+    );
+    if (endWord && endWord.startSeconds > startSeconds + minimumDuration) {
+      endSeconds = snapSecondsToFrame(endWord.startSeconds, plan.frameRate);
+    }
+    if (endSeconds - startSeconds < minimumDuration) return segment;
+    return { ...segment, startSeconds, endSeconds };
+  });
+  return { ...plan, segments };
 }
 
 function joinTranscriptWords(words: Array<{ text: string }>) {

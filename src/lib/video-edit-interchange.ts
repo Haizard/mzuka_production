@@ -3,6 +3,7 @@ import {
   getRenderableTracks,
   getTrackClipDuration,
   getVideoEditDuration,
+  getVideoCaptionDisplayText,
   getVideoSegmentStartSeconds,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -569,7 +570,7 @@ export function buildScc(
   const lines = ["Scenarist_SCC V1.0", ""];
 
   for (const caption of captions) {
-    const body = textToCea608Pairs(caption.text.replace(/\s+/g, " ").trim().slice(0, 64));
+    const body = textToCea608Pairs(getVideoCaptionDisplayText(caption).replace(/\s+/g, " ").trim().slice(0, 64));
     lines.push(`${formatSccTimecode(caption.startSeconds, plan.frameRate)}\t${sccWords([
       withOddParity(0x14), withOddParity(0x20), // RCL: resume caption loading
       ...body,

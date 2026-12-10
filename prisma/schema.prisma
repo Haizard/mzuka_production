@@ -76,6 +76,13 @@ enum VideoEditPlanningMode {
   MANUAL
 }
 
+enum VideoGenerationStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
 enum AuditAction {
   LOGIN
   CLIENT_APPROVED
@@ -155,6 +162,7 @@ model User {
   equipmentReturnsReviewed  EquipmentReturn[]       @relation("ReturnReviewer")
   uploadedAssets            MediaAsset[]            @relation("UploadedByStaff")
   videoEditJobs             VideoEditJob[]          @relation("VideoEditCreatedBy")
+  videoGenerationJobs       VideoGenerationJob[]    @relation("VideoGenerationCreatedBy")
   adminConvos               DirectConversation[]    @relation("AdminConvos")
   participantConvos         DirectConversation[]    @relation("ParticipantConvos")
   sentDirectMessages        DirectMessage[]         @relation("SentMessages")
@@ -306,7 +314,8 @@ model Gallery {
   updatedAt      DateTime       @updatedAt
   booking        Booking        @relation(fields: [bookingId], references: [id])
   mediaAssets    MediaAsset[]
-  videoEditJobs  VideoEditJob[]
+  videoEditJobs       VideoEditJob[]
+  videoGenerationJobs VideoGenerationJob[]
   accessLogs     AccessLog[]
 }
 
@@ -330,6 +339,7 @@ model MediaAsset {
   aiAnalysis         AiAnalysis?
   downloads          Download[]
   videoEditOutputFor VideoEditJob?        @relation("VideoEditOutput")
+  generatedVideoFor  VideoGenerationJob?  @relation("GeneratedVideoAsset")
   uploadedByStaffId  String?
   uploadedBy         User?                @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
 }
@@ -372,9 +382,37 @@ model VideoEditJob {
   gallery               Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
   createdBy             User                  @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
   outputMediaAsset      MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+  generatedVideoJobs    VideoGenerationJob[]
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
+}
+
+model VideoGenerationJob {
+  id                 String                @id @default(cuid())
+  galleryId          String
+  createdById        String
+  videoEditJobId     String?
+  prompt             String                @db.Text
+  durationSeconds    Int                   @default(6)
+  aspectRatio        String                @default("16:9")
+  resolution         String                @default("720p")
+  status             VideoGenerationStatus @default(QUEUED)
+  progress           Int                   @default(0)
+  interactionId      String?
+  outputKey          String?
+  outputMediaAssetId String?               @unique
+  error              String?               @db.Text
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  gallery            Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy          User                  @relation("VideoGenerationCreatedBy", fields: [createdById], references: [id])
+  videoEditJob       VideoEditJob?         @relation(fields: [videoEditJobId], references: [id], onDelete: SetNull)
+  outputMediaAsset   MediaAsset?           @relation("GeneratedVideoAsset", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([galleryId, createdAt])
+  @@index([videoEditJobId])
 }
 
 model AiAnalysis {
