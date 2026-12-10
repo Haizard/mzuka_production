@@ -134,7 +134,7 @@ function Hero() {
         <div className="max-w-2xl">
 
           {/* Eyebrow pill */}
-          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--gold)]/30 bg-black/40 px-4 py-1.5 mb-[200px] backdrop-blur-sm">
+          <div className="inline-flex items-center gap-2 rounded-full border border-[var(--gold)]/30 bg-black/40 px-4 py-1.5 mb-6 backdrop-blur-sm">
             <span className="w-1.5 h-1.5 rounded-full bg-[var(--gold)] animate-pulse" />
             <span className="text-xs uppercase tracking-[0.25em] text-[var(--gold)]">Luxury Photography &amp; Videography</span>
           </div>
@@ -263,7 +263,7 @@ function Services() {
               <div className="h-12 w-12 rounded-xl bg-[var(--gold)]/10 border border-[var(--gold)]/20 flex items-center justify-center mb-5 group-hover:bg-[var(--gold)]/20 transition">
                 <s.icon className="h-6 w-6 text-[var(--gold)]" />
               </div>
-              <h3 className="text-lg font-bold text-white mb-3">{s.title}</h3>
+              <h3 className="text-base sm:text-lg font-bold text-white mb-3 break-words">{s.title}</h3>
               <p className="text-sm text-zinc-400 leading-relaxed">{s.desc}</p>
               <Link href="/register"
                 className="inline-flex items-center gap-1.5 mt-5 text-sm text-[var(--gold)] hover:gap-2.5 transition-all">
@@ -303,7 +303,7 @@ function HowItWorks() {
             <div key={step.num} className="relative">
               {/* Connector line */}
               {i < steps.length - 1 && (
-                <div className="hidden lg:block absolute top-8 left-[calc(100%_-_16px)] w-full h-px bg-gradient-to-r from-[var(--gold)]/40 to-transparent z-10" />
+                <div className="hidden lg:block absolute top-8 left-full w-8 h-px bg-gradient-to-r from-[var(--gold)]/40 to-transparent z-10" />
               )}
               <div className="relative">
                 <div className="text-5xl font-black text-[var(--gold)]/15 mb-4 leading-none">{step.num}</div>
