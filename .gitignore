@@ -3,6 +3,9 @@
 # dependencies
 node_modules/
 /filmcraft-main/
+/hyperframes-main/
+/remotion-main/
+/whisper-main/
 /.local-media/
 /.pnp
 .pnp.*
