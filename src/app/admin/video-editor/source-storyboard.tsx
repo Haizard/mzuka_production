@@ -33,7 +33,7 @@ function formatTime(seconds: number) {
     : `${minutes}:${remainder}`;
 }
 
-export function SourceStoryboard({ assetId, filename }: { assetId: string; filename: string }) {
+export function SourceStoryboard({ assetId, filename, seekTargetSeconds }: { assetId: string; filename: string; seekTargetSeconds?: number | null }) {
   const [storyboard, setStoryboard] = useState<Storyboard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -41,6 +41,16 @@ export function SourceStoryboard({ assetId, filename }: { assetId: string; filen
   const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => requestRef.current?.abort(), []);
+
+  useEffect(() => {
+    if (seekTargetSeconds === null || seekTargetSeconds === undefined) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const seek = () => { video.currentTime = Math.max(0, seekTargetSeconds); };
+    if (video.readyState >= 1) seek();
+    else video.addEventListener("loadedmetadata", seek, { once: true });
+    return () => video.removeEventListener("loadedmetadata", seek);
+  }, [assetId, seekTargetSeconds]);
 
   const generateStoryboard = async () => {
     requestRef.current?.abort();

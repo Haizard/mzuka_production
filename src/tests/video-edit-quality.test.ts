@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createVideoEditQualityReport, parseEbuR128Summary } from "@/lib/video-edit-quality";
+import { createVideoEditQualityReport, createVisualDefectChecks, parseEbuR128Summary, parseFfmpegVisualDefects } from "@/lib/video-edit-quality";
 
 describe("video edit render quality checks", () => {
   it("parses the final integrated loudness and peak from EBU R128 output", () => {
@@ -27,5 +27,12 @@ describe("video edit render quality checks", () => {
     expect(passing.checks.find((check) => check.label === "True peak")?.status).toBe("PASS");
     expect(warning.overall).toBe("WARN");
     expect(warning.checks.find((check) => check.label === "True peak")?.status).toBe("WARN");
+  });
+
+  it("parses FFmpeg black and frozen frame intervals and reports long defects", () => {
+    const defects = parseFfmpegVisualDefects("black_start:2.0 black_end:4.2 black_duration:2.2\n[freezedetect] lavfi.freezedetect.freeze_start: 8.0\n[freezedetect] lavfi.freezedetect.freeze_duration: 3.5\n[freezedetect] lavfi.freezedetect.freeze_end: 11.5");
+    expect(defects).toEqual({ blackSegments: [{ start: 2, end: 4.2 }], freezeSegments: [{ start: 8, end: 11.5 }] });
+    expect(createVisualDefectChecks(defects).map((check) => check.status)).toEqual(["WARN", "WARN"]);
+    expect(createVisualDefectChecks({ blackSegments: [], freezeSegments: [] }).every((check) => check.status === "PASS")).toBe(true);
   });
 });

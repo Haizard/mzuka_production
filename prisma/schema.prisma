@@ -84,6 +84,11 @@ enum VideoGenerationStatus {
   FAILED
 }
 
+enum VideoGenerationTask {
+  GENERATE
+  EDIT
+}
+
 enum AuditAction {
   LOGIN
   CLIENT_APPROVED
@@ -341,6 +346,7 @@ model MediaAsset {
   downloads          Download[]
   videoEditOutputFor VideoEditJob?        @relation("VideoEditOutput")
   generatedVideoFor  VideoGenerationJob?  @relation("GeneratedVideoAsset")
+  sourceVideoGenerationJobs VideoGenerationJob[] @relation("VideoGenerationSource")
   uploadedByStaffId  String?
   uploadedBy         User?                @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
 }
@@ -365,6 +371,7 @@ model VideoEditJob {
   progress              Int                   @default(0)
   plan                  Json?
   revisionContext       Json?
+  revisionOfJobId       String?
   planCheckpoints       Json?
   sourceDurations       Json?
   musicStorageProvider  MediaStorageProvider?
@@ -381,12 +388,15 @@ model VideoEditJob {
   createdAt             DateTime              @default(now())
   updatedAt             DateTime              @updatedAt
   gallery               Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  revisionOfJob          VideoEditJob?          @relation("VideoEditRevisions", fields: [revisionOfJobId], references: [id], onDelete: SetNull)
+  revisionJobs           VideoEditJob[]         @relation("VideoEditRevisions")
   createdBy             User                  @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
   outputMediaAsset      MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
   generatedVideoJobs    VideoGenerationJob[]
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
+  @@index([revisionOfJobId])
 }
 
 model VideoGenerationJob {
@@ -394,6 +404,8 @@ model VideoGenerationJob {
   galleryId          String
   createdById        String
   videoEditJobId     String?
+  sourceMediaAssetId String?
+  task               VideoGenerationTask @default(GENERATE)
   prompt             String                @db.Text
   durationSeconds    Int                   @default(6)
   aspectRatio        String                @default("16:9")
@@ -401,6 +413,7 @@ model VideoGenerationJob {
   status             VideoGenerationStatus @default(QUEUED)
   progress           Int                   @default(0)
   interactionId      String?
+  sourceFileName     String?
   outputKey          String?
   outputMediaAssetId String?               @unique
   error              String?               @db.Text
@@ -409,11 +422,13 @@ model VideoGenerationJob {
   gallery            Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
   createdBy          User                  @relation("VideoGenerationCreatedBy", fields: [createdById], references: [id])
   videoEditJob       VideoEditJob?         @relation(fields: [videoEditJobId], references: [id], onDelete: SetNull)
+  sourceMediaAsset   MediaAsset?           @relation("VideoGenerationSource", fields: [sourceMediaAssetId], references: [id], onDelete: SetNull)
   outputMediaAsset   MediaAsset?           @relation("GeneratedVideoAsset", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
   @@index([videoEditJobId])
+  @@index([sourceMediaAssetId])
 }
 
 model AiAnalysis {

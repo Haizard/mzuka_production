@@ -55,6 +55,9 @@ import { AudioMixer } from "./audio-mixer";
 import { ColorGrading } from "./color-grading";
 import { LoudnessMeter } from "./loudness-meter";
 import { SourceStoryboard } from "./source-storyboard";
+import { searchVideoAnalysis, summarizeVideoCoverage } from "@/lib/video-analysis-tools";
+import { buildVideoStoryDeliverablePrompt, VIDEO_STORY_DELIVERABLES } from "@/lib/video-story-deliverables";
+import { applyVideoStylePreset, VIDEO_STYLE_PRESETS, type VideoStylePresetId } from "@/lib/video-style-presets";
 import { VideoScopes } from "./video-scopes";
 import { TimelineOverview } from "./timeline-overview";
 import {
@@ -141,6 +144,8 @@ interface VideoGenerationJobSummary {
   id: string;
   galleryId: string;
   videoEditJobId: string | null;
+  task: "GENERATE" | "EDIT";
+  sourceMediaAssetId: string | null;
   galleryTitle: string;
   prompt: string;
   status: "QUEUED" | "PROCESSING" | "COMPLETED" | "FAILED";
@@ -369,6 +374,8 @@ interface VideoEditJobDetail {
   outputFilename: string | null;
   outputMediaAssetId: string | null;
   previewUrl: string | null;
+  previousPreviewUrl?: string | null;
+  revisionOfJobId?: string | null;
   checkpoints?: PlanCheckpoint[];
 }
 
@@ -474,6 +481,8 @@ export default function AdminVideoEditorPage() {
   const [trimMonitorIndex, setTrimMonitorIndex] = useState<number | null>(null);
   const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
+  const [sourceSearch, setSourceSearch] = useState("");
+  const [sourceSeekTarget, setSourceSeekTarget] = useState<number | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
   const [visualProvider, setVisualProvider] = useState<"BEDROCK" | "GEMINI">("GEMINI");
@@ -483,6 +492,8 @@ export default function AdminVideoEditorPage() {
   const [prompt, setPrompt] = useState("");
   const [revisionPrompt, setRevisionPrompt] = useState("");
   const [generationPrompt, setGenerationPrompt] = useState("");
+  const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
+  const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
   const [generationDuration, setGenerationDuration] = useState(6);
   const [generationAspectRatio, setGenerationAspectRatio] = useState<"16:9" | "9:16">("16:9");
   const [isGeneratingShot, setIsGeneratingShot] = useState(false);
@@ -823,6 +834,12 @@ export default function AdminVideoEditorPage() {
   const activeSourceVideo = selectedGallery?.videos.find((video) => video.id === activeSourceAssetId)
     ?? selectedGallery?.videos[0]
     ?? null;
+  const analysisSearchHits = jobDetail?.visualAnalysis
+    ? searchVideoAnalysis(jobDetail.visualAnalysis.clips, sourceSearch)
+    : [];
+  const analysisCoverage = jobDetail?.visualAnalysis
+    ? summarizeVideoCoverage(jobDetail.visualAnalysis.clips)
+    : null;
 
   const handleGalleryChange = (galleryId: string) => {
     setSelectedGalleryId(galleryId);
@@ -839,6 +856,8 @@ export default function AdminVideoEditorPage() {
       const result = await createVideoGenerationJobAction({
         galleryId: selectedGalleryId,
         ...(attachGeneratedShotToCurrentDraft && activeJobId ? { videoEditJobId: activeJobId } : {}),
+        task: generationTask,
+        ...(generationTask === "EDIT" && activeSourceVideo ? { sourceMediaAssetId: activeSourceVideo.id } : {}),
         prompt: generationPrompt,
         durationSeconds: generationDuration,
         aspectRatio: generationAspectRatio,
@@ -848,7 +867,9 @@ export default function AdminVideoEditorPage() {
         return;
       }
       setGenerationPrompt("");
-      setGenerationNotice(attachGeneratedShotToCurrentDraft
+      setGenerationNotice(generationTask === "EDIT"
+        ? "AI source edit queued. The resulting clip will be added to this gallery for comparison."
+        : attachGeneratedShotToCurrentDraft
         ? "Shot queued. It will be added to the open draft as another source when generation finishes."
         : "Shot queued. It will appear in this gallery when generation finishes.");
       await loadWorkspace();
@@ -1033,6 +1054,51 @@ export default function AdminVideoEditorPage() {
       }
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not queue the edit.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleCreateStoryDeliverables = async () => {
+    if (planningMode !== "AI" || selectedVideoIds.length === 0) return;
+    setIsSubmitting(true);
+    setPageError(null);
+    setBatchNotice(null);
+    const created: string[] = [];
+    const selectedMusicFile = musicFile;
+    try {
+      for (const deliverable of VIDEO_STORY_DELIVERABLES) {
+        const result = await createVideoEditJobAction({
+          galleryId: selectedGalleryId,
+          sourceAssetIds: selectedVideoIds,
+          planningMode: "AI",
+          prompt: buildVideoStoryDeliverablePrompt(deliverable.id, prompt),
+          aiProvider,
+          visualUnderstanding: useVisualUnderstanding,
+          visualProvider: useVisualUnderstanding ? visualProvider : undefined,
+          whisperTranscription: useWhisperTranscription,
+          whisperModel,
+          hasMusicTrack: Boolean(selectedMusicFile),
+        });
+        if (!result.success) throw new Error(result.error);
+        created.push(result.jobId);
+        if (selectedMusicFile) {
+          setActiveJobId(result.jobId);
+          const uploaded = await uploadMusicFile(result.jobId, selectedMusicFile);
+          if (!uploaded) throw new Error(`Soundtrack upload stopped after ${created.length} of ${VIDEO_STORY_DELIVERABLES.length} deliverables were queued.`);
+        }
+      }
+      const finalJobId = created.at(-1);
+      if (finalJobId) {
+        setActiveJobId(finalJobId);
+        const latest = await getVideoEditJobAction(finalJobId);
+        if (latest.success) setJobDetail(latest.job);
+      }
+      setBatchNotice(`Queued ${created.length} AI story versions. Each render is a separate preview and needs review.`);
+      await loadWorkspace();
+    } catch (error) {
+      setPageError(error instanceof Error ? `${error.message} ${created.length} of ${VIDEO_STORY_DELIVERABLES.length} deliverables were queued.` : `Could not finish the story set. ${created.length} deliverables were queued.`);
+      if (created.length) setActiveJobId(created.at(-1) ?? null);
     } finally {
       setIsSubmitting(false);
     }
@@ -2705,9 +2771,21 @@ export default function AdminVideoEditorPage() {
 
           <section className="space-y-2 border-t border-zinc-700 pt-3" aria-label="AI generated video shots">
             <div>
-              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">Generate a replacement shot</h3>
-              <p className="mt-1 text-[10px] text-zinc-500">Creates a new MP4 in the selected gallery. Generation uses the paid Gemini video API and may incur provider charges.</p>
+              <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">Generate or transform a shot</h3>
+              <p className="mt-1 text-[10px] text-zinc-500">Create a new clip or transform the active source while preserving its motion. The paid Gemini video API may incur provider charges.</p>
             </div>
+            <label className="block space-y-1 text-[10px] text-zinc-400">
+              <span>AI video operation</span>
+              <select value={generationTask} onChange={(event) => setGenerationTask(event.target.value as "GENERATE" | "EDIT")} className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                <option value="GENERATE">Generate new footage</option>
+                <option value="EDIT">Transform active source video</option>
+              </select>
+            </label>
+            {generationTask === "EDIT" && (
+              <p className="rounded border border-violet-900/70 bg-violet-950/20 p-2 text-[10px] text-violet-200">
+                Source: {activeSourceVideo?.filename ?? "Select a video above"}. The first {generationDuration} seconds are sent to Gemini for transformation; uploads over 500 MB or source clips shorter than this duration are rejected.
+              </p>
+            )}
             <textarea
               value={generationPrompt}
               onChange={(event) => setGenerationPrompt(event.target.value)}
@@ -2730,9 +2808,9 @@ export default function AdminVideoEditorPage() {
                   <option value="16:9">Landscape</option><option value="9:16">Portrait</option>
                 </select>
               </label>
-              <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || generationPrompt.trim().length < 10 || isGeneratingShot} className="inline-flex items-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
+              <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || (generationTask === "EDIT" && !activeSourceVideo) || generationPrompt.trim().length < 10 || isGeneratingShot} className="inline-flex items-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
                 {isGeneratingShot ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-                {isGeneratingShot ? "Queueing…" : "Generate shot"}
+                {isGeneratingShot ? "Queueing…" : generationTask === "EDIT" ? "Transform source" : "Generate shot"}
               </button>
             </div>
             {!workspace?.videoGenerationAvailable && <p className="text-[10px] text-amber-300">Set GEMINI_API_KEY for the app and worker to enable video generation.</p>}
@@ -2740,7 +2818,7 @@ export default function AdminVideoEditorPage() {
             {workspace?.generatedShots.slice(0, 6).map((shot) => (
               <div key={shot.id} className="space-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2">
                 <div className="flex items-center justify-between gap-2 text-[10px]">
-                  <span className="font-medium text-zinc-200">{shot.status === "COMPLETED" ? "Ready" : shot.status === "FAILED" ? "Failed" : `${shot.status.toLowerCase()} · ${shot.progress}%`}</span>
+                  <span className="font-medium text-zinc-200">{shot.status === "COMPLETED" ? "Ready" : shot.status === "FAILED" ? "Failed" : `${shot.status.toLowerCase()} · ${shot.progress}%`} · {shot.task === "EDIT" ? "AI edit" : "Generated"}</span>
                   <span className="truncate text-zinc-500">{shot.galleryTitle}</span>
                 </div>
                 <p className="line-clamp-2 text-[10px] text-zinc-500">{shot.prompt}</p>
@@ -2760,6 +2838,7 @@ export default function AdminVideoEditorPage() {
                 key={activeSourceVideo.id}
                 assetId={activeSourceVideo.id}
                 filename={activeSourceVideo.filename}
+                seekTargetSeconds={sourceSeekTarget}
               />
             ) : (
               <div className="flex aspect-video items-center justify-center rounded-sm bg-black text-xs text-zinc-600">
@@ -2958,6 +3037,15 @@ export default function AdminVideoEditorPage() {
               : planningMode === "AI" ? <Sparkles className="h-4 w-4" /> : <Film className="h-4 w-4" />}
             {planningMode === "AI" ? "Queue AI edit" : "Create manual cut"}
           </button>
+          {planningMode === "AI" && (
+            <div className="space-y-1.5">
+              <button type="button" onClick={handleCreateStoryDeliverables} disabled={isSubmitting || !workspace?.aiProviders[aiProvider] || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]) || !selectedGalleryId || selectedVideoIds.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-violet-700 px-4 py-2 text-sm font-medium text-violet-100 hover:bg-violet-950/60 disabled:opacity-50">
+                Queue 3 story deliverables
+              </button>
+              <p className="text-xs text-zinc-500">{VIDEO_STORY_DELIVERABLES.map((item) => `${item.label} · ${item.durationSeconds}s ${item.aspectRatio}`).join(" / ")}. Each uses the current creative direction.</p>
+              {batchNotice && <p className="text-xs text-emerald-300">{batchNotice}</p>}
+            </div>
+          )}
         </section>
 
         <div
@@ -3085,14 +3173,20 @@ export default function AdminVideoEditorPage() {
 
               {jobDetail.previewUrl ? (
                 <div className="space-y-1">
-                  <video
-                    ref={programVideoRef}
-                    key={jobDetail.previewUrl}
-                    controls
-                    preload="metadata"
-                    src={jobDetail.previewUrl}
-                    className="aspect-video w-full rounded-sm border border-black bg-black"
-                  />
+                  {jobDetail.previousPreviewUrl ? (
+                    <div className="grid gap-2 md:grid-cols-2">
+                      <div className="space-y-1">
+                        <p className="text-[10px] uppercase tracking-wide text-zinc-500">Previous version</p>
+                        <video key={jobDetail.previousPreviewUrl} controls preload="metadata" src={jobDetail.previousPreviewUrl} className="aspect-video w-full rounded-sm border border-zinc-800 bg-black" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-[10px] uppercase tracking-wide text-amber-300">Current revision</p>
+                        <video ref={programVideoRef} key={jobDetail.previewUrl} controls preload="metadata" src={jobDetail.previewUrl} className="aspect-video w-full rounded-sm border border-amber-900 bg-black" />
+                      </div>
+                    </div>
+                  ) : (
+                    <video ref={programVideoRef} key={jobDetail.previewUrl} controls preload="metadata" src={jobDetail.previewUrl} className="aspect-video w-full rounded-sm border border-black bg-black" />
+                  )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] text-zinc-500">
                     <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
                     <div className="flex flex-wrap items-center gap-1">
@@ -3219,6 +3313,35 @@ export default function AdminVideoEditorPage() {
                 <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
                   <h3 className="font-medium text-white">AI footage and audio analysis</h3>
                   <p className="text-sm text-zinc-300">{jobDetail.visualAnalysis.summary}</p>
+                  <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3">
+                    <label className="block text-xs font-medium text-zinc-300" htmlFor="video-selects-search">Search analyzed footage</label>
+                    <input id="video-selects-search" value={sourceSearch} onChange={(event) => setSourceSearch(event.target.value)} placeholder="Try: people, detail, movement, wedding…" className="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white placeholder:text-zinc-600" />
+                    {sourceSearch.trim() && (analysisSearchHits.length ? (
+                      <div className="space-y-1">
+                        {analysisSearchHits.map((hit, index) => (
+                          <button key={`${hit.clipNumber}-${hit.startSeconds}-${index}`} type="button" onClick={() => {
+                            const sourceId = jobDetail.sourceAssetIds?.[hit.clipNumber - 1];
+                            if (jobDetail.galleryId) setSelectedGalleryId(jobDetail.galleryId);
+                            if (sourceId) setActiveSourceAssetId(sourceId);
+                            setSourceSeekTarget(hit.startSeconds);
+                          }} className="flex w-full items-start justify-between gap-3 rounded px-2 py-1.5 text-left text-[11px] hover:bg-zinc-800">
+                            <span className="text-zinc-200">Clip {hit.clipNumber} · {hit.description}</span>
+                            <span className="shrink-0 font-mono text-sky-300">{formatTime(hit.startSeconds)}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : <p className="text-[11px] text-zinc-500">No analyzed moments matched this search.</p>)}
+                  </div>
+                  {analysisCoverage && (
+                    <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-950/50 p-3">
+                      <p className="text-xs font-medium text-zinc-300">Coverage check · {analysisCoverage.shotCount} shots, {analysisCoverage.highlightCount} highlights</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {analysisCoverage.categories.map((category) => <span key={category.label} className={`rounded px-2 py-1 text-[10px] ${category.present ? "bg-emerald-950 text-emerald-300" : "bg-amber-950/70 text-amber-200"}`}>{category.present ? "✓" : "!"} {category.label}</span>)}
+                        <span className="rounded bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300">{analysisCoverage.movementVariety} camera moves</span>
+                      </div>
+                      {analysisCoverage.warnings.map((warning) => <p key={warning} className="text-[10px] text-amber-200">{warning}</p>)}
+                    </div>
+                  )}
                   {jobDetail.visualAnalysis.audioSummary && (
                     <p className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5 text-xs text-zinc-400">Sound: {jobDetail.visualAnalysis.audioSummary}</p>
                   )}
@@ -3362,6 +3485,19 @@ export default function AdminVideoEditorPage() {
                         </div>
                       )}
                       <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3 sm:col-span-2">
+                          <label className="block space-y-1 text-xs text-zinc-400">
+                            <span>Production treatment preset</span>
+                            <select value={stylePreset} onChange={(event) => {
+                              const selected = VIDEO_STYLE_PRESETS.find((preset) => preset.id === event.target.value);
+                              if (selected) setStylePreset(selected.id);
+                            }} className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-white">
+                              {VIDEO_STYLE_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label} — {preset.description}</option>)}
+                            </select>
+                          </label>
+                          <button type="button" onClick={() => updatePlanDraft((current) => current ? applyVideoStylePreset(current, stylePreset) : current)} className="rounded border border-violet-700 px-2.5 py-1.5 text-xs text-violet-200 hover:bg-violet-950/50">Apply treatment to draft</button>
+                          <p className="text-[10px] text-zinc-500">Applies a consistent color look, transition, caption treatment, aspect ratio, and loudness target. All settings remain editable.</p>
+                        </div>
                         <label className="space-y-1 text-xs text-zinc-400">
                           <span>Export title</span>
                           <input

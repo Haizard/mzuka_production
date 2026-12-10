@@ -42,6 +42,55 @@ export interface VideoAudioLoudnessSummary {
   truePeakDbfs?: number;
 }
 
+export interface VideoVisualDefectSummary {
+  blackSegments: Array<{ start: number; end: number }>;
+  freezeSegments: Array<{ start: number; end: number }>;
+}
+
+export function parseFfmpegVisualDefects(stderr: string): VideoVisualDefectSummary {
+  const blackSegments: VideoVisualDefectSummary["blackSegments"] = [];
+  const freezeSegments: VideoVisualDefectSummary["freezeSegments"] = [];
+  for (const match of stderr.matchAll(/black_start:([\d.]+)\s+black_end:([\d.]+)/g)) {
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) blackSegments.push({ start, end });
+  }
+  let freezeStart: number | undefined;
+  for (const match of stderr.matchAll(/freeze_(start|end):\s*([\d.]+)/g)) {
+    const time = Number(match[2]);
+    if (!Number.isFinite(time)) continue;
+    if (match[1] === "start") freezeStart = time;
+    else if (freezeStart !== undefined && time >= freezeStart) {
+      freezeSegments.push({ start: freezeStart, end: time });
+      freezeStart = undefined;
+    }
+  }
+  return { blackSegments, freezeSegments };
+}
+
+export function createVisualDefectChecks(defects: VideoVisualDefectSummary) {
+  const midSequenceBlack = defects.blackSegments.filter((segment) => segment.end - segment.start >= 1.5);
+  const longFreezes = defects.freezeSegments.filter((segment) => segment.end - segment.start >= 2);
+  const formatSegments = (segments: Array<{ start: number; end: number }>) => segments.slice(0, 3)
+    .map((segment) => `${segment.start.toFixed(1)}–${segment.end.toFixed(1)}s`).join(", ");
+  return [
+    {
+      label: "Black frames",
+      status: midSequenceBlack.length ? "WARN" as const : "PASS" as const,
+      detail: midSequenceBlack.length
+        ? `Detected ${midSequenceBlack.length} black segment(s) lasting at least 1.5 seconds: ${formatSegments(midSequenceBlack)}. Check for unintended gaps.`
+        : "No black segment lasting at least 1.5 seconds was detected.",
+    },
+    {
+      label: "Frozen frames",
+      status: longFreezes.length ? "WARN" as const : "PASS" as const,
+      detail: longFreezes.length
+        ? `Detected ${longFreezes.length} freeze(s) lasting at least 2 seconds: ${formatSegments(longFreezes)}. Check whether they are intentional.`
+        : "No freeze lasting at least 2 seconds was detected.",
+    },
+  ];
+}
+
 export function parseEbuR128Summary(stderr: string): VideoAudioLoudnessSummary {
   const integrated = [...stderr.matchAll(/\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS\b/gi)].at(-1)?.[1];
   const truePeak = [...stderr.matchAll(/\bPeak:\s*(-?\d+(?:\.\d+)?)\s*dBFS\b/gi)].at(-1)?.[1];
@@ -65,6 +114,7 @@ export function createVideoEditQualityReport(input: {
     timelineSeconds: number;
     word: string;
   }>;
+  visualDefects?: VideoVisualDefectSummary;
 }): VideoEditQualityReport {
   const checks: VideoEditQualityReport["checks"] = [];
   const frameTolerance = 2 / Math.max(1, input.expectedFrameRate);
@@ -145,6 +195,8 @@ export function createVideoEditQualityReport(input: {
       detail: detail.slice(0, 300),
     });
   }
+
+  if (input.visualDefects) checks.push(...createVisualDefectChecks(input.visualDefects));
 
   return VideoEditQualityReportSchema.parse({
     checkedAt: new Date().toISOString(),

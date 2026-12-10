@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 
 const GeminiVideoInteractionSchema = z.object({
   id: z.string().min(1).max(300),
@@ -23,16 +25,29 @@ export type GeneratedVideoOptions = {
   resolution: "720p";
 };
 
+export type UploadedGeminiVideo = {
+  name: string;
+  uri: string;
+  mimeType: string;
+  state?: string;
+};
+
 export function isGeminiVideoGenerationConfigured() {
   const key = process.env.GEMINI_API_KEY?.trim();
   return Boolean(key && !/^replace[-_]?me$/i.test(key));
 }
 
-export function buildGeminiVideoRequest(options: GeneratedVideoOptions, model = "gemini-omni-1.2-flash") {
+export function buildGeminiVideoRequest(
+  options: GeneratedVideoOptions,
+  model = "gemini-omni-1.2-flash",
+  sourceVideoUri?: string,
+) {
   return {
     model,
-    input: options.prompt,
-    generation_config: { video_config: { task: "text_to_video" } },
+    input: sourceVideoUri
+      ? [{ type: "video", uri: sourceVideoUri }, { type: "text", text: options.prompt }]
+      : options.prompt,
+    generation_config: { video_config: { task: sourceVideoUri ? "edit" : "text_to_video" } },
     response_format: {
       type: "video",
       duration: `${options.durationSeconds}s`,
@@ -42,6 +57,123 @@ export function buildGeminiVideoRequest(options: GeneratedVideoOptions, model = 
     background: true,
     store: true,
   };
+}
+
+export async function uploadGeminiVideoFile(
+  filePath: string,
+  mimeType: string,
+  displayName: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<UploadedGeminiVideo> {
+  const key = getApiKey();
+  const fileStats = await stat(filePath);
+  if (!fileStats.isFile() || fileStats.size <= 0 || fileStats.size > 500_000_000) {
+    throw new Error("The source video is empty or exceeds the 500 MB editing limit.");
+  }
+  const started = await fetchImpl("https://generativelanguage.googleapis.com/upload/v1beta/files", {
+    method: "POST",
+    headers: {
+      "x-goog-api-key": key,
+      "X-Goog-Upload-Protocol": "resumable",
+      "X-Goog-Upload-Command": "start",
+      "X-Goog-Upload-Header-Content-Length": String(fileStats.size),
+      "X-Goog-Upload-Header-Content-Type": mimeType,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ file: { display_name: displayName } }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!started.ok) throw new Error(`Gemini source upload could not be started (HTTP ${started.status}).`);
+  const uploadUrl = started.headers.get("x-goog-upload-url");
+  if (!uploadUrl) throw new Error("Gemini did not return a resumable source upload URL.");
+  const parsedUploadUrl = new URL(uploadUrl);
+  if (parsedUploadUrl.protocol !== "https:" || parsedUploadUrl.hostname !== "generativelanguage.googleapis.com") {
+    throw new Error("Gemini returned an unexpected source upload destination.");
+  }
+  const source = createReadStream(filePath);
+  const iterator = source[Symbol.asyncIterator]();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await iterator.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      source.destroy();
+      await iterator.return?.();
+    },
+  });
+  const request: RequestInit & { duplex: "half" } = {
+    method: "POST",
+    headers: {
+      "Content-Length": String(fileStats.size),
+      "X-Goog-Upload-Offset": "0",
+      "X-Goog-Upload-Command": "upload, finalize",
+    },
+    body,
+    duplex: "half",
+    signal: AbortSignal.timeout(30 * 60_000),
+  };
+  const uploaded = await fetchImpl(parsedUploadUrl, request);
+  if (!uploaded.ok) throw new Error(`Gemini source upload failed (HTTP ${uploaded.status}).`);
+  return parseGeminiFile(await uploaded.json());
+}
+
+function parseGeminiFile(input: unknown): UploadedGeminiVideo {
+  const raw = z.object({ file: z.object({
+    name: z.string().regex(/^files\/[A-Za-z0-9-]+$/),
+    uri: z.string().url(),
+    mimeType: z.string().optional(),
+    state: z.string().optional(),
+  }).passthrough() }).parse(input).file;
+  if (!raw.uri.startsWith("https://generativelanguage.googleapis.com/")) {
+    throw new Error("Gemini returned an unsupported source file URI.");
+  }
+  return { name: raw.name, uri: raw.uri, mimeType: raw.mimeType ?? "video/mp4", state: raw.state };
+}
+
+export async function getGeminiVideoFile(name: string, fetchImpl: typeof fetch = fetch) {
+  if (!/^files\/[A-Za-z0-9-]+$/.test(name)) throw new Error("The Gemini source file ID is invalid.");
+  const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/${name}`, {
+    headers: { "x-goog-api-key": getApiKey() },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(`Gemini source file status failed (HTTP ${response.status}).`);
+  return parseGeminiFile(await response.json());
+}
+
+export async function deleteGeminiVideoFile(name: string, fetchImpl: typeof fetch = fetch) {
+  if (!/^files\/[A-Za-z0-9-]+$/.test(name)) return;
+  const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/${name}`, {
+    method: "DELETE",
+    headers: { "x-goog-api-key": getApiKey() },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok && response.status !== 404) {
+    console.warn(`[video-generation] Gemini source file cleanup failed (HTTP ${response.status}).`);
+  }
+}
+
+export async function waitForGeminiVideoFile(
+  file: UploadedGeminiVideo,
+  fetchImpl: typeof fetch = fetch,
+  onPoll?: () => Promise<void>,
+  pollIntervalMs = 5000,
+) {
+  const deadline = Date.now() + 15 * 60_000;
+  let current = file;
+  while (current.state === "PROCESSING") {
+    if (Date.now() >= deadline) throw new Error("Gemini source video processing exceeded its 15-minute limit.");
+    await onPoll?.();
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    current = await getGeminiVideoFile(current.name, fetchImpl);
+  }
+  if (current.state === "FAILED") throw new Error("Gemini could not process the source video for editing.");
+  return current;
 }
 
 export function parseGeminiVideoInteraction(input: unknown) {
@@ -71,9 +203,10 @@ async function requestJson(url: string, init: RequestInit, fetchImpl: typeof fet
 export async function startGeminiVideoGeneration(
   options: GeneratedVideoOptions,
   fetchImpl: typeof fetch = fetch,
+  sourceVideoUri?: string,
 ) {
   const key = getApiKey();
-  const input = buildGeminiVideoRequest(options, process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash");
+  const input = buildGeminiVideoRequest(options, process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash", sourceVideoUri);
   const raw = await requestJson("https://generativelanguage.googleapis.com/v1beta/interactions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },

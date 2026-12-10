@@ -68,6 +68,8 @@ const TranslateCaptionsSchema = z.object({
 const CreateVideoGenerationSchema = z.object({
   galleryId: z.string().cuid(),
   videoEditJobId: z.string().cuid().optional(),
+  task: z.enum(["GENERATE", "EDIT"]).default("GENERATE"),
+  sourceMediaAssetId: z.string().cuid().optional(),
   prompt: z.string().trim().min(10).max(4000),
   durationSeconds: z.number().int().min(3).max(15),
   aspectRatio: z.enum(["16:9", "9:16"]),
@@ -147,6 +149,8 @@ export async function getVideoEditWorkspaceAction() {
         id: true,
         galleryId: true,
         videoEditJobId: true,
+        task: true,
+        sourceMediaAssetId: true,
         prompt: true,
         status: true,
         progress: true,
@@ -187,6 +191,8 @@ export async function getVideoEditWorkspaceAction() {
       id: job.id,
       galleryId: job.galleryId,
       videoEditJobId: job.videoEditJobId,
+      task: job.task,
+      sourceMediaAssetId: job.sourceMediaAssetId,
       galleryTitle: job.gallery.title,
       prompt: job.prompt,
       status: job.status,
@@ -212,6 +218,19 @@ export async function createVideoGenerationJobAction(input: unknown) {
     select: { id: true },
   });
   if (!gallery) return { success: false as const, error: "Gallery not found." };
+  if (parsed.data.task === "EDIT") {
+    if (!parsed.data.sourceMediaAssetId) {
+      return { success: false as const, error: "Choose a source video to edit." };
+    }
+    const source = await prisma.mediaAsset.findFirst({
+      where: { id: parsed.data.sourceMediaAssetId, galleryId: gallery.id, kind: "VIDEO" },
+      select: { id: true, sizeBytes: true },
+    });
+    if (!source) return { success: false as const, error: "The source video must belong to the selected gallery." };
+    if (source.sizeBytes !== null && source.sizeBytes > BigInt(500_000_000)) {
+      return { success: false as const, error: "Choose a source video below 500 MB for AI editing." };
+    }
+  }
   if (parsed.data.videoEditJobId) {
     const editJob = await prisma.videoEditJob.findUnique({
       where: { id: parsed.data.videoEditJobId },
@@ -230,6 +249,8 @@ export async function createVideoGenerationJobAction(input: unknown) {
       galleryId: gallery.id,
       createdById: user.id,
       videoEditJobId: parsed.data.videoEditJobId,
+      task: parsed.data.task,
+      sourceMediaAssetId: parsed.data.task === "EDIT" ? parsed.data.sourceMediaAssetId : undefined,
       prompt: parsed.data.prompt,
       durationSeconds: parsed.data.durationSeconds,
       aspectRatio: parsed.data.aspectRatio,
@@ -683,6 +704,15 @@ export async function getVideoEditJobAction(jobId: string) {
       outputFilename: true,
       outputStorageProvider: true,
       outputMediaAssetId: true,
+      revisionOfJob: {
+        select: {
+          id: true,
+          status: true,
+          outputKey: true,
+          outputStorageProvider: true,
+          outputFilename: true,
+        },
+      },
     },
   });
   if (!job) return { success: false as const, error: "Edit job not found." };
@@ -730,6 +760,19 @@ export async function getVideoEditJobAction(jobId: string) {
     }
   }
 
+  let previousPreviewUrl: string | null = null;
+  const previous = job.revisionOfJob;
+  if (previous && ["AWAITING_REVIEW", "APPROVED"].includes(previous.status) && previous.outputKey) {
+    if (previous.outputStorageProvider === "LOCAL") {
+      previousPreviewUrl = `/api/admin/video-editor/jobs/${encodeURIComponent(previous.id)}/preview`;
+    } else {
+      const signed = previous.outputStorageProvider === "R2"
+        ? await generateR2PreviewUrl(previous.outputKey, 7200)
+        : await generateS3PreviewUrl(previous.outputKey, 7200);
+      if (signed.success && signed.previewUrl) previousPreviewUrl = signed.previewUrl;
+    }
+  }
+
   return {
     success: true as const,
     job: {
@@ -749,6 +792,8 @@ export async function getVideoEditJobAction(jobId: string) {
       outputFilename: job.outputFilename,
       outputMediaAssetId: job.outputMediaAssetId,
       previewUrl,
+      previousPreviewUrl,
+      revisionOfJobId: previous?.id ?? null,
     },
   };
 }
@@ -878,6 +923,7 @@ export async function createVideoEditRevisionAction(jobId: string) {
       data: {
         galleryId: source.galleryId,
         createdById: user.id,
+        revisionOfJobId: source.id,
         sourceAssetIds: sourceAssetIds.data,
         prompt: source.prompt,
         aiProvider: source.aiProvider,
@@ -982,6 +1028,7 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
       data: {
         galleryId: source.galleryId,
         createdById: user.id,
+        revisionOfJobId: source.id,
         sourceAssetIds: sourceAssetIds.data,
         prompt: parsed.data.prompt,
         aiProvider: parsed.data.aiProvider,

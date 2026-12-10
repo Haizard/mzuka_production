@@ -13,7 +13,16 @@ export default defineConfig({
     },
     // .migration-backup is a stale full copy of the project; collecting its tests
     // would run duplicate suites against the live database.
-    exclude: ["**/node_modules/**", "**/.next/**", "**/.migration-backup/**", "**/filmcraft-main/**"],
+    // These checked-in repositories are reference material, not part of this app's test suite.
+    exclude: [
+      "**/node_modules/**",
+      "**/.next/**",
+      "**/.migration-backup/**",
+      "**/filmcraft-main/**",
+      "**/hyperframes-main/**",
+      "**/remotion-main/**",
+      "**/whisper-main/**",
+    ],
   },
   resolve: {
     alias: {

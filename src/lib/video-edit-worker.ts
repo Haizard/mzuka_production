@@ -41,15 +41,20 @@ import {
 } from "@/lib/video-transcript";
 import {
   createVideoEditQualityReport,
+  parseFfmpegVisualDefects,
   parseEbuR128Summary,
   VideoEditEditorialReviewSchema,
   type VideoEditEditorialReview,
 } from "@/lib/video-edit-quality";
 import {
   deleteGeminiVideoInteraction,
+  deleteGeminiVideoFile,
   downloadGeminiGeneratedVideo,
+  getGeminiVideoFile,
   getGeminiVideoInteraction,
   startGeminiVideoGeneration,
+  uploadGeminiVideoFile,
+  waitForGeminiVideoFile,
 } from "@/lib/video-generation";
 import {
   copyFileToLocalMedia,
@@ -876,6 +881,17 @@ async function processClaimedJob(jobId: string) {
     }
 
     const outputProbe = await probeVideo(outputPath, job.id);
+    let visualDefects: ReturnType<typeof parseFfmpegVisualDefects> | undefined;
+    try {
+      const scan = await runFfmpeg([
+        "-hide_banner", "-i", outputPath,
+        "-vf", "blackdetect=d=1.5:pix_th=0.10,freezedetect=n=-50dB:d=2",
+        "-an", "-f", "null", "-",
+      ], { timeoutMs: Math.max(60_000, outputProbe.duration * 4_000), jobId: job.id, acceptFailure: true });
+      visualDefects = parseFfmpegVisualDefects(scan.stderr);
+    } catch (error) {
+      console.warn(`[video-edit-worker] Visual QC unavailable for job ${job.id}:`, error);
+    }
     let audioLoudness: ReturnType<typeof parseEbuR128Summary> | undefined;
     if (outputProbe.hasAudio) {
       try {
@@ -894,6 +910,7 @@ async function processClaimedJob(jobId: string) {
       ),
       outputBytes: outputStats.size,
       ...(audioLoudness ? { audioLoudness } : {}),
+      ...(visualDefects ? { visualDefects } : {}),
       ...(transcript ? { speechBoundaryIssues: findSpeechBoundaryIssues(plan, transcript) } : {}),
     });
     let editorialReview: VideoEditEditorialReview | undefined;
@@ -1035,11 +1052,56 @@ async function processClaimedVideoGenerationJob(jobId: string) {
     : 30 * 60 * 1000;
   const workspace = await mkdtemp(join(tmpdir(), "mg-video-generation-"));
   let interactionId = job.interactionId ?? undefined;
+  let sourceFileName = job.sourceFileName ?? undefined;
   let outputKey: string | undefined;
   let outputProvider: "S3" | "R2" | "LOCAL" | undefined;
   try {
     await assertVideoGenerationProcessing(job.id);
     await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { progress: 5 } });
+    let sourceVideoUri: string | undefined;
+    if (job.task === "EDIT" && !interactionId) {
+      if (!job.sourceMediaAssetId) throw new Error("Choose a source video before requesting an AI edit.");
+      const source = await prisma.mediaAsset.findFirst({
+        where: { id: job.sourceMediaAssetId, galleryId: job.galleryId, kind: "VIDEO" },
+        select: { storageProvider: true, originalKey: true, mimeType: true, sizeBytes: true },
+      });
+      if (!source) throw new Error("The source video is no longer available in this gallery.");
+      if (source.sizeBytes !== null && source.sizeBytes > BigInt(500_000_000)) {
+        throw new Error("The source video exceeds the 500 MB AI edit limit.");
+      }
+      const originalPath = join(workspace, "ai-edit-original");
+      if (source.storageProvider === "LOCAL") {
+        await copyLocalMediaToFile(source.originalKey, originalPath, 500_000_000);
+      } else if (source.storageProvider === "R2") {
+        await downloadR2ObjectToFile(source.originalKey, originalPath, 500_000_000);
+      } else {
+        await downloadS3ObjectToFile(source.originalKey, originalPath, 500_000_000);
+      }
+      const sourceInfo = await probeVideo(originalPath);
+      if (sourceInfo.duration < job.durationSeconds) {
+        throw new Error(`The selected source is ${sourceInfo.duration.toFixed(1)} seconds long; choose an edit length no longer than the source.`);
+      }
+      const editInputPath = join(workspace, "ai-edit-input.mp4");
+      const prepared = await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-i", originalPath,
+        "-t", String(job.durationSeconds),
+        "-an",
+        "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart", editInputPath,
+      ], { timeoutMs: Math.max(120_000, job.durationSeconds * 10_000) });
+      if (prepared.exitCode !== 0) throw new Error(prepared.stderr.slice(-600) || "Could not prepare the source clip for AI editing.");
+
+      let sourceFile = sourceFileName ? await getGeminiVideoFile(sourceFileName) : undefined;
+      if (!sourceFile) {
+        sourceFile = await uploadGeminiVideoFile(editInputPath, "video/mp4", `video-edit-${job.id}.mp4`);
+        sourceFileName = sourceFile.name;
+        await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { sourceFileName, progress: 12 } });
+      }
+      sourceFile = await waitForGeminiVideoFile(sourceFile, fetch, () => assertVideoGenerationProcessing(job.id));
+      sourceVideoUri = sourceFile.uri;
+    }
     let interaction = interactionId
       ? await getGeminiVideoInteraction(interactionId)
       : await startGeminiVideoGeneration({
@@ -1047,7 +1109,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
         durationSeconds: job.durationSeconds,
         aspectRatio: job.aspectRatio as "16:9" | "9:16",
         resolution: "720p",
-      });
+      }, fetch, sourceVideoUri);
     if (!interactionId) {
       interactionId = interaction.id;
       await prisma.videoGenerationJob.update({
@@ -1180,6 +1242,13 @@ async function processClaimedVideoGenerationJob(jobId: string) {
         await deleteGeminiVideoInteraction(interactionId);
       } catch (error) {
         console.warn(`[video-generation] Interaction cleanup failed for job ${job.id}:`, error);
+      }
+    }
+    if (sourceFileName) {
+      try {
+        await deleteGeminiVideoFile(sourceFileName);
+      } catch (error) {
+        console.warn(`[video-generation] Source file cleanup failed for job ${job.id}:`, error);
       }
     }
     await rm(workspace, { recursive: true, force: true });
