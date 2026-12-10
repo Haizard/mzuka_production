@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
+import { generateR2PreviewUrl } from "@/lib/r2";
 import { streamLocalMedia } from "@/lib/video-editor-storage";
 
 export const runtime = "nodejs";
@@ -39,7 +40,9 @@ export async function GET(
     );
   }
 
-  const preview = await generateS3PreviewUrl(asset.originalKey, 900);
+  const preview = asset.storageProvider === "R2"
+    ? await generateR2PreviewUrl(asset.originalKey, 900)
+    : await generateS3PreviewUrl(asset.originalKey, 900);
   if (!preview.success || !preview.previewUrl) {
     return NextResponse.json(
       { error: preview.error ?? "Could not open the source video." },

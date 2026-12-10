@@ -62,7 +62,7 @@ describe("video editor local storage", () => {
     expect(() => createLocalMediaKey("outputs", "../secret.mp4")).toThrow(/Invalid local media filename/);
 
     process.env.NODE_ENV = "production";
-    expect(getVideoEditStorageProvider()).toBe("S3");
+    expect(getVideoEditStorageProvider()).toBe("R2");
     expect(() => getLocalMediaPath("local://video-editor/uploads/clip.mp4")).toThrow(/disabled in production/);
   });
 });

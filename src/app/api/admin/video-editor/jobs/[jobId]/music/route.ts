@@ -7,6 +7,7 @@ import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { buildS3Key, deleteS3Object, uploadFileToS3 } from "@/lib/s3";
+import { deleteR2Object, uploadFileToR2 } from "@/lib/r2";
 import {
   copyFileToLocalMedia,
   createLocalMediaKey,
@@ -120,6 +121,8 @@ export async function PUT(
 
     if (job.outputStorageProvider === "LOCAL") {
       await copyFileToLocalMedia(temporaryPath, key, MAX_MUSIC_BYTES);
+    } else if (job.outputStorageProvider === "R2") {
+      await uploadFileToR2(key, temporaryPath, contentType);
     } else {
       await uploadFileToS3(key, temporaryPath, contentType);
     }
@@ -139,6 +142,7 @@ export async function PUT(
     });
     if (updated.count !== 1) {
       if (job.outputStorageProvider === "LOCAL") await removeLocalMediaFile(key);
+      else if (job.outputStorageProvider === "R2") await deleteR2Object(key);
       else await deleteS3Object(key);
       storedKey = null;
       return NextResponse.json({ error: "The edit job is no longer waiting for an upload." }, { status: 409 });
@@ -149,6 +153,7 @@ export async function PUT(
     if (storedKey) {
       try {
         if (job.outputStorageProvider === "LOCAL") await removeLocalMediaFile(storedKey);
+        else if (job.outputStorageProvider === "R2") await deleteR2Object(storedKey);
         else await deleteS3Object(storedKey);
       } catch (cleanupError) {
         console.error("[video-editor/music-upload] Could not clean up failed soundtrack:", cleanupError);

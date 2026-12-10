@@ -1,7 +1,7 @@
 /**
  * POST /api/media/upload
- * Admin-only — generates presigned PUT URLs so the browser uploads directly
- * to S3 without passing through the server (avoids 4MB Vercel body limit).
+ * Admin-only — generates presigned Cloudflare R2 PUT URLs so the browser
+ * uploads directly without passing through the server (avoids body limits).
  *
  * Body (JSON):
  *   {
@@ -10,13 +10,14 @@
  *   }
  *
  * Returns:
- *   { uploads: Array<{ filename, s3Key, uploadUrl, kind }> }
+ *   { uploads: Array<{ filename, s3Key, uploadUrl, storageProvider, kind }> }
  */
 
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
-import { generateS3UploadUrl, validateMediaFile } from "@/lib/s3";
+import { validateMediaFile } from "@/lib/s3";
+import { generateR2UploadUrl } from "@/lib/r2";
 import { nanoid } from "nanoid";
 
 interface FileInput {
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest) {
       // Deduplicate: add nanoid prefix to filename to avoid collisions
       const uniqueFilename = `${nanoid(8)}_${filename}`;
 
-      const result = await generateS3UploadUrl(bookingId, uniqueFilename, mimeType, "raw", sizeBytes);
+      const result = await generateR2UploadUrl(bookingId, uniqueFilename, mimeType, "raw", sizeBytes);
 
       if (!result.success || !result.uploadUrl || !result.s3Key) {
         errors.push({ filename, error: result.error ?? "Failed to generate upload URL" });
@@ -104,6 +105,7 @@ export async function POST(req: NextRequest) {
         uniqueFilename,
         s3Key:     result.s3Key,
         uploadUrl: result.uploadUrl,
+        storageProvider: "R2",
         kind:      validation.kind,
         mimeType,
         sizeBytes: sizeBytes ?? null,

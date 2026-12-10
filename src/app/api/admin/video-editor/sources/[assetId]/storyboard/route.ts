@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
+import { generateR2PreviewUrl } from "@/lib/r2";
 import { getLocalMediaPath } from "@/lib/video-editor-storage";
 import { chooseStoryboardFrameTimes, parseSceneChangeTimes } from "@/lib/video-storyboard";
 
@@ -96,7 +97,9 @@ export async function GET(
     if (asset.storageProvider === "LOCAL") {
       inputPath = getLocalMediaPath(asset.originalKey);
     } else {
-      const signed = await generateS3PreviewUrl(asset.originalKey, 900);
+      const signed = asset.storageProvider === "R2"
+        ? await generateR2PreviewUrl(asset.originalKey, 900)
+        : await generateS3PreviewUrl(asset.originalKey, 900);
       if (!signed.success || !signed.previewUrl) {
         return NextResponse.json(
           { error: signed.error ?? "Could not open the source video." },

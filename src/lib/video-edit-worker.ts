@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import ffmpegPath from "ffmpeg-static";
 import sharp from "sharp";
 import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, getS3BucketName, uploadFileToS3 } from "@/lib/s3";
+import { deleteR2Object, downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
 import {
   generateBedrockVideoText,
@@ -496,7 +497,7 @@ function bedrockVideoFormat(mimeType: string) {
 async function analyzeSourceVideos(
   provider: "BEDROCK" | "GEMINI",
   assets: Array<{
-    storageProvider: "LOCAL" | "S3";
+    storageProvider: "LOCAL" | "S3" | "R2";
     originalKey: string;
     mimeType: string;
   }>,
@@ -540,11 +541,11 @@ async function analyzeSourceVideos(
       ? getS3BucketName()
       : null;
     const inlineStats = await Promise.all(assets.map((asset, index) =>
-      asset.storageProvider === "LOCAL" ? stat(inputPaths[index]) : null
+      asset.storageProvider !== "S3" ? stat(inputPaths[index]) : null
     ));
     const inlineBytes = inlineStats.reduce((total, fileStats) => total + (fileStats?.size ?? 0), 0);
     if (inlineBytes > MAX_BEDROCK_INLINE_VIDEO_BYTES) {
-      throw new Error("Bedrock accepts a combined local video input up to 24 MB. Choose Gemini for larger local videos.");
+      throw new Error("Bedrock accepts a combined local or Cloudflare R2 video input up to 24 MB. Choose Gemini for larger videos.");
     }
     const bedrockInputs = await Promise.all(assets.map(async (asset, index) => {
       const format = bedrockVideoFormat(asset.mimeType);
@@ -676,7 +677,9 @@ async function processClaimedJob(jobId: string) {
       await assertJobProcessing(job.id);
       const bytes = asset.storageProvider === "LOCAL"
         ? await copyLocalMediaToFile(asset.originalKey, inputPath, remainingBytes)
-        : await downloadS3ObjectToFile(asset.originalKey, inputPath, remainingBytes);
+        : asset.storageProvider === "R2"
+          ? await downloadR2ObjectToFile(asset.originalKey, inputPath, remainingBytes)
+          : await downloadS3ObjectToFile(asset.originalKey, inputPath, remainingBytes);
       await assertJobProcessing(job.id);
       downloadedBytes += BigInt(bytes);
       inputPaths.push(inputPath);
@@ -762,7 +765,9 @@ async function processClaimedJob(jobId: string) {
       await assertJobProcessing(job.id);
       const musicBytes = job.musicStorageProvider === "LOCAL"
         ? await copyLocalMediaToFile(job.musicKey, musicPath, MAX_MUSIC_BYTES)
-        : await downloadS3ObjectToFile(job.musicKey, musicPath, MAX_MUSIC_BYTES);
+        : job.musicStorageProvider === "R2"
+          ? await downloadR2ObjectToFile(job.musicKey, musicPath, MAX_MUSIC_BYTES)
+          : await downloadS3ObjectToFile(job.musicKey, musicPath, MAX_MUSIC_BYTES);
       await assertJobProcessing(job.id);
       if (musicBytes <= 0) throw new Error("The uploaded soundtrack is empty.");
       await probeAudio(musicPath, job.id);
@@ -927,6 +932,10 @@ async function processClaimedJob(jobId: string) {
       : buildS3Key(job.gallery.bookingId, "edited", filename);
     if (job.outputStorageProvider === "LOCAL") {
       await copyFileToLocalMedia(outputPath, outputKey, MAX_OUTPUT_BYTES);
+    } else if (job.outputStorageProvider === "R2") {
+      await uploadFileToR2(outputKey, outputPath, getVideoEditOutputMimeType(plan), {
+        beforePart: () => assertJobProcessing(job.id),
+      });
     } else {
       await uploadFileToS3(outputKey, outputPath, getVideoEditOutputMimeType(plan), {
         beforePart: () => assertJobProcessing(job.id),
@@ -948,6 +957,7 @@ async function processClaimedJob(jobId: string) {
     if (finalized.count !== 1) {
       try {
         if (job.outputStorageProvider === "LOCAL") await removeLocalMediaFile(outputKey);
+        else if (job.outputStorageProvider === "R2") await deleteR2Object(outputKey);
         else await deleteS3Object(outputKey);
       } catch (cleanupError) {
         console.error(
@@ -1026,7 +1036,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
   const workspace = await mkdtemp(join(tmpdir(), "mg-video-generation-"));
   let interactionId = job.interactionId ?? undefined;
   let outputKey: string | undefined;
-  let outputProvider: "S3" | "LOCAL" | undefined;
+  let outputProvider: "S3" | "R2" | "LOCAL" | undefined;
   try {
     await assertVideoGenerationProcessing(job.id);
     await prisma.videoGenerationJob.update({ where: { id: job.id }, data: { progress: 5 } });
@@ -1077,6 +1087,10 @@ async function processClaimedVideoGenerationJob(jobId: string) {
       : buildS3Key(job.gallery.bookingId, "edited", filename);
     if (outputProvider === "LOCAL") {
       await copyFileToLocalMedia(outputPath, outputKey, 500_000_000);
+    } else if (outputProvider === "R2") {
+      await uploadFileToR2(outputKey, outputPath, "video/mp4", {
+        beforePart: () => assertVideoGenerationProcessing(job.id),
+      });
     } else {
       await uploadFileToS3(outputKey, outputPath, "video/mp4");
     }
@@ -1148,6 +1162,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
     if (outputKey && outputProvider) {
       try {
         if (outputProvider === "LOCAL") await removeLocalMediaFile(outputKey);
+        else if (outputProvider === "R2") await deleteR2Object(outputKey);
         else await deleteS3Object(outputKey);
       } catch (cleanupError) {
         console.error(`[video-generation] Could not clean up output for job ${job.id}:`, cleanupError);

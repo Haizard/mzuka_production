@@ -44,6 +44,7 @@ enum MediaKind {
 
 enum MediaStorageProvider {
   S3
+  R2
   LOCAL
 }
 

@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requireAdminAccess, canManageGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
+import { generateR2PreviewUrl, generateR2UploadUrl } from "@/lib/r2";
 import {
   validateVideoEditPlan,
   VideoEditPlanSchema,
@@ -719,7 +720,9 @@ export async function getVideoEditJobAction(jobId: string) {
     if (job.outputStorageProvider === "LOCAL") {
       previewUrl = `/api/admin/video-editor/jobs/${encodeURIComponent(job.id)}/preview`;
     } else {
-      const preview = await generateS3PreviewUrl(job.outputKey, 7200);
+      const preview = job.outputStorageProvider === "R2"
+        ? await generateR2PreviewUrl(job.outputKey, 7200)
+        : await generateS3PreviewUrl(job.outputKey, 7200);
       if (!preview.success || !preview.previewUrl) {
         return { success: false as const, error: preview.error ?? "Could not load the rendered preview." };
       }
@@ -1236,13 +1239,9 @@ export async function uploadVideoDirectAction(input: unknown) {
       return { success: false as const, error: "Gallery not found." };
     }
 
-    const uploadResult = await generateS3UploadUrl(
-      gallery.bookingId,
-      filename,
-      filetype,
-      "raw",
-      sizeBytes
-    );
+    const uploadResult = provider === "S3"
+      ? await generateS3UploadUrl(gallery.bookingId, filename, filetype, "raw", sizeBytes)
+      : await generateR2UploadUrl(gallery.bookingId, filename, filetype, "raw", sizeBytes);
     if (!uploadResult.success || !uploadResult.s3Key) {
       return { success: false as const, error: uploadResult.error ?? "Could not prepare upload." };
     }
@@ -1251,7 +1250,7 @@ export async function uploadVideoDirectAction(input: unknown) {
       data: {
         galleryId,
         kind: "VIDEO",
-        storageProvider: "S3",
+        storageProvider: provider,
         originalKey: uploadResult.s3Key,
         filename,
         mimeType: filetype,
@@ -1266,7 +1265,7 @@ export async function uploadVideoDirectAction(input: unknown) {
         action: "MEDIA_UPLOADED",
         entity: "MediaAsset",
         entityId: mediaAsset.id,
-        metadata: { galleryId, filename, kind: "VIDEO", storageProvider: "S3" },
+        metadata: { galleryId, filename, kind: "VIDEO", storageProvider: provider },
       },
     });
 
@@ -1275,7 +1274,7 @@ export async function uploadVideoDirectAction(input: unknown) {
       mediaAssetId: mediaAsset.id,
       galleryId,
       uploadUrl: uploadResult.uploadUrl!,
-      storageProvider: "S3" as const,
+      storageProvider: provider,
     };
   } catch (error) {
     console.error("Failed to upload video directly:", error);

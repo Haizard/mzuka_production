@@ -5,24 +5,31 @@ import { dirname, join, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable as NodeReadable } from "node:stream";
 
-export type MediaStorageProvider = "S3" | "LOCAL";
+export type MediaStorageProvider = "S3" | "R2" | "LOCAL";
 export type VideoEditAiProvider = "BEDROCK" | "GEMINI";
 
 const LOCAL_KEY_PATTERN = /^local:\/\/video-editor\/(uploads|outputs)\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export function getVideoEditStorageProvider(): MediaStorageProvider {
   const configured = process.env.VIDEO_EDIT_STORAGE_PROVIDER?.toLowerCase();
-  if (configured && configured !== "local" && configured !== "s3") {
-    throw new Error("VIDEO_EDIT_STORAGE_PROVIDER must be 'local' or 's3'.");
+  if (configured && configured !== "local" && configured !== "s3" && configured !== "r2") {
+    throw new Error("VIDEO_EDIT_STORAGE_PROVIDER must be 'local', 's3', or 'r2'.");
   }
+  if (configured === "r2") return "R2";
+  if (configured === "s3") return "S3";
+  if (configured === "local") return "LOCAL";
   if (process.env.NODE_ENV === "production") {
     // Local storage is allowed in production only when explicitly requested,
     // for testing. Files live in the server's temporary directory and are
     // not durable across deploys or instances.
-    if (configured === "local") return "LOCAL";
-    return "S3";
+    return "R2";
   }
-  return configured === "s3" ? "S3" : "LOCAL";
+  const r2CredentialsPresent = Boolean(
+    process.env.CLOUDFLARE_S3_API_ENDPOINT
+    && process.env.CLOUDFLARE_ACCESS_KEY_ID
+    && (process.env.CLOUDFLARE_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_SECRECT_ACCESS_KEY)
+  );
+  return r2CredentialsPresent ? "R2" : "LOCAL";
 }
 
 export function createLocalMediaKey(

@@ -14,7 +14,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
-import { listBookingFiles } from "@/lib/s3";
+import { listBookingFiles, isS3StorageConfigured } from "@/lib/s3";
+import { listR2BookingFiles, isR2StorageConfigured } from "@/lib/r2";
 
 export async function GET(
   req: NextRequest,
@@ -51,7 +52,14 @@ export async function GET(
     }
 
     // ── List S3 objects ───────────────────────────────────────────────────────
-    const allFiles = await listBookingFiles(bookingId);
+    const [legacyS3Files, cloudflareR2Files] = await Promise.all([
+      isS3StorageConfigured() ? listBookingFiles(bookingId) : Promise.resolve([]),
+      isR2StorageConfigured() ? listR2BookingFiles(bookingId) : Promise.resolve([]),
+    ]);
+    const allFiles = [
+      ...legacyS3Files.map((file) => ({ ...file, storageProvider: "S3" as const })),
+      ...cloudflareR2Files.map((file) => ({ ...file, storageProvider: "R2" as const })),
+    ];
 
     // Clients only see previews unless paid
     const isPaid = booking.paymentStatus === "PAID";
@@ -65,6 +73,7 @@ export async function GET(
 
     const files = visibleFiles.map((f) => ({
       key:          f.key,
+      storageProvider: f.storageProvider,
       filename:     f.filename,
       folder:       f.folder,
       sizeBytes:    f.size,

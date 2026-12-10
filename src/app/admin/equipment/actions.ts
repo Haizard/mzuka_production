@@ -515,13 +515,14 @@ export async function getStaffUploadUrlAction(data: {
     const gallery = task.project.booking.gallery;
     if (!gallery) return { success: false, error: "No gallery exists for this project. Ask an admin to create one first." };
 
-    const { generateS3UploadUrl, validateMediaFile } = await import("@/lib/s3");
+    const { validateMediaFile } = await import("@/lib/s3");
+    const { generateR2UploadUrl } = await import("@/lib/r2");
 
     const validation = validateMediaFile(data.mimeType, data.filename, data.sizeBytes);
     if (!validation.valid) return { success: false, error: validation.error };
 
     const bookingId = task.project.booking.id;
-    const result = await generateS3UploadUrl(bookingId, data.filename, data.mimeType, "raw", data.sizeBytes);
+    const result = await generateR2UploadUrl(bookingId, data.filename, data.mimeType, "raw", data.sizeBytes);
     if (!result.success || !result.uploadUrl || !result.s3Key) {
       return { success: false, error: result.error ?? "Failed to generate upload URL" };
     }
@@ -533,6 +534,7 @@ export async function getStaffUploadUrlAction(data: {
         id: nid(25),
         galleryId: gallery.id,
         kind: validation.kind!,
+        storageProvider: "R2",
         originalKey: result.s3Key,
         filename: data.filename,
         mimeType: data.mimeType,
@@ -546,6 +548,7 @@ export async function getStaffUploadUrlAction(data: {
       success: true,
       uploadUrl: result.uploadUrl,
       s3Key: result.s3Key,
+      storageProvider: "R2" as const,
       mediaAssetId: mediaAsset.id,
       galleryId: gallery.id,
     };

@@ -13,6 +13,14 @@ import {
   s3ObjectExists,
   validateMediaFile,
 } from "@/lib/s3";
+import {
+  generateR2UploadUrl,
+  generateR2DownloadUrl,
+  generateR2PreviewUrl,
+  downloadR2Object,
+  uploadPreviewToR2,
+  r2ObjectExists,
+} from "@/lib/r2";
 import { generateWatermarkedPreview } from "@/lib/watermark";
 import { scorePhoto, RELEASE_THRESHOLD } from "@/lib/ai-scoring";
 import { sendGalleryReadyMessage } from "@/lib/messages";
@@ -152,13 +160,10 @@ export async function uploadMediaAssetAction(
       };
     }
 
-    const uploadResult = await generateS3UploadUrl(
-      gallery.bookingId,
-      filename,
-      filetype,
-      "raw",
-      sizeBytes
-    );
+    const uploadProvider = mediaKind === "VIDEO" && getVideoEditStorageProvider() === "S3" ? "S3" : "R2";
+    const uploadResult = uploadProvider === "S3"
+      ? await generateS3UploadUrl(gallery.bookingId, filename, filetype, "raw", sizeBytes)
+      : await generateR2UploadUrl(gallery.bookingId, filename, filetype, "raw", sizeBytes);
     if (!uploadResult.success || !uploadResult.s3Key) {
       return { success: false, error: uploadResult.error };
     }
@@ -167,7 +172,7 @@ export async function uploadMediaAssetAction(
       data: {
         galleryId,
         kind: mediaKind,
-        storageProvider: "S3",
+        storageProvider: uploadProvider,
         originalKey: uploadResult.s3Key,
         filename,
         mimeType: filetype,
@@ -185,7 +190,7 @@ export async function uploadMediaAssetAction(
         action: "MEDIA_UPLOADED",
         entity: "MediaAsset",
         entityId: mediaAsset.id,
-        metadata: { galleryId, filename, kind: mediaKind, storageProvider: "S3" },
+        metadata: { galleryId, filename, kind: mediaKind, storageProvider: uploadProvider },
       },
     });
 
@@ -230,11 +235,10 @@ export async function generatePreviewAction(mediaAssetId: string) {
     }
     if (asset.previewKey) return { success: true, skipped: true }; // already done
 
-    const originalsBucket = process.env.AWS_S3_BUCKET;
-    if (!originalsBucket) return { success: false, error: "S3 bucket not configured" };
-
     // Pull original bytes
-    const originalBuffer = await downloadS3Object(asset.originalKey);
+    const originalBuffer = asset.storageProvider === "R2"
+      ? await downloadR2Object(asset.originalKey)
+      : await downloadS3Object(asset.originalKey);
 
     // Build watermark label from client info
     const client = asset.gallery.booking.client;
@@ -247,7 +251,9 @@ export async function generatePreviewAction(mediaAssetId: string) {
     });
 
     // Upload preview to previews bucket
-    const previewKey = await uploadPreviewToS3(previewBuffer, asset.originalKey);
+    const previewKey = asset.storageProvider === "R2"
+      ? await uploadPreviewToR2(previewBuffer, asset.originalKey)
+      : await uploadPreviewToS3(previewBuffer, asset.originalKey);
 
     // Store previewKey
     await prisma.mediaAsset.update({
@@ -281,13 +287,9 @@ export async function getTrailerUploadUrlAction(
       return { success: false, error: "Trailer uploads are only supported for video assets" };
     }
 
-    const uploadResult = await generateS3UploadUrl(
-      asset.gallery.bookingId,
-      filename,
-      filetype,
-      "edited",
-      sizeBytes
-    );
+    const uploadResult = asset.storageProvider === "R2"
+      ? await generateR2UploadUrl(asset.gallery.bookingId, filename, filetype, "edited", sizeBytes)
+      : await generateS3UploadUrl(asset.gallery.bookingId, filename, filetype, "edited", sizeBytes);
 
     if (!uploadResult.success || !uploadResult.s3Key) {
       return { success: false, error: uploadResult.error ?? "Failed to prepare trailer upload" };
@@ -358,11 +360,10 @@ export async function analyzeMediaAssetAction(mediaAssetId: string, forceReanaly
     const existing = await prisma.aiAnalysis.findUnique({ where: { mediaAssetId } });
     if (existing && !forceReanalyze) return { success: true, analysis: existing, cached: true };
 
-    const bucket = process.env.AWS_S3_BUCKET;
-    if (!bucket) return { success: false, error: "S3 bucket not configured" };
-
     // Download original for analysis
-    const imageBuffer = await downloadS3Object(asset.originalKey);
+    const imageBuffer = asset.storageProvider === "R2"
+      ? await downloadR2Object(asset.originalKey)
+      : await downloadS3Object(asset.originalKey);
     const imageBase64 = imageBuffer.toString("base64");
 
     // Score with OpenAI Vision (gracefully returns placeholder if no API key)
@@ -538,7 +539,9 @@ export async function cleanupOrphanedAssetsAction(galleryId: string) {
         // Check if the original even made it to S3
         const exists = asset.storageProvider === "LOCAL"
           ? await localMediaExists(asset.originalKey)
-          : await s3ObjectExists(asset.originalKey);
+          : asset.storageProvider === "R2"
+            ? await r2ObjectExists(asset.originalKey)
+            : await s3ObjectExists(asset.originalKey);
         if (!exists) {
           orphaned.push(asset.id);
         }
@@ -607,14 +610,18 @@ export async function getGalleryAccessUrls(
             downloadUrl = `/api/media/local/${asset.id}`;
             previewUrl = downloadUrl;
           } else {
-            const dl = await generateS3DownloadUrl(asset.originalKey, 3600);
-            downloadUrl = dl.downloadUrl ?? null;
+            const dl = asset.storageProvider === "R2"
+              ? await generateR2DownloadUrl(asset.originalKey, 3600)
+              : await generateS3DownloadUrl(asset.originalKey, 3600);
+            downloadUrl = ("downloadUrl" in dl ? dl.downloadUrl : dl.url) ?? null;
             previewUrl = downloadUrl;
           }
         } else {
           const previewKey = getUnpaidGalleryPreviewKey(asset);
           if (previewKey) {
-            const preview = await generateS3PreviewUrl(previewKey, 7200);
+            const preview = asset.storageProvider === "R2"
+              ? await generateR2PreviewUrl(previewKey, 7200)
+              : await generateS3PreviewUrl(previewKey, 7200);
             previewUrl = preview.previewUrl ?? null;
             if (asset.kind === "VIDEO") trailerUrl = previewUrl;
           }

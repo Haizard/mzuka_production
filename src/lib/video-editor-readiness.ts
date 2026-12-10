@@ -11,7 +11,14 @@ function configured(value: string | undefined) {
 
 export function checkVideoEditorEnvironment(env: NodeJS.ProcessEnv): VideoEditorReadiness[] {
   const production = env.NODE_ENV === "production";
-  const localStorage = env.VIDEO_EDIT_STORAGE_PROVIDER?.toLowerCase() === "local";
+  const selectedStorage = env.VIDEO_EDIT_STORAGE_PROVIDER?.toLowerCase()
+    || (production ? "r2" : "local");
+  const r2Configured = configured(env.CLOUDFLARE_S3_API_ENDPOINT)
+    && configured(env.CLOUDFLARE_R2_BUCKET)
+    && configured(env.CLOUDFLARE_ACCESS_KEY_ID)
+    && (configured(env.CLOUDFLARE_SECRET_ACCESS_KEY) || configured(env.CLOUDFLARE_SECRECT_ACCESS_KEY));
+  const s3Configured = configured(env.AWS_REGION) && configured(env.AWS_S3_BUCKET)
+    && configured(env.AWS_ACCESS_KEY_ID) && configured(env.AWS_SECRET_ACCESS_KEY);
   const checks: VideoEditorReadiness[] = [
     {
       label: "Database connection",
@@ -20,13 +27,18 @@ export function checkVideoEditorEnvironment(env: NodeJS.ProcessEnv): VideoEditor
     },
     {
       label: "Media storage",
-      status: !production || localStorage || (configured(env.AWS_REGION)
-        && configured(env.AWS_S3_BUCKET)
-        && configured(env.AWS_ACCESS_KEY_ID)
-        && configured(env.AWS_SECRET_ACCESS_KEY)) ? "PASS" : "FAIL",
-      detail: !production || localStorage
-        ? "Local media storage is selected. In production it is temporary and not shared between instances."
-        : "Configure AWS_REGION, AWS_S3_BUCKET, AWS_ACCESS_KEY_ID, and AWS_SECRET_ACCESS_KEY for durable worker storage.",
+      status: r2Configured && (selectedStorage !== "s3" || s3Configured)
+        ? (selectedStorage === "local" && production ? "FAIL" : "PASS")
+        : "FAIL",
+      detail: !r2Configured
+        ? "Configure CLOUDFLARE_S3_API_ENDPOINT, CLOUDFLARE_R2_BUCKET, CLOUDFLARE_ACCESS_KEY_ID, and CLOUDFLARE_SECRET_ACCESS_KEY; R2 stores all new gallery media."
+        : selectedStorage === "s3" && !s3Configured
+          ? "R2 is configured, but legacy AWS S3 credentials are also required for the selected video worker provider."
+          : selectedStorage === "local"
+            ? "Photos use Cloudflare R2. Video editor storage is local and is not durable or shared between instances."
+            : selectedStorage === "s3"
+              ? "New gallery media uses Cloudflare R2; video editing is configured for legacy AWS S3."
+              : "Cloudflare R2 is configured for photos, videos, previews, and rendered outputs.",
     },
     {
       label: "AI planning and generated shots",
@@ -62,5 +74,15 @@ export function checkRequiredVideoEditorSchema(columns: Array<{ table_name: stri
     detail: missing.length === 0
       ? "Video editor and generated-shot database migrations are present."
       : `Apply the video-editor migrations before deploying the worker; missing ${missing.join(", ")}.`,
+  };
+}
+
+export function checkR2StorageEnum(labels: string[]) {
+  const status = labels.includes("R2") ? "PASS" as const : "FAIL" as const;
+  return {
+    status,
+    detail: status === "PASS"
+      ? "The database accepts the Cloudflare R2 storage provider."
+      : "Apply migration 20261211120000_cloudflare_r2_storage before writing R2-backed media.",
   };
 }

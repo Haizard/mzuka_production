@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
 import { prisma } from "@/lib/db";
 import { isLocalWhisperAvailable } from "@/lib/video-whisper";
-import { checkRequiredVideoEditorSchema, checkVideoEditorEnvironment, type VideoEditorReadiness } from "@/lib/video-editor-readiness";
+import { checkRequiredVideoEditorSchema, checkR2StorageEnum, checkVideoEditorEnvironment, type VideoEditorReadiness } from "@/lib/video-editor-readiness";
 
 const execFile = promisify(execFileCallback);
 const results: VideoEditorReadiness[] = [];
@@ -54,6 +54,13 @@ async function main() {
       `;
       const schema = checkRequiredVideoEditorSchema(columns);
       report({ label: "Video editor database schema", ...schema });
+      const storageLabels = await prisma.$queryRaw<Array<{ enumlabel: string }>>`
+        SELECT e.enumlabel
+        FROM pg_type t
+        JOIN pg_enum e ON e.enumtypid = t.oid
+        WHERE t.typname = 'MediaStorageProvider'
+      `;
+      report({ label: "Cloudflare R2 database provider", ...checkR2StorageEnum(storageLabels.map((item) => item.enumlabel)) });
     } catch {
       report({ label: "Video editor database schema", status: "FAIL", detail: "Could not check the video editor schema. Verify database connectivity and permissions." });
     }
