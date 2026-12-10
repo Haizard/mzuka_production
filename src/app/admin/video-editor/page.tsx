@@ -2297,8 +2297,8 @@ export default function AdminVideoEditorPage() {
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
-          className={panelClass("media", "space-y-3 overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4")}
-          style={{ width: `${splitLeft}px`, flexShrink: 0 }}
+          className={panelClass("media", "w-full min-w-0 space-y-3 overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4 xl:w-[var(--split-left)] xl:flex-none")}
+          style={{ "--split-left": `${splitLeft}px`, maxWidth: "100%" } as React.CSSProperties}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
             <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">{t("videoEditor.media")}</h2>
@@ -2454,7 +2454,10 @@ export default function AdminVideoEditorPage() {
           onMouseDown={(event) => startSplitterDrag("right", event)}
         />
 
-        <section className={panelClass("inspector", "space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")} style={{ width: `${splitRight}px`, flexShrink: 0 }}>
+        <section
+          className={panelClass("inspector", "w-full min-w-0 space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:w-[var(--split-right)] xl:flex-none")}
+          style={{ "--split-right": `${splitRight}px`, maxWidth: "100%" } as React.CSSProperties}
+        >
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Film className="h-4 w-4 text-amber-400" /> AI Inspector
           </div>
@@ -2603,7 +2606,7 @@ export default function AdminVideoEditorPage() {
 
         <section
           aria-label="Program monitor and edit timeline"
-                     className={panelClass("monitor", "min-w-0 flex-1 space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4")}
+                     className={panelClass("monitor", "w-full min-w-0 space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4 xl:w-auto xl:flex-1")}
         >
           <div className="flex items-center justify-between">
             <div>
@@ -2726,10 +2729,10 @@ export default function AdminVideoEditorPage() {
                     src={jobDetail.previewUrl}
                     className="aspect-video w-full rounded-sm border border-black bg-black"
                   />
-                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] text-zinc-500">
                     <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
-                    <div className="flex items-center gap-1">
-                      <div className="flex gap-1" role="group" aria-label="Shuttle transport">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <div className="flex flex-wrap gap-1" role="group" aria-label="Shuttle transport">
                         <button
                           type="button"
                           onClick={() => startShuttle(shuttleRate < 0 ? Math.max(-8, shuttleRate * 2) : -1)}
@@ -2782,8 +2785,10 @@ export default function AdminVideoEditorPage() {
                         +1 frame
                       </button>
                     </div>
-                    <LoudnessMeter mediaRef={programVideoRef} />
-                    <VideoScopes mediaRef={programVideoRef} />
+                    <div className="grid w-full gap-2 sm:grid-cols-2">
+                      <LoudnessMeter mediaRef={programVideoRef} />
+                      <VideoScopes mediaRef={programVideoRef} />
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -3348,7 +3353,7 @@ export default function AdminVideoEditorPage() {
                                 ))}
                               </select>
                             </label>
-                            <div className="grid grid-cols-4 gap-2">
+                            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                               <label className="space-y-1 text-xs text-zinc-400">
                                 <span>In (sec)</span>
                                 <input

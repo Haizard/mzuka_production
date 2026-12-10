@@ -171,10 +171,10 @@ export function VideoScopes({ mediaRef }: { mediaRef: RefObject<HTMLVideoElement
   }, [mode, mediaRef]);
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+    <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-zinc-500">
         <span>VIDEO SCOPES</span>
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {MODES.map((option) => (
             <button
               key={option.value}

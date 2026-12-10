@@ -1250,3 +1250,14 @@ Both diagnostic routes were open to anyone. `/api/health/video-editor` returned 
 - Added `.playwright-mcp/` to `.gitignore`. It holds browser console logs from earlier debugging.
 
 Checks: `npx tsc --noEmit` exit 0. On a local dev server, an anonymous request got `403`. A signed-in `STAFF` account got `200` on both routes. A signed-in `CLIENT` account got `403` on both.
+
+## Responsive AI video editor layout
+
+The AI video editor put the media bin, the inspector and the program monitor in one row from 1280 px, but each panel carried a fixed pixel width. On a phone that wasted space: at 390 px the panels were 260 px and 300 px wide, and at 320 px the inspector hung past the right edge of the screen. The program monitor also had a transport row that could not wrap.
+
+- `src/app/admin/video-editor/page.tsx`: the media bin and the inspector now take the full width below 1280 px and use the saved splitter width only from 1280 px (`w-full xl:w-[var(--split-left)]`, same for `--split-right`), with `maxWidth: 100%`. The program monitor is `w-full` below 1280 px and `flex-1` above it, so it can no longer size itself to its content.
+- The program monitor transport row and the shuttle button group now wrap instead of pushing past the panel. The loudness meter and the video scopes sit in a `grid gap-2 sm:grid-cols-2` block under the transport, so each one gets the full width on a phone.
+- `src/app/admin/video-editor/video-scopes.tsx`, `src/app/admin/video-editor/loudness-meter.tsx`: header rows wrap and the roots are `min-w-0`, so the mode buttons and the LUFS readout do not force the panel wider.
+- The clip segment editor used `grid-cols-4` for the In/Out/Speed fields at every width. It is now `grid-cols-2 sm:grid-cols-4`.
+
+Checks: `npx tsc --noEmit` exit 0. On the local dev server, with a job open, no element of the page crossed the viewport edge at 320, 390, 768, 1024 and 1280 px. All panels were 272 px wide at 320 px and 342 px at 390 px, and the three-column layout with 260/300 px splitters came back at 1280 px. The only remaining horizontal scroll is the 700 px timeline track inside its own `overflow-x-auto` container, which is by design.

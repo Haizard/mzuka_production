@@ -130,8 +130,8 @@ export function LoudnessMeter({ mediaRef }: { mediaRef: RefObject<HTMLVideoEleme
   const quiet = Number.isFinite(shortTerm) && shortTerm < -24;
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+    <div className="min-w-0 space-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-zinc-500">
         <span>LOUDNESS · ITU-R BS.1770-4</span>
         <span className={overTarget ? "text-amber-400" : quiet ? "text-sky-400" : "text-emerald-400"}>
           {available ? "LIVE" : "UNAVAILABLE"}
@@ -149,7 +149,7 @@ export function LoudnessMeter({ mediaRef }: { mediaRef: RefObject<HTMLVideoEleme
           <div className="h-full w-px bg-zinc-600" />
         </div>
       </div>
-      <div className="flex items-center justify-between font-mono text-[10px] text-zinc-500">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[10px] text-zinc-500">
         <span>
           M {formatLufs(momentary)} · S {formatLufs(shortTerm)} LUFS
         </span>
