@@ -64,6 +64,14 @@ export default function RootLayout({
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>
+        <Script id="initial-theme" strategy="beforeInteractive">
+          {`try {
+            const savedTheme = localStorage.getItem("theme");
+            document.documentElement.setAttribute("data-theme", savedTheme === "light" ? "light" : "dark");
+          } catch {
+            document.documentElement.setAttribute("data-theme", "dark");
+          }`}
+        </Script>
         <meta name="mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-title" content="MG MUZUKA GILBERT" />
@@ -79,7 +87,7 @@ export default function RootLayout({
         <link rel="apple-touch-icon" href="/brand/mg-logo-apple-touch-icon.png" />
       </head>
       <body className="min-h-full flex flex-col overflow-x-hidden">
-        <ThemeProvider attribute="data-theme" defaultTheme="dark" enableSystem={false}>
+        <ThemeProvider>
           {children}
           <PwaInstallButton />
         </ThemeProvider>
