@@ -73,6 +73,7 @@ const CreateVideoGenerationSchema = z.object({
   prompt: z.string().trim().min(10).max(4000),
   durationSeconds: z.number().int().min(3).max(15),
   aspectRatio: z.enum(["16:9", "9:16"]),
+  resolution: z.enum(["720p", "1080p", "4k"]).default("4k"),
 });
 
 const SaveDraftSchema = z.object({
@@ -254,7 +255,7 @@ export async function createVideoGenerationJobAction(input: unknown) {
       prompt: parsed.data.prompt,
       durationSeconds: parsed.data.durationSeconds,
       aspectRatio: parsed.data.aspectRatio,
-      resolution: "720p",
+      resolution: parsed.data.resolution,
       status: "QUEUED",
     },
     select: { id: true },

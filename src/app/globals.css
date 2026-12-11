@@ -281,6 +281,38 @@ select option:checked {
   }
 }
 
+/* Product finish for the nonlinear AI editing workspace. */
+.video-editor-pro {
+  background:
+    radial-gradient(ellipse at 50% -12%, rgba(212, 175, 55, 0.12), transparent 38rem),
+    linear-gradient(180deg, #0b0a09 0%, #090909 45%, #070707 100%);
+}
+
+.video-editor-pro .ve-topbar {
+  backdrop-filter: blur(18px);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.3), inset 0 1px rgba(255, 255, 255, 0.035);
+}
+
+.video-editor-pro .ve-toolbar { backdrop-filter: blur(12px); }
+
+.video-editor-pro .ve-panel {
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.22), inset 0 1px rgba(255, 255, 255, 0.025);
+}
+
+.video-editor-pro .ve-panel h2,
+.video-editor-pro .ve-panel h3 { letter-spacing: -0.015em; }
+
+.video-editor-pro .ve-panel button,
+.video-editor-pro .ve-panel a,
+.video-editor-pro .ve-toolbar button,
+.video-editor-pro .ve-topbar a {
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.video-editor-pro .ve-panel button:hover:not(:disabled),
+.video-editor-pro .ve-topbar a:hover { transform: translateY(-1px); }
+
 /* Smooth momentum scroll on iOS */
 @supports (-webkit-overflow-scrolling: touch) {
   * {

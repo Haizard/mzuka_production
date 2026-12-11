@@ -54,6 +54,8 @@ export const ADMIN_NAV_ITEMS = [
   { href: "/admin/commissions",          label: "Commissions",  roles: ["ADMIN", "HUMAN_RESOURCE"] },
   { href: "/admin/client-memory",        label: "Client Memory", roles: ["ADMIN", "HUMAN_RESOURCE"] },
   { href: "/admin/emergency-reports",    label: "Emergency Reports", roles: ["ADMIN", "HUMAN_RESOURCE"] },
+  { href: "/admin/ai-film",             label: "AI Film Studio", roles: ["ADMIN", "PRODUCTION_MANAGER", "VIDEO_EDITOR"] },
+  { href: "/admin/creative-studio",     label: "Creative Studio", roles: ["ADMIN", "PRODUCTION_MANAGER", "VIDEO_EDITOR"] },
 ] as const;
 
 type AdminUser = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;

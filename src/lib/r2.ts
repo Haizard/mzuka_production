@@ -76,6 +76,29 @@ export async function generateR2UploadUrl(
   }
 }
 
+export const R2_LONGFORM_UPLOAD_PART_BYTES = 64 * 1024 * 1024;
+
+export async function createR2MultipartUpload(bookingId: string, filename: string, mimeType: string) {
+  const key = buildS3Key(bookingId, "raw", filename);
+  const result = await getR2Client().send(new CreateMultipartUploadCommand({ Bucket: getR2BucketName(), Key: key, ContentType: mimeType }));
+  if (!result.UploadId) throw new Error("Cloudflare R2 did not return a multipart upload ID.");
+  return { key, uploadId: result.UploadId, partSize: R2_LONGFORM_UPLOAD_PART_BYTES };
+}
+
+export async function signR2MultipartUploadPart(key: string, uploadId: string, partNumber: number) {
+  return getSignedUrl(getR2Client(), new UploadPartCommand({ Bucket: getR2BucketName(), Key: key, UploadId: uploadId, PartNumber: partNumber }), { expiresIn: 3600 });
+}
+
+export async function completeR2MultipartUpload(key: string, uploadId: string, parts: Array<{ PartNumber: number; ETag: string }>) {
+  await getR2Client().send(new CompleteMultipartUploadCommand({ Bucket: getR2BucketName(), Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
+  const head = await getR2Client().send(new HeadObjectCommand({ Bucket: getR2BucketName(), Key: key }));
+  return head.ContentLength ?? 0;
+}
+
+export async function abortR2MultipartUpload(key: string, uploadId: string) {
+  await getR2Client().send(new AbortMultipartUploadCommand({ Bucket: getR2BucketName(), Key: key, UploadId: uploadId }));
+}
+
 export async function generateR2DownloadUrl(key: string, expiresIn = 3600): Promise<R2UrlResult> {
   try {
     const url = await getSignedUrl(getR2Client(), new GetObjectCommand({ Bucket: getR2BucketName(), Key: key }), { expiresIn });

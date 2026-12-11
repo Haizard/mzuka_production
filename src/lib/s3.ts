@@ -213,6 +213,29 @@ export async function generateS3UploadUrl(
   }
 }
 
+export const LONGFORM_UPLOAD_PART_BYTES = 64 * 1024 * 1024;
+
+export async function createS3MultipartUpload(bookingId: string, filename: string, mimeType: string) {
+  const key = buildS3Key(bookingId, "raw", filename);
+  const result = await getS3Client().send(new CreateMultipartUploadCommand({ Bucket: getBucket(), Key: key, ContentType: mimeType }));
+  if (!result.UploadId) throw new Error("S3 did not return a multipart upload ID.");
+  return { key, uploadId: result.UploadId, partSize: LONGFORM_UPLOAD_PART_BYTES };
+}
+
+export async function signS3MultipartUploadPart(key: string, uploadId: string, partNumber: number) {
+  return getSignedUrl(getS3Client(), new UploadPartCommand({ Bucket: getBucket(), Key: key, UploadId: uploadId, PartNumber: partNumber }), { expiresIn: 3600 });
+}
+
+export async function completeS3MultipartUpload(key: string, uploadId: string, parts: Array<{ PartNumber: number; ETag: string }>) {
+  await getS3Client().send(new CompleteMultipartUploadCommand({ Bucket: getBucket(), Key: key, UploadId: uploadId, MultipartUpload: { Parts: parts } }));
+  const head = await getS3Client().send(new HeadObjectCommand({ Bucket: getBucket(), Key: key }));
+  return head.ContentLength ?? 0;
+}
+
+export async function abortS3MultipartUpload(key: string, uploadId: string) {
+  await getS3Client().send(new AbortMultipartUploadCommand({ Bucket: getBucket(), Key: key, UploadId: uploadId }));
+}
+
 // ── Presigned download URL (secure, time-limited) ────────────────────────────
 
 export interface DownloadUrlResult {

@@ -89,6 +89,91 @@ enum VideoGenerationTask {
   EDIT
 }
 
+enum AiFilmProjectStatus {
+  DEVELOPMENT
+  PLANNING
+  IN_PRODUCTION
+  POST_PRODUCTION
+  COMPLETE
+  ARCHIVED
+}
+
+enum AiFilmEpisodeStatus {
+  OUTLINE
+  READY
+  IN_PRODUCTION
+  SOUND_EDIT
+  SUBTITLE_EDIT
+  DELIVERY_REVIEW
+  REVIEW
+  APPROVED
+  FAILED
+}
+
+enum AiFilmShotStatus {
+  PLANNED
+  QUEUED
+  GENERATING
+  REVIEW
+  APPROVED
+  FAILED
+}
+
+enum LongFormProjectStatus {
+  INDEXING
+  EDITING
+  ASSEMBLING
+  DELIVERY_REVIEW
+  COMPLETE
+  FAILED
+}
+
+enum LongFormSectionStatus {
+  READY
+  EDITING
+  REVIEW
+  APPROVED
+  FAILED
+}
+
+enum LongFormUploadStatus {
+  UPLOADING
+  COMPLETE
+  FAILED
+  ABORTED
+}
+
+enum SocialCampaignStatus {
+  PLANNING
+  GENERATING
+  RENDERING
+  READY_FOR_REVIEW
+  COMPLETE
+  FAILED
+}
+
+enum AiFilmProductionTask {
+  STORY_BIBLE
+  EPISODE_BREAKDOWN
+  CHARACTER_REFERENCE
+  LOCATION_REFERENCE
+  STORYBOARD_FRAME
+  SHOT_VIDEO
+  ASSEMBLE_EPISODE
+  ASSEMBLE_FILM
+  FINISH_EPISODE_AUDIO
+  GENERATE_EPISODE_SUBTITLES
+  PREPARE_EPISODE_DELIVERY
+}
+
+enum AiFilmProductionJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
 enum AuditAction {
   LOGIN
   CLIENT_APPROVED
@@ -169,6 +254,12 @@ model User {
   uploadedAssets            MediaAsset[]            @relation("UploadedByStaff")
   videoEditJobs             VideoEditJob[]          @relation("VideoEditCreatedBy")
   videoGenerationJobs       VideoGenerationJob[]    @relation("VideoGenerationCreatedBy")
+  aiFilmProjects            AiFilmProject[]         @relation("AiFilmProjectCreator")
+  aiFilmProductionJobs      AiFilmProductionJob[]   @relation("AiFilmJobCreator")
+  aiFilmSoundtracks         AiFilmSoundtrack[]      @relation("AiFilmSoundtrackCreator")
+  longFormEditProjects      LongFormEditProject[]   @relation("LongFormEditProjectCreator")
+  longFormUploads           LongFormUpload[]
+  socialVideoCampaigns      SocialVideoCampaign[]   @relation("SocialVideoCampaignCreator")
   adminConvos               DirectConversation[]    @relation("AdminConvos")
   participantConvos         DirectConversation[]    @relation("ParticipantConvos")
   sentDirectMessages        DirectMessage[]         @relation("SentMessages")
@@ -308,91 +399,214 @@ model BookingReminder {
 }
 
 model Gallery {
-  id             String         @id @default(cuid())
-  bookingId      String         @unique
-  title          String
-  slug           String         @unique
-  expiresAt      DateTime?
-  isDownloadOpen Boolean        @default(false)
-  isShareOpen    Boolean        @default(false)
-  watermarkText  String?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  booking        Booking        @relation(fields: [bookingId], references: [id])
-  mediaAssets    MediaAsset[]
-  videoEditJobs       VideoEditJob[]
-  videoGenerationJobs VideoGenerationJob[]
-  accessLogs     AccessLog[]
+  id                   String                @id @default(cuid())
+  bookingId            String                @unique
+  title                String
+  slug                 String                @unique
+  expiresAt            DateTime?
+  isDownloadOpen       Boolean               @default(false)
+  isShareOpen          Boolean               @default(false)
+  watermarkText        String?
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  booking              Booking               @relation(fields: [bookingId], references: [id])
+  mediaAssets          MediaAsset[]
+  videoEditJobs        VideoEditJob[]
+  videoGenerationJobs  VideoGenerationJob[]
+  longFormEditProjects LongFormEditProject[]
+  longFormUploads      LongFormUpload[]
+  socialVideoCampaigns SocialVideoCampaign[]
+  accessLogs           AccessLog[]
+}
+
+model LongFormEditProject {
+  id               String                @id @default(cuid())
+  galleryId        String
+  createdById      String
+  sourceAssetId    String
+  title            String
+  status           LongFormProjectStatus @default(INDEXING)
+  durationSeconds  Float?
+  sceneIndex       Json                  @default("[]")
+  transcript       Json?
+  continuityNotes  String?               @db.Text
+  masterOutputKey  String?
+  deliveryManifest Json?
+  error            String?               @db.Text
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+  gallery          Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy        User                  @relation("LongFormEditProjectCreator", fields: [createdById], references: [id])
+  sourceAsset      MediaAsset            @relation("LongFormProjectSource", fields: [sourceAssetId], references: [id])
+  sections         LongFormEditSection[]
+
+  @@index([createdById, updatedAt])
+  @@index([galleryId, updatedAt])
+}
+
+model LongFormEditSection {
+  id                 String                @id @default(cuid())
+  projectId          String
+  sectionNumber      Int
+  title              String
+  synopsis           String?               @db.Text
+  startSeconds       Float
+  endSeconds         Float
+  handleStartSeconds Float
+  handleEndSeconds   Float
+  continuityIn       String?               @db.Text
+  continuityOut      String?               @db.Text
+  designerPrompt     String?               @db.Text
+  editJobId          String?
+  outputMediaAssetId String?
+  status             LongFormSectionStatus @default(READY)
+  approvedAt         DateTime?
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+  project            LongFormEditProject   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  editJob            VideoEditJob?         @relation(fields: [editJobId], references: [id], onDelete: SetNull)
+  outputMediaAsset   MediaAsset?           @relation("LongFormSectionOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+
+  @@unique([projectId, sectionNumber])
+  @@index([projectId, status, sectionNumber])
+}
+
+model LongFormUpload {
+  id                String               @id @default(cuid())
+  galleryId         String
+  createdById       String
+  storageProvider   MediaStorageProvider
+  storageKey        String
+  multipartUploadId String
+  filename          String
+  mimeType          String
+  sizeBytes         BigInt
+  partSize          Int
+  status            LongFormUploadStatus @default(UPLOADING)
+  expiresAt         DateTime
+  mediaAssetId      String?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  gallery           Gallery              @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy         User                 @relation(fields: [createdById], references: [id])
+
+  @@index([createdById, status, expiresAt])
+  @@index([galleryId, createdAt])
+}
+
+model SocialVideoCampaign {
+  id                             String                @id @default(cuid())
+  galleryId                      String
+  createdById                    String
+  title                          String
+  brief                          String                @db.Text
+  audience                       String?
+  callToAction                   String?
+  brandColors                    Json                  @default("[]")
+  logoAssetId                    String?
+  targetPlatforms                Json                  @default("[]")
+  targetDurationSeconds          Int                   @default(30)
+  approvalRequired               Boolean               @default(false)
+  status                         SocialCampaignStatus  @default(PLANNING)
+  creativePackage                Json?
+  videoGenerationJobIds          Json                  @default("[]")
+  videoEditJobIds                Json                  @default("[]")
+  voiceoverStorageProvider       MediaStorageProvider?
+  voiceoverKey                   String?
+  voiceoverFilename              String?
+  voiceoverMimeType              String?
+  voiceoverSizeBytes             BigInt?
+  backgroundMusicStorageProvider MediaStorageProvider?
+  backgroundMusicKey             String?
+  backgroundMusicFilename        String?
+  backgroundMusicMimeType        String?
+  backgroundMusicSizeBytes       BigInt?
+  outputManifest                 Json?
+  qualityReport                  Json?
+  error                          String?               @db.Text
+  createdAt                      DateTime              @default(now())
+  updatedAt                      DateTime              @updatedAt
+  gallery                        Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  createdBy                      User                  @relation("SocialVideoCampaignCreator", fields: [createdById], references: [id])
+
+  @@index([createdById, updatedAt])
+  @@index([galleryId, status, updatedAt])
 }
 
 model MediaAsset {
-  id                 String               @id @default(cuid())
-  galleryId          String
-  kind               MediaKind
-  storageProvider    MediaStorageProvider @default(S3)
-  originalKey        String
-  previewKey         String?
-  trailerKey         String?
-  filename           String
-  mimeType           String
-  sizeBytes          BigInt?
-  width              Int?
-  height             Int?
-  releaseStatus      MediaReleaseStatus   @default(DRAFT)
-  createdAt          DateTime             @default(now())
-  updatedAt          DateTime             @updatedAt
-  gallery            Gallery              @relation(fields: [galleryId], references: [id])
-  aiAnalysis         AiAnalysis?
-  downloads          Download[]
-  videoEditOutputFor VideoEditJob?        @relation("VideoEditOutput")
-  generatedVideoFor  VideoGenerationJob?  @relation("GeneratedVideoAsset")
-  sourceVideoGenerationJobs VideoGenerationJob[] @relation("VideoGenerationSource")
-  uploadedByStaffId  String?
-  uploadedBy         User?                @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
+  id                        String                @id @default(cuid())
+  galleryId                 String
+  kind                      MediaKind
+  storageProvider           MediaStorageProvider  @default(S3)
+  originalKey               String
+  previewKey                String?
+  trailerKey                String?
+  filename                  String
+  mimeType                  String
+  sizeBytes                 BigInt?
+  width                     Int?
+  height                    Int?
+  releaseStatus             MediaReleaseStatus    @default(DRAFT)
+  createdAt                 DateTime              @default(now())
+  updatedAt                 DateTime              @updatedAt
+  gallery                   Gallery               @relation(fields: [galleryId], references: [id])
+  aiAnalysis                AiAnalysis?
+  downloads                 Download[]
+  videoEditOutputFor        VideoEditJob?         @relation("VideoEditOutput")
+  generatedVideoFor         VideoGenerationJob?   @relation("GeneratedVideoAsset")
+  sourceVideoGenerationJobs VideoGenerationJob[]  @relation("VideoGenerationSource")
+  longFormSourceProjects    LongFormEditProject[] @relation("LongFormProjectSource")
+  longFormSectionOutputs    LongFormEditSection[] @relation("LongFormSectionOutput")
+  uploadedByStaffId         String?
+  uploadedBy                User?                 @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
 }
 
 model VideoEditJob {
-  id                    String                @id @default(cuid())
-  galleryId             String
-  createdById           String
-  sourceAssetIds        Json
-  prompt                String                @db.Text
-  aiProvider            VideoEditAiProvider?
-  planningMode          VideoEditPlanningMode @default(AI)
-  visualUnderstanding   Boolean               @default(false)
-  visualProvider        VideoEditAiProvider?
-  visualAnalysis        Json?
-  whisperTranscription  Boolean               @default(false)
-  whisperModel          String                @default("base")
-  transcript            Json?
-  qualityReport         Json?
-  outputStorageProvider MediaStorageProvider  @default(S3)
-  status                VideoEditJobStatus    @default(QUEUED)
-  progress              Int                   @default(0)
-  plan                  Json?
-  revisionContext       Json?
-  revisionOfJobId       String?
-  planCheckpoints       Json?
-  sourceDurations       Json?
-  musicStorageProvider  MediaStorageProvider?
-  musicKey              String?
-  musicFilename         String?
-  musicMimeType         String?
-  musicSizeBytes        BigInt?
-  outputKey             String?
-  outputFilename        String?
-  outputMediaAssetId    String?               @unique
-  error                 String?               @db.Text
-  startedAt             DateTime?
-  completedAt           DateTime?
-  createdAt             DateTime              @default(now())
-  updatedAt             DateTime              @updatedAt
-  gallery               Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
-  revisionOfJob          VideoEditJob?          @relation("VideoEditRevisions", fields: [revisionOfJobId], references: [id], onDelete: SetNull)
-  revisionJobs           VideoEditJob[]         @relation("VideoEditRevisions")
-  createdBy             User                  @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
-  outputMediaAsset      MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
-  generatedVideoJobs    VideoGenerationJob[]
+  id                       String                @id @default(cuid())
+  galleryId                String
+  createdById              String
+  sourceAssetIds           Json
+  prompt                   String                @db.Text
+  aiProvider               VideoEditAiProvider?
+  planningMode             VideoEditPlanningMode @default(AI)
+  visualUnderstanding      Boolean               @default(false)
+  visualProvider           VideoEditAiProvider?
+  visualAnalysis           Json?
+  whisperTranscription     Boolean               @default(false)
+  whisperModel             String                @default("base")
+  transcript               Json?
+  qualityReport            Json?
+  outputStorageProvider    MediaStorageProvider  @default(S3)
+  status                   VideoEditJobStatus    @default(QUEUED)
+  progress                 Int                   @default(0)
+  plan                     Json?
+  revisionContext          Json?
+  revisionOfJobId          String?
+  planCheckpoints          Json?
+  sourceDurations          Json?
+  sourceWindowStartSeconds Float?
+  sourceWindowEndSeconds   Float?
+  socialCampaignId         String?
+  musicStorageProvider     MediaStorageProvider?
+  musicKey                 String?
+  musicFilename            String?
+  musicMimeType            String?
+  musicSizeBytes           BigInt?
+  outputKey                String?
+  outputFilename           String?
+  outputMediaAssetId       String?               @unique
+  error                    String?               @db.Text
+  startedAt                DateTime?
+  completedAt              DateTime?
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  gallery                  Gallery               @relation(fields: [galleryId], references: [id], onDelete: Cascade)
+  revisionOfJob            VideoEditJob?         @relation("VideoEditRevisions", fields: [revisionOfJobId], references: [id], onDelete: SetNull)
+  revisionJobs             VideoEditJob[]        @relation("VideoEditRevisions")
+  createdBy                User                  @relation("VideoEditCreatedBy", fields: [createdById], references: [id])
+  outputMediaAsset         MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
+  generatedVideoJobs       VideoGenerationJob[]
+  longFormSections         LongFormEditSection[]
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
@@ -405,7 +619,7 @@ model VideoGenerationJob {
   createdById        String
   videoEditJobId     String?
   sourceMediaAssetId String?
-  task               VideoGenerationTask @default(GENERATE)
+  task               VideoGenerationTask   @default(GENERATE)
   prompt             String                @db.Text
   durationSeconds    Int                   @default(6)
   aspectRatio        String                @default("16:9")
@@ -429,6 +643,206 @@ model VideoGenerationJob {
   @@index([galleryId, createdAt])
   @@index([videoEditJobId])
   @@index([sourceMediaAssetId])
+}
+
+model AiFilmProject {
+  id                         String                @id @default(cuid())
+  createdById                String
+  title                      String
+  premise                    String                @db.Text
+  genre                      String?
+  creativeBrief              String                @db.Text
+  targetRuntimeMinutes       Int                   @default(120)
+  episodeTargetMinutes       Int                   @default(10)
+  status                     AiFilmProjectStatus   @default(DEVELOPMENT)
+  storyBible                 Json?
+  episodeOutline             Json?
+  continuityLedger           Json?
+  finalOutputKey             String?
+  finalOutputStorageProvider MediaStorageProvider?
+  approvedStoryAt            DateTime?
+  createdAt                  DateTime              @default(now())
+  updatedAt                  DateTime              @updatedAt
+  createdBy                  User                  @relation("AiFilmProjectCreator", fields: [createdById], references: [id])
+  episodes                   AiFilmEpisode[]
+  characters                 AiFilmCharacter[]
+  locations                  AiFilmLocation[]
+  soundtracks                AiFilmSoundtrack[]
+  productionJobs             AiFilmProductionJob[]
+
+  @@index([createdById, createdAt])
+  @@index([status, updatedAt])
+}
+
+model AiFilmEpisode {
+  id                       String                @id @default(cuid())
+  projectId                String
+  episodeNumber            Int
+  title                    String
+  synopsis                 String                @db.Text
+  targetRuntimeSeconds     Int                   @default(600)
+  screenplay               String?               @db.Text
+  continuityStart          Json?
+  continuityEnd            Json?
+  status                   AiFilmEpisodeStatus   @default(OUTLINE)
+  approvedAt               DateTime?
+  outputKey                String?
+  outputStorageProvider    MediaStorageProvider?
+  rawOutputKey             String?
+  rawOutputStorageProvider MediaStorageProvider?
+  audioFinishedAt          DateTime?
+  audioMixReport           Json?
+  audioSettings            Json?
+  subtitleSrtKey           String?
+  subtitleVttKey           String?
+  subtitleStorageProvider  MediaStorageProvider?
+  subtitleLanguage         String?
+  subtitleCues             Json?
+  subtitlesReviewedAt      DateTime?
+  deliveryOutputKey        String?
+  deliveryStorageProvider  MediaStorageProvider?
+  deliveryManifest         Json?
+  deliveryReadyAt          DateTime?
+  createdAt                DateTime              @default(now())
+  updatedAt                DateTime              @updatedAt
+  project                  AiFilmProject         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  scenes                   AiFilmScene[]
+  productionJobs           AiFilmProductionJob[]
+
+  @@unique([projectId, episodeNumber])
+  @@index([projectId, status])
+}
+
+model AiFilmSoundtrack {
+  id              String               @id @default(cuid())
+  projectId       String
+  createdById     String
+  name            String
+  storageKey      String
+  storageProvider MediaStorageProvider
+  mimeType        String
+  sizeBytes       BigInt
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+  project         AiFilmProject        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy       User                 @relation("AiFilmSoundtrackCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+}
+
+model AiFilmCharacter {
+  id                String        @id @default(cuid())
+  projectId         String
+  name              String
+  role              String?
+  storyDescription  String        @db.Text
+  visualDescription String        @db.Text
+  voiceDescription  String?
+  arc               Json?
+  continuityState   Json?
+  referenceAssetIds Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+model AiFilmLocation {
+  id                String        @id @default(cuid())
+  projectId         String
+  name              String
+  description       String        @db.Text
+  visualDescription String        @db.Text
+  continuityState   Json?
+  referenceAssetIds Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+model AiFilmScene {
+  id                    String        @id @default(cuid())
+  episodeId             String
+  sceneNumber           Int
+  targetDurationSeconds Int           @default(90)
+  heading               String
+  summary               String        @db.Text
+  screenplay            String?       @db.Text
+  continuityIn          Json?
+  continuityOut         Json?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  episode               AiFilmEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  shots                 AiFilmShot[]
+
+  @@unique([episodeId, sceneNumber])
+  @@index([episodeId])
+}
+
+model AiFilmShot {
+  id                            String                @id @default(cuid())
+  sceneId                       String
+  shotNumber                    Int
+  durationSeconds               Int                   @default(8)
+  prompt                        String                @db.Text
+  cameraDirection               String?               @db.Text
+  action                        String?               @db.Text
+  dialogue                      String?               @db.Text
+  characterIds                  Json?
+  referenceAssetIds             Json?
+  continuityIn                  Json?
+  continuityOut                 Json?
+  status                        AiFilmShotStatus      @default(PLANNED)
+  selectedOutputKey             String?
+  selectedOutputStorageProvider MediaStorageProvider?
+  createdAt                     DateTime              @default(now())
+  updatedAt                     DateTime              @updatedAt
+  scene                         AiFilmScene           @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  productionJobs                AiFilmProductionJob[]
+
+  @@unique([sceneId, shotNumber])
+  @@index([sceneId, status])
+}
+
+model AiFilmProductionJob {
+  id                    String                    @id @default(cuid())
+  projectId             String
+  episodeId             String?
+  shotId                String?
+  createdById           String
+  task                  AiFilmProductionTask
+  status                AiFilmProductionJobStatus @default(QUEUED)
+  priority              Int                       @default(0)
+  attempts              Int                       @default(0)
+  maxAttempts           Int                       @default(3)
+  provider              String?
+  modelId               String?
+  providerJobId         String?
+  request               Json?
+  result                Json?
+  outputKey             String?
+  outputStorageProvider MediaStorageProvider?
+  estimatedCostUsd      Decimal?                  @db.Decimal(10, 4)
+  actualCostUsd         Decimal?                  @db.Decimal(10, 4)
+  error                 String?                   @db.Text
+  startedAt             DateTime?
+  finishedAt            DateTime?
+  createdAt             DateTime                  @default(now())
+  updatedAt             DateTime                  @updatedAt
+  project               AiFilmProject             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode               AiFilmEpisode?            @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  shot                  AiFilmShot?               @relation(fields: [shotId], references: [id], onDelete: Cascade)
+  createdBy             User                      @relation("AiFilmJobCreator", fields: [createdById], references: [id])
+
+  @@index([status, priority, createdAt])
+  @@index([projectId, status])
+  @@index([episodeId, status])
+  @@index([shotId, status])
 }
 
 model AiAnalysis {

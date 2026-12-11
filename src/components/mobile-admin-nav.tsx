@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import {
-  LayoutDashboard, CalendarDays, DollarSign, ImageIcon, Menu, X,
+  LayoutDashboard, CalendarDays, DollarSign, ImageIcon, Menu, X, Video,
   GalleryHorizontalEnd, Package, Clapperboard, Bot, BarChart2,
   ClipboardList, BookOpen, Users, Scale, Shield, Wrench, UserCheck,
   Receipt, TrendingDown, FileText, CalendarRange, Truck, RotateCcw, Crown, Wallet,
@@ -26,6 +26,8 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   "/admin/finance/contracts":   FileText,
   "/admin/payroll":             Wallet,
   "/admin/ai":                  Bot,
+  "/admin/video-editor":       Video,
+  "/admin/ai-film":            Clapperboard,
   "/admin/analytics":           BarChart2,
   "/admin/reports":             ClipboardList,
   "/admin/academy":             BookOpen,

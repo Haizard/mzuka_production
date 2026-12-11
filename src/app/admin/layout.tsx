@@ -7,6 +7,7 @@ import {
   Bot, BarChart2, ImageIcon, ClipboardList,
   BookOpen, Users, Scale, Crown, Wrench, RotateCcw, Wallet, LogOut,
   MessageSquare, Video,  CalendarOff, ClipboardCheck, Award, Brain, AlertTriangle,
+  Megaphone,
 } from "lucide-react";
 import { requireAdmin } from "@/lib/auth";
 import { ADMIN_NAV_ITEMS } from "@/lib/admin-permissions";
@@ -27,6 +28,8 @@ const ALL_NAV: Array<{
   { ...ADMIN_NAV_ITEMS[3],  icon: Package },
   { ...ADMIN_NAV_ITEMS[4],  icon: GalleryHorizontalEnd },
   { ...ADMIN_NAV_ITEMS[5],  icon: Clapperboard },
+  { ...ADMIN_NAV_ITEMS[31], icon: Clapperboard },
+  { ...ADMIN_NAV_ITEMS[32], icon: Megaphone },
   { ...ADMIN_NAV_ITEMS[6],  icon: CalendarRange },
   { ...ADMIN_NAV_ITEMS[7],  icon: Truck },
   { ...ADMIN_NAV_ITEMS[8],  icon: DollarSign },

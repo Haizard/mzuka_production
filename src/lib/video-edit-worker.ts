@@ -1,10 +1,14 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import ffmpegPath from "ffmpeg-static";
+import { Prisma } from "@prisma/client";
 import sharp from "sharp";
+import { z } from "zod";
 import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, getS3BucketName, uploadFileToS3 } from "@/lib/s3";
 import { deleteR2Object, downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
@@ -32,7 +36,7 @@ import {
 } from "@/lib/video-edit-plan";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
-import { transcribeVideoSourcesWithWhisper } from "@/lib/video-whisper";
+import { isLocalWhisperAvailable, isWhisperEnabled, transcribeVideoSourcesWithWhisper } from "@/lib/video-whisper";
 import {
   buildPlannerTranscriptContext,
   findSpeechBoundaryIssues,
@@ -55,7 +59,18 @@ import {
   startGeminiVideoGeneration,
   uploadGeminiVideoFile,
   waitForGeminiVideoFile,
+  type UploadedGeminiVideo,
 } from "@/lib/video-generation";
+import {
+  buildAiFilmAudioFilter,
+  buildAiFilmDeliveryManifest,
+  buildAiFilmSrt,
+  buildAiFilmVtt,
+  buildScriptSubtitleDraft,
+  groupAiFilmTranscriptWords,
+  AiFilmSubtitleCuesSchema,
+} from "@/lib/ai-film-postproduction";
+import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import {
   copyFileToLocalMedia,
   copyLocalMediaToFile,
@@ -66,10 +81,376 @@ import {
 } from "@/lib/video-editor-storage";
 
 const MAX_SOURCE_BYTES = BigInt(2_000_000_000);
+const MAX_LONGFORM_SOURCE_BYTES = BigInt(20 * 1024 * 1024 * 1024);
 const MAX_MUSIC_BYTES = 100_000_000;
 const MAX_OUTPUT_BYTES = 20_000_000_000;
 const MAX_BEDROCK_INLINE_VIDEO_BYTES = 24_000_000;
 const MAX_CLIPS = 5;
+
+type AiFilmResolution = "720p" | "1080p" | "4k";
+
+async function assertAiFilmJobProcessing(jobId: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { status: true } });
+  if (!job || job.status !== "PROCESSING") throw new Error("AI film production job was cancelled or changed state.");
+}
+
+async function storeAiFilmOutput(projectId: string, filename: string, path: string) {
+  const provider = getVideoEditStorageProvider();
+  if (provider === "LOCAL") {
+    const key = createLocalMediaKey("outputs", filename);
+    await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
+    return { provider, key };
+  }
+  if (provider === "R2") {
+    const key = `ai-films/${projectId}/${filename}`;
+    await uploadFileToR2(key, path, "video/mp4");
+    return { provider, key };
+  }
+  const key = buildS3Key(projectId, "edited", filename);
+  await uploadFileToS3(key, path, "video/mp4");
+  return { provider, key };
+}
+
+async function downloadAiFilmOutput(provider: "S3" | "R2" | "LOCAL", key: string, path: string) {
+  if (provider === "LOCAL") return copyLocalMediaToFile(key, path, MAX_OUTPUT_BYTES);
+  if (provider === "R2") return downloadR2ObjectToFile(key, path, MAX_OUTPUT_BYTES);
+  return downloadS3ObjectToFile(key, path, MAX_OUTPUT_BYTES);
+}
+
+async function runAiFilmFfmpeg(args: string[], timeoutMs: number): Promise<string> {
+  const child = spawn(ffmpegExecutable(), args, { stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => { stderr = `${stderr}${chunk}`.slice(-6000); });
+  const timedOut = new Promise<never>((_, reject) => setTimeout(() => {
+    child.kill("SIGKILL");
+    reject(new Error("AI film assembly exceeded its worker processing limit."));
+  }, timeoutMs).unref());
+  const finished = new Promise<string>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => code === 0 ? resolve(stderr) : reject(new Error(stderr.trim() || `FFmpeg exited with code ${code}.`)));
+  });
+  return Promise.race([finished, timedOut]);
+}
+
+async function hashFileSha256(path: string) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+async function storeAiFilmSidecar(projectId: string, filename: string, path: string, contentType: string) {
+  const provider = getVideoEditStorageProvider();
+  if (provider === "LOCAL") {
+    const key = createLocalMediaKey("outputs", filename);
+    await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
+    return { provider, key };
+  }
+  if (provider === "R2") {
+    const key = `ai-films/${projectId}/deliverables/${filename}`;
+    await uploadFileToR2(key, path, contentType);
+    return { provider, key };
+  }
+  const key = buildS3Key(projectId, "edited", filename);
+  await uploadFileToS3(key, path, contentType);
+  return { provider, key };
+}
+
+async function processAiFilmShotJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { shot: { include: { scene: { include: { episode: { include: { project: true } } } } } } } });
+  const shot = job?.shot;
+  if (!job || !shot) throw new Error("AI film shot generation job has no linked shot.");
+  await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
+  const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
+  await assertAiFilmJobProcessing(job.id);
+  const referenceAssetIds = z.array(z.string().cuid()).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown }).referenceAssetIds);
+  const referenceAssets = referenceAssetIds.length ? await prisma.mediaAsset.findMany({ where: { id: { in: referenceAssetIds }, kind: "PHOTO" }, select: { id: true, originalKey: true, storageProvider: true, mimeType: true } }) : [];
+  if (referenceAssets.length !== referenceAssetIds.length) throw new Error("One or more AI film reference photos are no longer available.");
+  const geminiReferenceFiles: UploadedGeminiVideo[] = [];
+  let interactionId: string | undefined;
+  try {
+    for (let index = 0; index < referenceAssets.length; index += 1) {
+      const asset = referenceAssets[index]!;
+      const mimeType = asset.mimeType.toLowerCase();
+      if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) throw new Error(`Reference photo ${asset.id} must be JPEG, PNG, or WebP.`);
+      const imagePath = join(workspace, `reference-${index}.${mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6)}`);
+      if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, imagePath, 30_000_000);
+      else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, imagePath, 30_000_000);
+      else await downloadS3ObjectToFile(asset.originalKey, imagePath, 30_000_000);
+      const uploaded = await uploadGeminiVideoFile(imagePath, mimeType, `ai-film-reference-${asset.id}`);
+      geminiReferenceFiles.push(uploaded);
+      geminiReferenceFiles[index] = await waitForGeminiVideoFile(uploaded);
+    }
+    const interaction = await startGeminiVideoGeneration({
+      prompt: request.prompt,
+      durationSeconds: request.durationSeconds,
+      aspectRatio: request.aspectRatio,
+      resolution: request.resolution,
+    }, fetch, undefined, geminiReferenceFiles);
+    interactionId = interaction.id;
+  await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: interaction.id, modelId: process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash" } });
+  let current = interaction;
+  const deadline = Date.now() + 30 * 60_000;
+  while (!["completed", "failed", "cancelled"].includes(current.status.toLowerCase())) {
+    await assertAiFilmJobProcessing(job.id);
+    if (Date.now() >= deadline) throw new Error("Gemini shot generation exceeded the 30-minute limit.");
+    await delay(8_000);
+    current = await getGeminiVideoInteraction(current.id);
+  }
+  if (current.status.toLowerCase() !== "completed") throw new Error(`Gemini shot generation ${current.status.toLowerCase()}.`);
+  await assertAiFilmJobProcessing(job.id);
+  const outputPath = join(workspace, "ai-film-shot.mp4");
+  const bytes = await downloadGeminiGeneratedVideo(current);
+  await writeFile(outputPath, bytes, { flag: "wx" });
+  const info = await probeVideo(outputPath);
+  if (info.duration < request.durationSeconds - 1 || info.duration > request.durationSeconds + 3) throw new Error("Gemini returned a clip with an unexpected duration.");
+  const filename = `episode-${shot.scene.episode.episodeNumber}-scene-${shot.scene.sceneNumber}-shot-${shot.shotNumber}-${shot.id}.mp4`;
+  const stored = await storeAiFilmOutput(shot.scene.episode.projectId, filename, outputPath);
+  await assertAiFilmJobProcessing(job.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
+  });
+  } finally {
+    if (interactionId) await deleteGeminiVideoInteraction(interactionId).catch((error) => console.warn(`[ai-film] Interaction cleanup failed for ${job.id}:`, error));
+    await Promise.all(geminiReferenceFiles.map((file) => deleteGeminiVideoFile(file.name)));
+  }
+}
+
+async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { project: true, episode: true } });
+  if (!job) throw new Error("AI film assembly job no longer exists.");
+  const request = z.object({ resolution: z.enum(["720p", "1080p", "4k"]).default("1080p") }).parse(job.request ?? {});
+  const inputs: Array<{ key: string; provider: "S3" | "R2" | "LOCAL" }> = [];
+  if (job.task === "ASSEMBLE_EPISODE") {
+    if (!job.episodeId) throw new Error("Episode assembly job has no episode.");
+    const scenes = await prisma.aiFilmScene.findMany({ where: { episodeId: job.episodeId }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { selectedOutputKey: true, selectedOutputStorageProvider: true } } } });
+    for (const scene of scenes) for (const shot of scene.shots) {
+      if (!shot.selectedOutputKey || !shot.selectedOutputStorageProvider) throw new Error("An approved scene shot is missing its stored video.");
+      inputs.push({ key: shot.selectedOutputKey, provider: shot.selectedOutputStorageProvider });
+    }
+  } else {
+    const episodes = await prisma.aiFilmEpisode.findMany({ where: { projectId: job.projectId, status: "APPROVED" }, orderBy: { episodeNumber: "asc" }, select: { deliveryOutputKey: true, deliveryStorageProvider: true } });
+    for (const episode of episodes) {
+      if (!episode.deliveryOutputKey || !episode.deliveryStorageProvider) throw new Error("An approved episode is missing its delivery master.");
+      inputs.push({ key: episode.deliveryOutputKey, provider: episode.deliveryStorageProvider });
+    }
+  }
+  if (inputs.length === 0) throw new Error("There are no approved video clips to assemble.");
+  const inputPaths: string[] = [];
+  for (let index = 0; index < inputs.length; index += 1) {
+    await assertAiFilmJobProcessing(job.id);
+    const path = join(workspace, `part-${String(index).padStart(5, "0")}.mp4`);
+    await downloadAiFilmOutput(inputs[index]!.provider, inputs[index]!.key, path);
+    inputPaths.push(path);
+  }
+  const concatPath = join(workspace, "concat.txt");
+  await writeFile(concatPath, inputPaths.map((path) => `file '${path.replaceAll("'", "'\\''")}'`).join("\n"));
+  const outputPath = join(workspace, "assembled.mp4");
+  const dimensions = request.resolution === "4k" ? "3840:2160" : request.resolution === "1080p" ? "1920:1080" : "1280:720";
+  await runAiFilmFfmpeg([
+    "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+    "-f", "concat", "-safe", "0", "-i", concatPath,
+    "-vf", `scale=${dimensions}:force_original_aspect_ratio=decrease,pad=${dimensions}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24,format=yuv420p`,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", outputPath,
+  ], Math.max(60 * 60 * 1000, inputs.length * 30_000));
+  const info = await probeVideo(outputPath);
+  const filename = job.episode
+    ? `film-${job.projectId}-episode-${job.episode.episodeNumber}.mp4`
+    : `film-${job.projectId}-master.mp4`;
+  const stored = await storeAiFilmOutput(job.projectId, filename, outputPath);
+  await assertAiFilmJobProcessing(job.id);
+  if (job.episode) {
+    await prisma.$transaction(async (tx) => {
+      await tx.aiFilmEpisode.update({ where: { id: job.episodeId! }, data: { status: "SOUND_EDIT", rawOutputKey: stored.key, rawOutputStorageProvider: stored.provider, outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: null, audioMixReport: Prisma.DbNull, subtitleCues: Prisma.DbNull, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution }, finishedAt: new Date() } });
+    });
+  } else {
+    await prisma.$transaction(async (tx) => {
+      await tx.aiFilmProject.update({ where: { id: job.projectId }, data: { finalOutputKey: stored.key, finalOutputStorageProvider: stored.provider, status: "COMPLETE" } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution }, finishedAt: new Date() } });
+    });
+  }
+}
+
+async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { episode: { include: { project: true } } } });
+  const episode = job?.episode;
+  if (!job || !episode) throw new Error("Episode audio finishing job has no linked episode.");
+  const request = z.object({ targetLufs: z.union([z.literal(-16), z.literal(-23), z.literal(-24)]), enhanceDialogue: z.boolean(), soundtrackId: z.string().cuid().nullable(), musicVolume: z.number().min(0).max(0.4) }).parse(job.request);
+  const sourceKey = episode.rawOutputKey ?? episode.outputKey;
+  const sourceProvider = episode.rawOutputStorageProvider ?? episode.outputStorageProvider;
+  if (!sourceKey || !sourceProvider) throw new Error("The episode picture and production audio are missing.");
+  const sourcePath = join(workspace, "episode-raw.mp4");
+  await downloadAiFilmOutput(sourceProvider, sourceKey, sourcePath);
+  const sourceInfo = await probeVideo(sourcePath);
+  let soundtrackPath: string | undefined;
+  if (request.soundtrackId) {
+    const soundtrack = await prisma.aiFilmSoundtrack.findFirst({ where: { id: request.soundtrackId, projectId: episode.projectId }, select: { storageKey: true, storageProvider: true } });
+    if (!soundtrack) throw new Error("The selected soundtrack is no longer available on this project.");
+    soundtrackPath = join(workspace, "soundtrack.audio");
+    await downloadAiFilmOutput(soundtrack.storageProvider, soundtrack.storageKey, soundtrackPath);
+  }
+  if (!sourceInfo.hasAudio && !soundtrackPath) throw new Error("This episode has no audio track. Add a soundtrack or regenerate shots with sound before finishing audio.");
+  const outputPath = join(workspace, "episode-audio-master.mp4");
+  const targetLufs = request.targetLufs;
+  let filter: string;
+  if (sourceInfo.hasAudio && soundtrackPath) {
+    filter = buildAiFilmAudioFilter({ targetLufs, enhanceDialogue: request.enhanceDialogue, hasMusic: true, musicVolume: request.musicVolume });
+  } else if (sourceInfo.hasAudio) {
+    filter = buildAiFilmAudioFilter({ targetLufs, enhanceDialogue: request.enhanceDialogue, hasMusic: false });
+  } else {
+    filter = `[1:a]aresample=48000,volume=${request.musicVolume.toFixed(3)},loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,alimiter=limit=0.89:level=false[aout]`;
+  }
+  const args = ["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", sourcePath];
+  if (soundtrackPath) args.push("-stream_loop", "-1", "-i", soundtrackPath);
+  args.push("-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2", "-shortest", "-movflags", "+faststart", outputPath);
+  await assertAiFilmJobProcessing(job.id);
+  await runAiFilmFfmpeg(args, Math.max(45 * 60_000, sourceInfo.duration * 20_000));
+  const outputInfo = await probeVideo(outputPath);
+  if (!outputInfo.hasAudio || Math.abs(outputInfo.duration - sourceInfo.duration) > 1) throw new Error("The finished episode failed its audio stream or runtime check.");
+  const loudnessStderr = await runAiFilmFfmpeg(["-hide_banner", "-i", outputPath, "-af", "ebur128=peak=true", "-f", "null", "-"], Math.max(30 * 60_000, outputInfo.duration * 10_000));
+  const loudness = parseEbuR128Summary(loudnessStderr);
+  const lufsPass = loudness.integratedLufs !== undefined && Math.abs(loudness.integratedLufs - targetLufs) <= 1.5;
+  const peakPass = loudness.truePeakDbfs !== undefined && loudness.truePeakDbfs <= -1.2;
+  const mixReport = {
+    checkedAt: new Date().toISOString(),
+    durationSeconds: outputInfo.duration,
+    sourceHadAudio: sourceInfo.hasAudio,
+    soundtrackAdded: Boolean(soundtrackPath),
+    targetIntegratedLufs: targetLufs,
+    measuredIntegratedLufs: loudness.integratedLufs ?? null,
+    measuredTruePeakDbfs: loudness.truePeakDbfs ?? null,
+    loudnessPass: lufsPass,
+    truePeakPass: peakPass,
+    overall: lufsPass && peakPass && outputInfo.hasAudio ? "PASS" : "WARN",
+    checks: [
+      { label: "Audio stream", status: outputInfo.hasAudio ? "PASS" : "WARN", detail: outputInfo.hasAudio ? "AAC stereo audio is present." : "The finished master has no audio." },
+      { label: "Integrated loudness", status: lufsPass ? "PASS" : "WARN", detail: loudness.integratedLufs === undefined ? "Loudness could not be measured." : `${loudness.integratedLufs.toFixed(1)} LUFS measured; target ${targetLufs} LUFS ±1.5.` },
+      { label: "True peak", status: peakPass ? "PASS" : "WARN", detail: loudness.truePeakDbfs === undefined ? "True peak could not be measured." : `${loudness.truePeakDbfs.toFixed(1)} dBFS measured; ceiling is −1.2 dBFS.` },
+    ],
+  };
+  const filename = `film-${episode.projectId}-episode-${episode.episodeNumber}-audio-master.mp4`;
+  const stored = await storeAiFilmOutput(episode.projectId, filename, outputPath);
+  await assertAiFilmJobProcessing(job.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: new Date(), audioMixReport: mixReport, status: "SUBTITLE_EDIT", subtitleCues: Prisma.DbNull, subtitlesReviewedAt: null, subtitleSrtKey: null, subtitleVttKey: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: outputInfo.duration, width: outputInfo.width, height: outputInfo.height, audioMixReport: mixReport }, finishedAt: new Date() } });
+  });
+}
+
+async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { episode: true } });
+  const episode = job?.episode;
+  if (!job || !episode || !episode.outputKey || !episode.outputStorageProvider) throw new Error("Episode subtitle job has no finished audio master.");
+  const request = z.object({ language: z.string().trim().min(2).max(32).default("en") }).parse(job.request ?? {});
+  const sourcePath = join(workspace, "episode-subtitle-source.mp4");
+  await downloadAiFilmOutput(episode.outputStorageProvider, episode.outputKey, sourcePath);
+  const videoInfo = await probeVideo(sourcePath);
+  let cues: Array<{ startSeconds: number; endSeconds: number; text: string; speaker?: string }> = [];
+  let language = request.language;
+  let source = "SCRIPT_TIMED_DRAFT";
+  if (isWhisperEnabled() && await isLocalWhisperAvailable()) {
+    const transcript = await transcribeVideoSourcesWithWhisper([sourcePath], [videoInfo.duration], workspace, "small", () => assertAiFilmJobProcessing(job.id));
+    const clip = transcript.clips[0];
+    if (clip) {
+      cues = groupAiFilmTranscriptWords(clip.words).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) }));
+      language = clip.language;
+      source = "WHISPER_TRANSCRIPTION";
+    }
+  }
+  if (!cues.length) {
+    const shots = await prisma.aiFilmShot.findMany({ where: { scene: { episodeId: episode.id }, status: "APPROVED" }, orderBy: [{ scene: { sceneNumber: "asc" } }, { shotNumber: "asc" }], select: { durationSeconds: true, dialogue: true } });
+    const plannedDuration = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
+    cues = buildScriptSubtitleDraft(shots).map((cue) => ({ ...cue, startSeconds: cue.startSeconds * videoInfo.duration / plannedDuration, endSeconds: Math.min(videoInfo.duration, cue.endSeconds * videoInfo.duration / plannedDuration) }));
+  }
+  cues = AiFilmSubtitleCuesSchema.parse(cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) })));
+  await assertAiFilmJobProcessing(job.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: cues, subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryReadyAt: null, status: "DELIVERY_REVIEW" } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { cueCount: cues.length, language, source }, finishedAt: new Date() } });
+  });
+}
+
+async function processAiFilmDeliveryJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { episode: { include: { project: true } } } });
+  const episode = job?.episode;
+  if (!job || !episode || !episode.outputKey || !episode.outputStorageProvider || !episode.audioFinishedAt || !episode.subtitlesReviewedAt) throw new Error("Episode delivery is missing approved audio or subtitle materials.");
+  const cues = AiFilmSubtitleCuesSchema.parse(episode.subtitleCues);
+  const sourcePath = join(workspace, "episode-final-mix.mp4");
+  await downloadAiFilmOutput(episode.outputStorageProvider, episode.outputKey, sourcePath);
+  const sourceInfo = await probeVideo(sourcePath);
+  const expectedDuration = episode.targetRuntimeSeconds;
+  const runtimePass = Math.abs(sourceInfo.duration - expectedDuration) <= expectedDuration * 0.15;
+  const subtitlePass = cues.every((cue) => cue.endSeconds <= sourceInfo.duration + 0.05);
+  const audioReport = episode.audioMixReport && typeof episode.audioMixReport === "object" ? episode.audioMixReport as { overall?: string; targetIntegratedLufs?: number } : {};
+  if (!runtimePass || !sourceInfo.hasAudio || !subtitlePass || audioReport.overall !== "PASS") {
+    throw new Error("Final delivery QC failed. Check episode runtime, audio loudness/true peak, subtitle timing, and audio stream before packaging.");
+  }
+  const srtPath = join(workspace, "episode-subtitles.srt");
+  const vttPath = join(workspace, "episode-subtitles.vtt");
+  await writeFile(srtPath, buildAiFilmSrt(cues), "utf8");
+  await writeFile(vttPath, buildAiFilmVtt(cues), "utf8");
+  const outputPath = join(workspace, "episode-delivery.mp4");
+  await runAiFilmFfmpeg([
+    "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", sourcePath, "-i", srtPath,
+    "-map", "0:v:0", "-map", "0:a:0", "-map", "1:0", "-c:v", "copy", "-c:a", "copy", "-c:s", "mov_text",
+    "-metadata:s:s:0", `language=${(episode.subtitleLanguage ?? "und").slice(0, 3)}`, "-movflags", "+faststart", outputPath,
+  ], Math.max(45 * 60_000, sourceInfo.duration * 12_000));
+  const finalInfo = await probeVideo(outputPath);
+  if (!finalInfo.hasAudio || Math.abs(finalInfo.duration - sourceInfo.duration) > 0.5) throw new Error("The delivery MP4 failed its duration/audio recheck.");
+  const file = `film-${episode.projectId}-episode-${episode.episodeNumber}`;
+  const videoStored = await storeAiFilmOutput(episode.projectId, `${file}-delivery.mp4`, outputPath);
+  const srtStored = await storeAiFilmSidecar(episode.projectId, `${file}.srt`, srtPath, "application/x-subrip");
+  const vttStored = await storeAiFilmSidecar(episode.projectId, `${file}.vtt`, vttPath, "text/vtt");
+  const targetLufs = typeof audioReport.targetIntegratedLufs === "number" ? audioReport.targetIntegratedLufs : -16;
+  const manifest = {
+    ...buildAiFilmDeliveryManifest({ title: episode.title, episodeNumber: episode.episodeNumber, durationSeconds: finalInfo.duration, width: finalInfo.width ?? 0, height: finalInfo.height ?? 0, frameRate: finalInfo.frameRate ?? 24, audioCodec: "AAC", subtitleLanguage: episode.subtitleLanguage ?? "und", subtitleCueCount: cues.length, loudnessTargetLufs: targetLufs, videoFile: `${file}-delivery.mp4` }),
+    files: { video: `${file}-delivery.mp4`, subtitlesSrt: `${file}.srt`, subtitlesVtt: `${file}.vtt` },
+    sha256: { video: await hashFileSha256(outputPath), subtitlesSrt: await hashFileSha256(srtPath), subtitlesVtt: await hashFileSha256(vttPath) },
+    qualityControl: { runtimePass, audioPresent: finalInfo.hasAudio, audioMixPass: audioReport.overall === "PASS", subtitlesPass: subtitlePass, softSubtitleTrackPresent: true, overall: runtimePass && finalInfo.hasAudio && subtitlePass && audioReport.overall === "PASS" ? "PASS" : "WARN" },
+  };
+  await assertAiFilmJobProcessing(job.id);
+  await prisma.$transaction(async (tx) => {
+    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { deliveryOutputKey: videoStored.key, deliveryStorageProvider: videoStored.provider, subtitleSrtKey: srtStored.key, subtitleVttKey: vttStored.key, subtitleStorageProvider: srtStored.provider, deliveryManifest: manifest, deliveryReadyAt: new Date(), status: "DELIVERY_REVIEW" } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: videoStored.key, outputStorageProvider: videoStored.provider, result: manifest, finishedAt: new Date() } });
+  });
+}
+
+async function processClaimedAiFilmProductionJob(jobId: string) {
+  const workspace = await mkdtemp(join(tmpdir(), "mg-ai-film-"));
+  try {
+    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { id: true, task: true } });
+    if (!job) throw new Error("Claimed AI film production job no longer exists.");
+    if (job.task === "SHOT_VIDEO") await processAiFilmShotJob(job.id, workspace);
+    else if (job.task === "ASSEMBLE_EPISODE" || job.task === "ASSEMBLE_FILM") await processAiFilmAssemblyJob(job.id, workspace);
+    else if (job.task === "FINISH_EPISODE_AUDIO") await processAiFilmAudioFinishJob(job.id, workspace);
+    else if (job.task === "GENERATE_EPISODE_SUBTITLES") await processAiFilmSubtitleJob(job.id, workspace);
+    else if (job.task === "PREPARE_EPISODE_DELIVERY") await processAiFilmDeliveryJob(job.id, workspace);
+    else throw new Error("This queued cinematic task is not supported by the worker.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown AI film worker failure.";
+    await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
+    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true } });
+    if (job?.shotId) await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
+    if (job?.episodeId && job.task === "ASSEMBLE_EPISODE") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "IN_PRODUCTION" }, data: { status: "FAILED" } });
+    if (job?.episodeId && job.task === "FINISH_EPISODE_AUDIO") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "SOUND_EDIT" }, data: { status: "SOUND_EDIT" } });
+    if (job?.episodeId && job.task === "GENERATE_EPISODE_SUBTITLES") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "SUBTITLE_EDIT" }, data: { status: "SUBTITLE_EDIT" } });
+    if (job?.episodeId && job.task === "PREPARE_EPISODE_DELIVERY") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "DELIVERY_REVIEW" }, data: { deliveryReadyAt: null } });
+    console.error(`[ai-film] Job ${jobId} failed: ${message}`);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+export async function processNextAiFilmProductionJob(): Promise<boolean> {
+  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true } });
+  if (!candidate) return false;
+  const claim = await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attempts: { increment: 1 }, error: null } });
+  if (claim.count !== 1) return false;
+  await processClaimedAiFilmProductionJob(candidate.id);
+  return true;
+}
 
 interface CommandResult {
   stderr: string;
@@ -667,8 +1048,11 @@ async function processClaimedJob(jobId: string) {
     (sum, asset) => sum + (asset.sizeBytes ?? BigInt(0)),
     BigInt(0)
   );
-  if (sourceBytes > MAX_SOURCE_BYTES) {
-    throw new Error("Selected source videos exceed the 2 GB worker limit.");
+  const isLongFormSection = job.sourceWindowStartSeconds !== null && job.sourceWindowStartSeconds !== undefined
+    && job.sourceWindowEndSeconds !== null && job.sourceWindowEndSeconds !== undefined;
+  const sourceLimitBytes = isLongFormSection ? MAX_LONGFORM_SOURCE_BYTES : MAX_SOURCE_BYTES;
+  if (sourceBytes > sourceLimitBytes) {
+    throw new Error(isLongFormSection ? "Long-form source exceeds the 20 GB worker limit." : "Selected source videos exceed the 2 GB worker limit.");
   }
 
   const workspace = await mkdtemp(join(tmpdir(), "mg-video-edit-"));
@@ -677,7 +1061,7 @@ async function processClaimedJob(jobId: string) {
     let downloadedBytes = BigInt(0);
     for (let index = 0; index < orderedAssets.length; index += 1) {
       const inputPath = join(workspace, `source-${index}`);
-      const remainingBytes = Number(MAX_SOURCE_BYTES - downloadedBytes);
+      const remainingBytes = Number(sourceLimitBytes - downloadedBytes);
       const asset = orderedAssets[index];
       await assertJobProcessing(job.id);
       const bytes = asset.storageProvider === "LOCAL"
@@ -688,6 +1072,21 @@ async function processClaimedJob(jobId: string) {
       await assertJobProcessing(job.id);
       downloadedBytes += BigInt(bytes);
       inputPaths.push(inputPath);
+    }
+
+    if (job.sourceWindowStartSeconds !== null && job.sourceWindowStartSeconds !== undefined
+      && job.sourceWindowEndSeconds !== null && job.sourceWindowEndSeconds !== undefined) {
+      if (inputPaths.length !== 1 || job.sourceWindowEndSeconds <= job.sourceWindowStartSeconds) {
+        throw new Error("Section edits require one source video and a valid time window.");
+      }
+      const sectionPath = join(workspace, "section-window.mp4");
+      const sectionDuration = job.sourceWindowEndSeconds - job.sourceWindowStartSeconds;
+      await runFfmpeg([
+        "-y", "-ss", String(job.sourceWindowStartSeconds), "-i", inputPaths[0]!,
+        "-t", String(sectionDuration), "-map", "0:v:0", "-map", "0:a?",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-c:a", "aac", sectionPath,
+      ], { timeoutMs: Math.max(30 * 60_000, sectionDuration * 4_000), jobId: job.id });
+      inputPaths[0] = sectionPath;
     }
 
     await updateProcessingJob(job.id, { progress: 35 });
@@ -760,6 +1159,35 @@ async function processClaimedJob(jobId: string) {
       });
     }
 
+    let socialLogoAsset: { storageProvider: "LOCAL" | "R2" | "S3"; originalKey: string; mimeType: string; sizeBytes: bigint | null } | null = null;
+    if (job.socialCampaignId) {
+      const campaign = await prisma.socialVideoCampaign.findUnique({ where: { id: job.socialCampaignId }, select: { creativePackage: true, callToAction: true, brandColors: true, logoAssetId: true } });
+      const creative = campaign?.creativePackage && typeof campaign.creativePackage === "object" && !Array.isArray(campaign.creativePackage)
+        ? campaign.creativePackage as { narration?: unknown; script?: unknown }
+        : {};
+      const narration = typeof creative.narration === "string" ? creative.narration : typeof creative.script === "string" ? creative.script : "";
+      const duration = getVideoEditDuration(plan);
+      plan.audio = job.musicKey ? "music" : plan.audio;
+      plan.captions = buildSocialCaptionCues(narration, duration);
+      plan.captionStyle = {
+        position: "bottom", fontFamily: "sans", fontSizeRatio: 0.045, fontWeight: 700,
+        color: normalizeSocialBrandColor(Array.isArray(campaign?.brandColors) ? campaign.brandColors[0] : undefined),
+        outlineColor: "#000000", outlineWidth: 2, backgroundColor: "#000000", backgroundOpacity: 0.35, shadow: true,
+      };
+      if (campaign?.callToAction?.trim()) {
+        const overlays = Array.isArray(plan.overlays) ? plan.overlays.slice(0, 7) : [];
+        plan.overlays = [...overlays, { text: campaign.callToAction.slice(0, 120), startSeconds: Math.max(0, duration - 3), endSeconds: duration, position: "center", fontFamily: "sans", fontSizeRatio: 0.06, fontWeight: 700, color: "#FFFFFF", align: "center", backgroundColor: normalizeSocialBrandColor(Array.isArray(campaign.brandColors) ? campaign.brandColors[0] : undefined, "#111111"), backgroundOpacity: 0.82, shadow: true }];
+      }
+      plan.normalizeLoudness = true;
+      plan.masterVolume = 1;
+      plan = validateVideoEditPlan(plan, clipDurations, { hasMusicTrack });
+      if (campaign?.logoAssetId) {
+        socialLogoAsset = await prisma.mediaAsset.findFirst({ where: { id: campaign.logoAssetId, galleryId: job.galleryId, kind: "PHOTO" }, select: { storageProvider: true, originalKey: true, mimeType: true, sizeBytes: true } });
+        if (!socialLogoAsset) throw new Error("The selected campaign logo is no longer available in this gallery.");
+        if (socialLogoAsset.sizeBytes !== null && socialLogoAsset.sizeBytes > BigInt(30_000_000)) throw new Error("Campaign logo images must be under 30 MB.");
+      }
+    }
+
     const outputPath = join(workspace, `render.${getVideoEditOutputExtension(plan)}`);
     let musicPath: string | undefined;
     if (plan.audio === "music" || plan.audio === "mix") {
@@ -776,6 +1204,16 @@ async function processClaimedJob(jobId: string) {
       await assertJobProcessing(job.id);
       if (musicBytes <= 0) throw new Error("The uploaded soundtrack is empty.");
       await probeAudio(musicPath, job.id);
+    }
+
+    let socialLogoPath: string | undefined;
+    if (socialLogoAsset) {
+      const originalLogoPath = join(workspace, "social-logo-source");
+      if (socialLogoAsset.storageProvider === "LOCAL") await copyLocalMediaToFile(socialLogoAsset.originalKey, originalLogoPath, 30_000_000);
+      else if (socialLogoAsset.storageProvider === "R2") await downloadR2ObjectToFile(socialLogoAsset.originalKey, originalLogoPath, 30_000_000);
+      else await downloadS3ObjectToFile(socialLogoAsset.originalKey, originalLogoPath, 30_000_000);
+      socialLogoPath = join(workspace, "social-logo-overlay.png");
+      await sharp(originalLogoPath).resize({ width: 240, height: 180, fit: "inside", withoutEnlargement: true }).png().toFile(socialLogoPath);
     }
 
     const overlayPaths: string[] = [];
@@ -840,7 +1278,7 @@ async function processClaimedJob(jobId: string) {
         key: asset.originalKey,
         mimeType: asset.mimeType,
         sizeBytes: asset.sizeBytes,
-      })),
+      })).concat(socialLogoAsset ? [{ key: socialLogoAsset.originalKey, mimeType: socialLogoAsset.mimeType, sizeBytes: socialLogoAsset.sizeBytes }] : []),
       musicKey: job.musicKey ?? null,
     });
     let lastProgress = 55;
@@ -855,7 +1293,7 @@ async function processClaimedJob(jobId: string) {
             inputPaths,
             mediaInfo.map((item) => item.hasAudio),
             outputPath,
-            { musicPath, overlayPaths, captionPaths, shapePaths }
+            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath }
           ),
           {
             timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),
@@ -989,6 +1427,39 @@ async function processClaimedJob(jobId: string) {
   }
 }
 
+async function advanceSocialCampaignAfterEdit(editJobId: string) {
+  const candidates = await prisma.socialVideoCampaign.findMany({ where: { status: "RENDERING" } });
+  for (const campaign of candidates) {
+    const ids = Array.isArray(campaign.videoEditJobIds) ? campaign.videoEditJobIds.filter((id): id is string => typeof id === "string") : [];
+    if (!ids.includes(editJobId) || ids.length === 0) continue;
+    const jobs = await prisma.videoEditJob.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, error: true, outputKey: true, outputFilename: true, outputMediaAssetId: true, outputStorageProvider: true } });
+    if (jobs.some((job) => job.status === "FAILED")) {
+      await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "RENDERING" }, data: { status: "FAILED", outputManifest: jobs, error: "One or more platform renders failed." } });
+      continue;
+    }
+    if (jobs.length !== ids.length || jobs.some((job) => !["AWAITING_REVIEW", "APPROVED"].includes(job.status))) continue;
+    if (!campaign.approvalRequired) {
+      for (const job of jobs) {
+        if (job.status === "APPROVED" || !job.outputKey || !job.outputFilename) continue;
+        await prisma.$transaction(async (transaction) => {
+          const claim = await transaction.videoEditJob.updateMany({ where: { id: job.id, status: "AWAITING_REVIEW", outputMediaAssetId: null }, data: { status: "APPROVED", completedAt: new Date(), error: null } });
+          if (claim.count !== 1) return;
+          const mimeType = job.outputFilename!.endsWith(".mov") ? "video/quicktime" : job.outputFilename!.endsWith(".webm") ? "video/webm" : "video/mp4";
+          const asset = await transaction.mediaAsset.create({ data: {
+            galleryId: campaign.galleryId, kind: "VIDEO", storageProvider: job.outputStorageProvider,
+            originalKey: job.outputKey!, filename: job.outputFilename!, mimeType, releaseStatus: "DRAFT", uploadedByStaffId: campaign.createdById,
+          }, select: { id: true } });
+          await transaction.videoEditJob.update({ where: { id: job.id }, data: { outputMediaAssetId: asset.id } });
+          await transaction.auditLog.create({ data: { actorId: campaign.createdById, action: "VIDEO_EDIT_APPROVED", entity: "VideoEditJob", entityId: job.id, metadata: { mediaAssetId: asset.id, automatedSocialCampaignId: campaign.id } } });
+        });
+      }
+    }
+    const finalJobs = await prisma.videoEditJob.findMany({ where: { id: { in: ids } }, select: { id: true, status: true, error: true, outputKey: true, outputFilename: true, outputMediaAssetId: true, outputStorageProvider: true } });
+    const status = campaign.approvalRequired ? "READY_FOR_REVIEW" : "COMPLETE";
+    await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "RENDERING" }, data: { status, outputManifest: finalJobs } });
+  }
+}
+
 export async function processNextVideoEditJob(): Promise<boolean> {
   const candidate = await prisma.videoEditJob.findFirst({
     where: { status: "QUEUED" },
@@ -1030,6 +1501,8 @@ export async function processNextVideoEditJob(): Promise<boolean> {
     }
   }
 
+  await advanceSocialCampaignAfterEdit(candidate.id);
+
   return true;
 }
 
@@ -1037,6 +1510,88 @@ async function assertVideoGenerationProcessing(jobId: string) {
   const job = await prisma.videoGenerationJob.findUnique({ where: { id: jobId }, select: { status: true } });
   if (!job) throw new Error("Generated video job no longer exists.");
   if (job.status !== "PROCESSING") throw new Error(`Generated video job entered ${job.status.toLowerCase()} state.`);
+}
+
+async function advanceSocialCampaignAfterShot(generationJobId: string) {
+  const candidates = await prisma.socialVideoCampaign.findMany({ where: { status: "GENERATING" } });
+  for (const campaign of candidates) {
+    const generationIds = Array.isArray(campaign.videoGenerationJobIds)
+      ? campaign.videoGenerationJobIds.filter((id): id is string => typeof id === "string") : [];
+    if (!generationIds.includes(generationJobId) || generationIds.length !== 3) continue;
+    const shots = await prisma.videoGenerationJob.findMany({ where: { id: { in: generationIds }, galleryId: campaign.galleryId }, orderBy: { createdAt: "asc" } });
+    if (shots.some((shot) => shot.status === "FAILED")) {
+      await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "GENERATING" }, data: { status: "FAILED", error: "One or more generated campaign shots failed. Retry the failed shot before continuing." } });
+      continue;
+    }
+    if (shots.length !== 3 || shots.some((shot) => shot.status !== "COMPLETED" || !shot.outputMediaAssetId)) continue;
+    const claim = await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "GENERATING" }, data: { status: "RENDERING" } });
+    if (claim.count !== 1) continue;
+    const voiceoverWorkspace = await mkdtemp(join(tmpdir(), "mg-social-voice-"));
+    try {
+      const narrationPath = join(voiceoverWorkspace, "narration.wav");
+      const voiceoverPath = join(voiceoverWorkspace, "voice-program.wav");
+      const creative = campaign.creativePackage && typeof campaign.creativePackage === "object" && !Array.isArray(campaign.creativePackage)
+        ? campaign.creativePackage as { narration?: unknown; script?: unknown }
+        : {};
+      const narration = typeof creative.narration === "string" ? creative.narration.trim() : typeof creative.script === "string" ? creative.script.trim() : "";
+      if (!narration) throw new Error("The campaign plan has no narration script.");
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) throw new Error("GEMINI_API_KEY is required for campaign narration.");
+      const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-2.5-flash-preview-tts";
+      const speechResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: `Read in a natural, confident, friendly promotional voice: ${narration}` }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.SOCIAL_TTS_VOICE?.trim() || "Kore" } } } } }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      const speechPayload = await speechResponse.json() as { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }> };
+      const encodedAudio = speechPayload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData?.data;
+      if (!speechResponse.ok || !encodedAudio) throw new Error(speechPayload.error?.message ?? "Gemini did not return campaign narration audio.");
+      const rawAudioPath = join(voiceoverWorkspace, "narration.pcm");
+      await writeFile(rawAudioPath, Buffer.from(encodedAudio, "base64"), { flag: "wx" });
+      const wavResult = await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", rawAudioPath, "-c:a", "pcm_s16le", narrationPath], { timeoutMs: 120_000 });
+      if (wavResult.exitCode !== 0) throw new Error(wavResult.stderr.slice(-500) || "Could not package campaign narration as WAV audio.");
+      if (campaign.backgroundMusicKey && campaign.backgroundMusicStorageProvider) {
+        const bedPath = join(voiceoverWorkspace, "licensed-music-bed");
+        if (campaign.backgroundMusicStorageProvider === "LOCAL") await copyLocalMediaToFile(campaign.backgroundMusicKey, bedPath, MAX_MUSIC_BYTES);
+        else if (campaign.backgroundMusicStorageProvider === "R2") await downloadR2ObjectToFile(campaign.backgroundMusicKey, bedPath, MAX_MUSIC_BYTES);
+        else await downloadS3ObjectToFile(campaign.backgroundMusicKey, bedPath, MAX_MUSIC_BYTES);
+        await probeAudio(bedPath);
+        const mixed = await runFfmpeg([
+          "-y", "-hide_banner", "-loglevel", "error", "-i", narrationPath, "-stream_loop", "-1", "-i", bedPath,
+          "-filter_complex", "[0:a]aresample=48000,volume=1[voice];[1:a]aresample=48000,volume=0.16[bed];[voice][bed]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,loudnorm=I=-16:TP=-1.5:LRA=11[program]",
+          "-map", "[program]", "-c:a", "pcm_s16le", voiceoverPath,
+        ], { timeoutMs: 120_000 });
+        if (mixed.exitCode !== 0) throw new Error(mixed.stderr.slice(-500) || "Could not mix campaign narration with its music bed.");
+      } else await copyFile(narrationPath, voiceoverPath);
+      const voiceoverStats = await stat(voiceoverPath);
+      if (voiceoverStats.size <= 44 || voiceoverStats.size > 100_000_000) throw new Error("Generated campaign narration is empty or exceeds the 100 MB audio limit.");
+      const gallery = await prisma.gallery.findUnique({ where: { id: campaign.galleryId }, select: { bookingId: true } });
+      if (!gallery) throw new Error("Campaign destination gallery no longer exists.");
+      const storageProvider = getVideoEditStorageProvider();
+      const voiceoverFilename = `social-campaign-${campaign.id}-narration.wav`;
+      const voiceoverKey = storageProvider === "LOCAL" ? createLocalMediaKey("outputs", voiceoverFilename) : buildS3Key(gallery.bookingId, "edited", voiceoverFilename);
+      if (storageProvider === "LOCAL") await copyFileToLocalMedia(voiceoverPath, voiceoverKey, 100_000_000);
+      else if (storageProvider === "R2") await uploadFileToR2(voiceoverKey, voiceoverPath, "audio/wav");
+      else await uploadFileToS3(voiceoverKey, voiceoverPath, "audio/wav");
+      const brandColors = Array.isArray(campaign.brandColors) ? campaign.brandColors.filter((color): color is string => typeof color === "string" && /^#[0-9a-fA-F]{6}$/.test(color)) : [];
+      const platforms = Array.isArray(campaign.targetPlatforms) ? campaign.targetPlatforms.filter((item): item is string => typeof item === "string") : [];
+      const sourceAssetIds = shots.map((shot) => shot.outputMediaAssetId!);
+      const editJobs = await prisma.$transaction(platforms.map((platform) => prisma.videoEditJob.create({ data: {
+        galleryId: campaign.galleryId, createdById: campaign.createdById, sourceAssetIds,
+        prompt: `Create a finished ${platform} marketing video for “${campaign.title}”. Campaign brief: ${campaign.brief}. Audience: ${campaign.audience ?? "general"}. CTA: ${campaign.callToAction ?? "end with a clear next step"}. Use the attached audio track as the campaign voiceover, keep visuals matched to this exact narration, add timed on-screen captions, and finish with the CTA. Target ${campaign.targetDurationSeconds} seconds. Brand colors: ${brandColors.join(", ") || "warm gold and white"}.`,
+        aiProvider: "GEMINI", planningMode: "AI", outputStorageProvider: getVideoEditStorageProvider(), status: "QUEUED",
+        socialCampaignId: campaign.id, musicStorageProvider: storageProvider, musicKey: voiceoverKey, musicFilename: voiceoverFilename, musicMimeType: "audio/wav", musicSizeBytes: BigInt(voiceoverStats.size),
+      }, select: { id: true } })));
+      if (!editJobs.length) throw new Error("Select at least one social platform for delivery.");
+      await prisma.socialVideoCampaign.update({ where: { id: campaign.id }, data: { videoEditJobIds: editJobs.map((job) => job.id), status: "RENDERING", voiceoverStorageProvider: storageProvider, voiceoverKey, voiceoverFilename, voiceoverMimeType: "audio/wav", voiceoverSizeBytes: BigInt(voiceoverStats.size) } });
+      console.info(`[social-campaign] Campaign ${campaign.id} queued ${editJobs.length} platform render(s).`);
+    } catch (error) {
+      await prisma.socialVideoCampaign.update({ where: { id: campaign.id }, data: { status: "FAILED", error: (error instanceof Error ? error.message : "Could not queue social renders.").slice(0, 2000) } });
+      console.error(`[social-campaign] Could not advance campaign ${campaign.id}:`, error);
+    } finally {
+      await rm(voiceoverWorkspace, { recursive: true, force: true });
+    }
+  }
 }
 
 async function processClaimedVideoGenerationJob(jobId: string) {
@@ -1087,7 +1642,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
         "-i", originalPath,
         "-t", String(job.durationSeconds),
         "-an",
-        "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24",
+        "-vf", "scale='min(3840,iw)':'min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-movflags", "+faststart", editInputPath,
       ], { timeoutMs: Math.max(120_000, job.durationSeconds * 10_000) });
@@ -1108,7 +1663,9 @@ async function processClaimedVideoGenerationJob(jobId: string) {
         prompt: job.prompt,
         durationSeconds: job.durationSeconds,
         aspectRatio: job.aspectRatio as "16:9" | "9:16",
-        resolution: "720p",
+        resolution: job.resolution === "720p" || job.resolution === "1080p" || job.resolution === "4k"
+          ? job.resolution
+          : "4k",
       }, fetch, sourceVideoUri);
     if (!interactionId) {
       interactionId = interaction.id;
@@ -1220,6 +1777,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
       return mediaAsset;
     });
     console.info(`[video-generation] Job ${job.id} created video asset ${asset.id}.`);
+    await advanceSocialCampaignAfterShot(job.id);
   } catch (error) {
     if (outputKey && outputProvider) {
       try {
@@ -1235,6 +1793,7 @@ async function processClaimedVideoGenerationJob(jobId: string) {
       where: { id: job.id, status: "PROCESSING" },
       data: { status: "FAILED", error: message.slice(0, 2000) },
     });
+    await advanceSocialCampaignAfterShot(job.id);
     console.error(`[video-generation] Job ${job.id} failed: ${message}`);
   } finally {
     if (interactionId) {
@@ -1287,12 +1846,15 @@ export async function runVideoEditWorker() {
   process.once("SIGTERM", stop);
 
   try {
-    let preferGeneration = false;
+    let queueTurn = 0;
     while (!stopping) {
-      const first = preferGeneration ? processNextVideoGenerationJob : processNextVideoEditJob;
-      const second = preferGeneration ? processNextVideoEditJob : processNextVideoGenerationJob;
-      const processed = await first() || await second();
-      preferGeneration = !preferGeneration;
+      const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob];
+      let processed = false;
+      for (let offset = 0; offset < queues.length && !processed; offset += 1) {
+        const index = (queueTurn + offset) % queues.length;
+        processed = await queues[index]!();
+        if (processed) queueTurn = (index + 1) % queues.length;
+      }
       if (!processed && !stopping) await delay(5_000);
     }
   } finally {

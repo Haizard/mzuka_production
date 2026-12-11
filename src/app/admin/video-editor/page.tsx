@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { t } from "@/lib/i18n";
 import {
   AlertCircle,
@@ -496,6 +497,7 @@ export default function AdminVideoEditorPage() {
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
   const [generationDuration, setGenerationDuration] = useState(6);
   const [generationAspectRatio, setGenerationAspectRatio] = useState<"16:9" | "9:16">("16:9");
+  const [generationResolution, setGenerationResolution] = useState<"720p" | "1080p" | "4k">("4k");
   const [isGeneratingShot, setIsGeneratingShot] = useState(false);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
@@ -703,6 +705,11 @@ export default function AdminVideoEditorPage() {
     activeJobIdRef.current = activeJobId;
   }, [activeJobId]);
 
+  useEffect(() => {
+    const jobId = new URLSearchParams(window.location.search).get("job");
+    if (jobId) setActiveJobId(jobId);
+  }, []);
+
   const loadWorkspace = useCallback(async () => {
     try {
       const result = await getVideoEditWorkspaceAction();
@@ -861,6 +868,7 @@ export default function AdminVideoEditorPage() {
         prompt: generationPrompt,
         durationSeconds: generationDuration,
         aspectRatio: generationAspectRatio,
+        resolution: generationResolution,
       });
       if (!result.success) {
         setPageError(result.error);
@@ -2558,24 +2566,24 @@ export default function AdminVideoEditorPage() {
   }
 
   return (
-    <div className="space-y-2 bg-[#181818] p-2 text-zinc-200 md:p-3">
-      <header className="flex min-h-11 flex-wrap items-center gap-x-6 gap-y-2 border border-zinc-700 bg-[#242424] px-3 py-2">
+    <div className="video-editor-pro min-h-dvh space-y-5 p-3 text-zinc-100 md:p-6">
+      <header className="ve-topbar flex min-h-16 flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-gradient-to-r from-zinc-900 via-[#211b12] to-zinc-950 px-4 py-3 shadow-xl shadow-black/20 md:px-5">
         <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-white">
-          <span className="flex h-6 w-6 items-center justify-center rounded-sm bg-amber-500 text-[10px] font-black text-black">MG</span>
-          <span>VIDEO EDITOR</span>
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-amber-200 to-amber-500 text-[10px] font-black text-black shadow-md shadow-amber-950/40">MG</span>
+          <span className="leading-tight">MG STUDIO<span className="block text-[9px] font-normal tracking-[0.16em] text-zinc-500">AI POST PRODUCTION</span></span>
         </div>
-        <nav aria-label="Video editor workspaces" className="flex items-center gap-1 text-xs">
-          <a href="#video-sources" className="border-b-2 border-transparent px-3 py-2 text-zinc-400 hover:text-white">Import</a>
-          <a href="#video-timeline" className="border-b-2 border-sky-400 px-3 py-2 font-medium text-white">Edit</a>
-          <a href="#video-exports" className="border-b-2 border-transparent px-3 py-2 text-zinc-400 hover:text-white">Export</a>
+        <nav aria-label="Video editor workspaces" className="flex items-center gap-1 rounded-xl border border-white/5 bg-black/30 p-1 text-xs">
+          <a href="#video-sources" className="rounded-lg px-3 py-2 text-zinc-400 transition hover:bg-white/5 hover:text-white">Import</a>
+          <a href="#video-timeline" className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-black shadow-sm shadow-amber-950/40">Edit</a>
+          <a href="#video-exports" className="rounded-lg px-3 py-2 text-zinc-400 transition hover:bg-white/5 hover:text-white">Export</a>
         </nav>
         <div className="min-w-0 flex-1 truncate text-center text-xs text-zinc-300">
           {jobDetail?.plan?.title ?? selectedGallery?.title ?? "Untitled video edit"}
         </div>
-        <span className="text-[10px] uppercase tracking-wide text-zinc-500">Assembly</span>
+        <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
       </header>
 
-      <div className="flex flex-wrap items-center gap-2 border border-zinc-700 bg-[#202020] px-2 py-1.5 text-[11px]">
+      <div className="ve-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 text-[11px] shadow-lg shadow-black/10">
         <span className="text-zinc-500">Workspace</span>
         {VIDEO_EDITOR_WORKSPACES.map((workspace) => (
           <button
@@ -2586,8 +2594,8 @@ export default function AdminVideoEditorPage() {
             title={workspace.description}
             className={`rounded px-2 py-1 ${
               editorLayout.workspace === workspace.id
-                ? "bg-sky-500/20 text-sky-200"
-                : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                ? "bg-amber-400 text-black shadow-sm"
+                : "text-zinc-400 hover:bg-white/5 hover:text-white"
             }`}
           >
             {workspace.label}
@@ -2597,7 +2605,7 @@ export default function AdminVideoEditorPage() {
           <summary className="cursor-pointer rounded px-2 py-1 text-zinc-400 hover:text-white">
             Panels
           </summary>
-          <div className="absolute right-0 z-20 mt-1 w-60 space-y-1 rounded border border-zinc-700 bg-[#1d1d1d] p-2 shadow-lg">
+          <div className="absolute right-0 z-20 mt-1 w-60 space-y-1 rounded-xl border border-white/10 bg-zinc-900 p-3 shadow-2xl">
             {VIDEO_EDITOR_PANELS.map((panel) => (
               <label key={panel.id} className="flex items-center gap-2 text-zinc-300">
                 <input
@@ -2605,7 +2613,7 @@ export default function AdminVideoEditorPage() {
                   checked={isPanelVisible(editorLayout, panel.id)}
                   disabled={panel.id === "monitor"}
                   onChange={() => setEditorLayout((current) => toggleVideoEditorPanel(current, panel.id))}
-                  className="accent-sky-500"
+                  className="accent-amber-400"
                 />
                 <span>{panel.label}</span>
               </label>
@@ -2617,14 +2625,14 @@ export default function AdminVideoEditorPage() {
         </details>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-700 px-1 pb-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-1 pb-3">
         <div>
-          <h1 className="text-sm font-semibold text-white">AI editing workspace</h1>
-          <p className="text-[11px] text-zinc-500">
-            Prompt to private preview; an authorized admin approves the final gallery draft.
+          <h1 className="text-xl font-semibold tracking-tight text-white">Shape the story in your footage</h1>
+          <p className="mt-1 text-xs text-zinc-400">
+            Build a cut, refine the look and sound, then review a private master before delivery.
           </p>
         </div>
-        <p className="max-w-2xl text-[10px] text-zinc-500">
+        <p className="max-w-xl rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-[10px] leading-relaxed text-zinc-500">
           Source media stays private. Full-video analysis is opt-in and sends selected videos to the configured AI provider.
         </p>
       </div>
@@ -2639,7 +2647,7 @@ export default function AdminVideoEditorPage() {
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
-          className={panelClass("media", "w-full min-w-0 space-y-3 overflow-auto rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4 xl:w-[var(--split-left)] xl:flex-none")}
+          className={panelClass("media", "ve-panel w-full min-w-0 space-y-3 overflow-auto rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20 scroll-mt-4 xl:w-[var(--split-left)] xl:flex-none")}
           style={{ "--split-left": `${splitLeft}px`, maxWidth: "100%" } as React.CSSProperties}
         >
           <div className="flex items-center justify-between border-b border-zinc-700 pb-2">
@@ -2772,7 +2780,7 @@ export default function AdminVideoEditorPage() {
           <section className="space-y-2 border-t border-zinc-700 pt-3" aria-label="AI generated video shots">
             <div>
               <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">Generate or transform a shot</h3>
-              <p className="mt-1 text-[10px] text-zinc-500">Create a new clip or transform the active source while preserving its motion. The paid Gemini video API may incur provider charges.</p>
+              <p className="mt-1 text-[10px] text-zinc-500">Create a new clip or transform the active source while preserving its motion. Gemini 4K generation is available and may cost more through the paid API.</p>
             </div>
             <label className="block space-y-1 text-[10px] text-zinc-400">
               <span>AI video operation</span>
@@ -2795,7 +2803,7 @@ export default function AdminVideoEditorPage() {
               aria-label="Generated shot prompt"
               className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600"
             />
-            <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
+            <div className="grid grid-cols-2 items-end gap-2">
               <label className="space-y-1 text-[10px] text-zinc-400">
                 <span>Duration</span>
                 <select value={generationDuration} onChange={(event) => setGenerationDuration(Number(event.target.value))} className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
@@ -2808,7 +2816,13 @@ export default function AdminVideoEditorPage() {
                   <option value="16:9">Landscape</option><option value="9:16">Portrait</option>
                 </select>
               </label>
-              <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || (generationTask === "EDIT" && !activeSourceVideo) || generationPrompt.trim().length < 10 || isGeneratingShot} className="inline-flex items-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
+              <label className="space-y-1 text-[10px] text-zinc-400">
+                <span>AI output resolution</span>
+                <select value={generationResolution} onChange={(event) => setGenerationResolution(event.target.value as "720p" | "1080p" | "4k")} className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                  <option value="720p">720p</option><option value="1080p">1080p</option><option value="4k">4K UHD</option>
+                </select>
+              </label>
+              <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || (generationTask === "EDIT" && !activeSourceVideo) || generationPrompt.trim().length < 10 || isGeneratingShot} className="col-span-2 inline-flex items-center justify-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
                 {isGeneratingShot ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
                 {isGeneratingShot ? "Queueing…" : generationTask === "EDIT" ? "Transform source" : "Generate shot"}
               </button>
@@ -2857,7 +2871,7 @@ export default function AdminVideoEditorPage() {
         />
 
         <section
-          className={panelClass("inspector", "w-full min-w-0 space-y-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 xl:w-[var(--split-right)] xl:flex-none")}
+          className={panelClass("inspector", "ve-panel w-full min-w-0 space-y-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20 xl:w-[var(--split-right)] xl:flex-none")}
           style={{ "--split-right": `${splitRight}px`, maxWidth: "100%" } as React.CSSProperties}
         >
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
@@ -3058,7 +3072,7 @@ export default function AdminVideoEditorPage() {
 
         <section
           aria-label="Program monitor and edit timeline"
-                     className={panelClass("monitor", "w-full min-w-0 space-y-3 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3 scroll-mt-4 xl:w-auto xl:flex-1")}
+                     className={panelClass("monitor", "ve-panel w-full min-w-0 space-y-3 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20 scroll-mt-4 xl:w-auto xl:flex-1")}
         >
           <div className="flex items-center justify-between">
             <div>
@@ -5645,7 +5659,7 @@ export default function AdminVideoEditorPage() {
               )}
 
               {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW"].includes(jobDetail.status) && (editedPlan ?? jobDetail.plan) && (
-                <div id="video-exports" className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 scroll-mt-4">
+                <div id="video-exports" className="ve-panel space-y-3 rounded-2xl border border-white/10 bg-gradient-to-br from-zinc-900 to-zinc-950 p-5 shadow-xl shadow-black/20 scroll-mt-4">
                   <div>
                     <h3 className="text-sm font-medium text-white">Batch export profiles</h3>
                     <p className="mt-1 text-xs text-zinc-400">
@@ -5817,7 +5831,7 @@ export default function AdminVideoEditorPage() {
       <section
         id="video-timeline"
         aria-label="Sequence timeline"
-        className={panelClass("timeline", "scroll-mt-4 rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")}
+        className={panelClass("timeline", "ve-panel scroll-mt-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20")}
       >
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Timeline</h2>
@@ -5851,7 +5865,7 @@ export default function AdminVideoEditorPage() {
         )}
       </section>
 
-      <section className={panelClass("recent", "rounded-md border border-zinc-700 bg-[#1d1d1d] p-3")}>
+      <section className={panelClass("recent", "ve-panel rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20")}>
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Recent projects</h2>
           <span className="text-[10px] text-zinc-500">{workspace?.jobs.length ?? 0} recent</span>

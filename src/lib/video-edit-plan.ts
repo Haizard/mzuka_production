@@ -1961,6 +1961,7 @@ export function buildFfmpegArgs(
     overlayPaths?: string[];
     captionPaths?: string[];
     shapePaths?: string[];
+    logoPath?: string;
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2195,6 +2196,7 @@ export function buildFfmpegArgs(
   for (const overlayPath of overlayPaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", overlayPath);
   for (const captionPath of captionPaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", captionPath);
   for (const shapePath of shapePaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", shapePath);
+  if (options.logoPath) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", options.logoPath);
 
   let outputAudio = audioOutput;
   const audioBuses = plan.audioBuses ?? [];
@@ -2466,6 +2468,13 @@ export function buildFfmpegArgs(
       `enable='between(t\\,${caption.startSeconds}\\,${caption.endSeconds})'[${label}]`
     );
     videoOutput = label;
+  }
+
+  if (options.logoPath) {
+    const logoInputIndex = inputPaths.length + (options.musicPath ? 1 : 0) +
+      overlayPaths.length + captionPaths.length + shapePaths.length;
+    filters.push(`[${videoOutput}][${logoInputIndex}:v]overlay=W-w-48:48:eof_action=pass:shortest=1[branded]`);
+    videoOutput = "branded";
   }
 
   if (plan.audio !== "mute") {

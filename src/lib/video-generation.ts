@@ -22,7 +22,7 @@ export type GeneratedVideoOptions = {
   prompt: string;
   durationSeconds: number;
   aspectRatio: "16:9" | "9:16";
-  resolution: "720p";
+  resolution: "720p" | "1080p" | "4k";
 };
 
 export type UploadedGeminiVideo = {
@@ -41,13 +41,17 @@ export function buildGeminiVideoRequest(
   options: GeneratedVideoOptions,
   model = "gemini-omni-1.2-flash",
   sourceVideoUri?: string,
+  referenceImages: UploadedGeminiVideo[] = [],
 ) {
+  const inputs = [
+    ...(sourceVideoUri ? [{ type: "video", uri: sourceVideoUri }] : []),
+    ...referenceImages.map((image) => ({ type: "image", uri: image.uri, mime_type: image.mimeType })),
+    { type: "text", text: options.prompt },
+  ];
   return {
     model,
-    input: sourceVideoUri
-      ? [{ type: "video", uri: sourceVideoUri }, { type: "text", text: options.prompt }]
-      : options.prompt,
-    generation_config: { video_config: { task: sourceVideoUri ? "edit" : "text_to_video" } },
+    input: sourceVideoUri || referenceImages.length > 0 ? inputs : options.prompt,
+    generation_config: { video_config: { task: sourceVideoUri ? "edit" : referenceImages.length > 0 ? "reference_to_video" : "text_to_video" } },
     response_format: {
       type: "video",
       duration: `${options.durationSeconds}s`,
@@ -204,9 +208,10 @@ export async function startGeminiVideoGeneration(
   options: GeneratedVideoOptions,
   fetchImpl: typeof fetch = fetch,
   sourceVideoUri?: string,
+  referenceImages: UploadedGeminiVideo[] = [],
 ) {
   const key = getApiKey();
-  const input = buildGeminiVideoRequest(options, process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash", sourceVideoUri);
+  const input = buildGeminiVideoRequest(options, process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash", sourceVideoUri, referenceImages);
   const raw = await requestJson("https://generativelanguage.googleapis.com/v1beta/interactions", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": key },

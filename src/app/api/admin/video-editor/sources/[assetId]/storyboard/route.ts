@@ -88,8 +88,8 @@ export async function GET(
   if (!asset || asset.kind !== "VIDEO") {
     return NextResponse.json({ error: "Source video not found." }, { status: 404 });
   }
-  if (asset.sizeBytes && asset.sizeBytes > BigInt(2_000_000_000)) {
-    return NextResponse.json({ error: "Source video exceeds the storyboard size limit." }, { status: 413 });
+  if (asset.sizeBytes && asset.sizeBytes > BigInt(20 * 1024 * 1024 * 1024)) {
+    return NextResponse.json({ error: "Source video exceeds the 20 GB long-form indexing limit." }, { status: 413 });
   }
 
   let inputPath: string;
@@ -135,7 +135,7 @@ export async function GET(
       "-vf", "select=gt(scene\\,0.3),showinfo",
       "-f", "null",
       "-",
-    ], 90_000);
+    ], Math.min(15 * 60_000, Math.max(90_000, durationSeconds * 4_000)));
     const sceneTimes = parseSceneChangeTimes(sceneDetection.stderr, durationSeconds);
     const frameTimes = chooseStoryboardFrameTimes(durationSeconds, sceneTimes);
     const args = ["-y", "-hide_banner", "-loglevel", "error", "-nostdin"];

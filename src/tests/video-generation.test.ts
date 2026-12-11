@@ -40,6 +40,25 @@ describe("Gemini video generation integration", () => {
     expect(request.response_format.duration).toBe("6s");
   });
 
+  it("builds a reference-conditioned request for character continuity", () => {
+    const request = buildGeminiVideoRequest({
+      prompt: "The same character crosses a rainy street, keeping their face and coat consistent.",
+      durationSeconds: 8,
+      aspectRatio: "16:9",
+      resolution: "720p",
+    }, "gemini-omni-1.2-flash", undefined, [{
+      name: "files/ref-1",
+      uri: "https://generativelanguage.googleapis.com/v1beta/files/ref-1",
+      mimeType: "image/jpeg",
+      state: "ACTIVE",
+    }]);
+    expect(request.input).toEqual([
+      { type: "image", uri: "https://generativelanguage.googleapis.com/v1beta/files/ref-1", mime_type: "image/jpeg" },
+      { type: "text", text: "The same character crosses a rainy street, keeping their face and coat consistent." },
+    ]);
+    expect(request.generation_config.video_config.task).toBe("reference_to_video");
+  });
+
   it("extracts an MP4 returned by a completed interaction", async () => {
     vi.stubEnv("GEMINI_API_KEY", "test-key");
     const interaction = parseGeminiVideoInteraction({
