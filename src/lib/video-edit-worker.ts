@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,14 +9,12 @@ import ffmpegPath from "ffmpeg-static";
 import { Prisma } from "@prisma/client";
 import sharp from "sharp";
 import { z } from "zod";
-import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, getS3BucketName, uploadFileToS3 } from "@/lib/s3";
+import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
 import { deleteR2Object, downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
 import {
-  generateBedrockVideoText,
   generateGeminiText,
   generateGeminiVideoText,
-  generateText,
 } from "@/lib/ai-client";
 import {
   buildFfmpegArgs,
@@ -31,6 +29,7 @@ import {
   getVideoCaptionDisplayText,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
   VIDEO_EDIT_TRANSITIONS,
+  sanitizeAiVideoEditSegments,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
@@ -71,20 +70,19 @@ import {
   AiFilmSubtitleCuesSchema,
 } from "@/lib/ai-film-postproduction";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
+let workerActivity = "not started";
 import {
   copyFileToLocalMedia,
   copyLocalMediaToFile,
   createLocalMediaKey,
   getVideoEditStorageProvider,
   removeLocalMediaFile,
-  type VideoEditAiProvider,
 } from "@/lib/video-editor-storage";
 
 const MAX_SOURCE_BYTES = BigInt(2_000_000_000);
 const MAX_LONGFORM_SOURCE_BYTES = BigInt(20 * 1024 * 1024 * 1024);
 const MAX_MUSIC_BYTES = 100_000_000;
 const MAX_OUTPUT_BYTES = 20_000_000_000;
-const MAX_BEDROCK_INLINE_VIDEO_BYTES = 24_000_000;
 const MAX_CLIPS = 5;
 
 type AiFilmResolution = "720p" | "1080p" | "4k";
@@ -448,7 +446,13 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
   if (!candidate) return false;
   const claim = await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attempts: { increment: 1 }, error: null } });
   if (claim.count !== 1) return false;
-  await processClaimedAiFilmProductionJob(candidate.id);
+  console.info(`[ai-film] Claimed production job ${candidate.id}.`);
+  workerActivity = `processing AI-film job ${candidate.id}`;
+  try {
+    await processClaimedAiFilmProductionJob(candidate.id);
+  } finally {
+    workerActivity = "polling queues";
+  }
   return true;
 }
 
@@ -684,9 +688,10 @@ function extractJsonObject(response: string): unknown {
  * rejected for a single out-of-range caption or overlay cue. Drops cues that
  * become empty after clamping. Mutates the parsed plan in place.
  */
-function sanitizeAiPlan(parsed: unknown) {
+function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
   if (!parsed || typeof parsed !== "object") return;
   const plan = parsed as Record<string, unknown>;
+  sanitizeAiVideoEditSegments(plan, clipDurations);
   const segments = Array.isArray(plan.segments) ? plan.segments : [];
   // Compute a conservative output duration from the (not-yet-snapped) segments.
   let outputDuration = 0;
@@ -762,7 +767,6 @@ function sanitizeAiPlan(parsed: unknown) {
 }
 
 async function generatePlan(
-  provider: VideoEditAiProvider,
   prompt: string,
   durations: number[],
   hasMusicTrack: boolean,
@@ -788,7 +792,7 @@ async function generatePlan(
       `audio must be "original" or "mute"${hasMusicTrack ? ' or "music" or "mix"' : ""}.`,
       `transition must be one of ${VIDEO_EDIT_TRANSITIONS.join(", ")}; transitionDurationSeconds must be between 0.1 and 1.5.`,
       "segments must be an array of objects with clipNumber (1-based), startSeconds, endSeconds, speed (0.25 to 2), and volume (0 to 2).",
-      'A segment may also include an optional grade object with exposure (-2 to 2), contrast (0.5 to 2), saturation (0 to 2), temperature (-1 to 1), tint (-1 to 1), highlights (-1 to 1), shadows (-1 to 1) and vignette (0 to 1), an optional effect chosen from the supported effect catalogue (e.g. "none", "mono", "vintage", "sharpen", "soft-focus", "grain", "blur", "glow", "vignette", "chromatic", "old-film"), and an optional motion object with scale (1 to 2), panX (-1 to 1), panY (-1 to 1), rotation (-45 to 45) and opacity (0 to 1) for a slow push-in, pan, rotation or fade. Omit them unless the request asks for a look, effect, or movement.',
+      'A segment may also include an optional grade object with exposure (-2 to 2), contrast (0.5 to 2), saturation (0 to 2), temperature (-1 to 1), tint (-1 to 1), highlights (-1 to 1), shadows (-1 to 1) and vignette (0 to 1), an optional effect chosen exactly from the supported effect catalogue (e.g. "none", "mono", "vintage", "sharpen", "soft-focus", "grain", "blur", "glow", "vignette-strong", "chromatic", "old-film"), and an optional motion object with scale (1 to 2), panX (-1 to 1), panY (-1 to 1), rotation (-45 to 45) and opacity (0 to 1) for a slow push-in, pan, rotation or fade. Omit them unless the request asks for a look, effect, or movement.',
       "videoLayers must be an array of at most 6 picture-in-picture clip objects with clipNumber (1-based), sourceStartSeconds, sourceEndSeconds, timelineStartSeconds, speed (0.25 to 2), scale (0.15 to 1), position (top-left, top-right, bottom-left, bottom-right) and an optional blend of normal, screen, multiply, overlay, add, darken, or lighten. Use an empty array unless the edit request asks for B-roll, an inset, or a picture-in-picture shot.",
       "overlays must be an array of objects with text, startSeconds, endSeconds, and position (top, center, or bottom); use an empty array when no text was requested.",
       "captions may be an array of {startSeconds, endSeconds, text} cues of at most 200 characters each; omit it unless the request asks for subtitles.",
@@ -816,9 +820,11 @@ async function generatePlan(
   let lastPlanError: unknown;
   for (let planAttempt = 0; planAttempt < maxPlanAttempts; planAttempt++) {
     try {
-      const response = provider === "GEMINI"
-        ? await generateGeminiText(systemPrompt, userPrompt, { maxTokens: 2500, temperature: 0.2, responseMimeType: "application/json" })
-        : await generateText(systemPrompt, userPrompt, { maxTokens: 2500, temperature: 0.2 });
+      const response = await generateGeminiText(systemPrompt, userPrompt, {
+        maxTokens: 2500,
+        temperature: 0.2,
+        responseMimeType: "application/json",
+      });
 
       const extracted = extractJsonObject(response);
       if (extracted === undefined) {
@@ -826,7 +832,7 @@ async function generatePlan(
         throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
       }
 
-      sanitizeAiPlan(extracted);
+      sanitizeAiPlan(extracted, durations);
 
       try {
         const plan = validateVideoEditPlan(extracted, durations, { hasMusicTrack });
@@ -873,15 +879,7 @@ function buildPlanSummary(plan: VideoEditPlan): string {
   return parts.join(" ");
 }
 
-function bedrockVideoFormat(mimeType: string) {
-  if (mimeType === "video/mp4") return "mp4" as const;
-  if (mimeType === "video/quicktime") return "mov" as const;
-  if (mimeType === "video/x-matroska") return "mkv" as const;
-  throw new Error(`Bedrock video understanding only accepts MP4, MOV or MKV sources, not ${mimeType}. Choose Gemini for this clip or convert it first.`);
-}
-
 async function analyzeSourceVideos(
-  provider: "BEDROCK" | "GEMINI",
   assets: Array<{
     storageProvider: "LOCAL" | "S3" | "R2";
     originalKey: string;
@@ -910,43 +908,16 @@ async function analyzeSourceVideos(
     })),
   });
 
-  let response: string;
-  if (provider === "GEMINI") {
-    response = await generateGeminiVideoText(
-      systemPrompt,
-      userPrompt,
-      assets.map((asset, index) => ({
-        path: inputPaths[index],
-        mimeType: asset.mimeType,
-        displayName: `video-edit-source-${index + 1}`,
-      })),
-      { maxTokens: 3000, temperature: 0.2 }
-    );
-  } else {
-    const bucket = assets.some((asset) => asset.storageProvider === "S3")
-      ? getS3BucketName()
-      : null;
-    const inlineStats = await Promise.all(assets.map((asset, index) =>
-      asset.storageProvider !== "S3" ? stat(inputPaths[index]) : null
-    ));
-    const inlineBytes = inlineStats.reduce((total, fileStats) => total + (fileStats?.size ?? 0), 0);
-    if (inlineBytes > MAX_BEDROCK_INLINE_VIDEO_BYTES) {
-      throw new Error("Bedrock accepts a combined local or Cloudflare R2 video input up to 24 MB. Choose Gemini for larger videos.");
-    }
-    const bedrockInputs = await Promise.all(assets.map(async (asset, index) => {
-      const format = bedrockVideoFormat(asset.mimeType);
-      if (asset.storageProvider === "S3" && bucket) {
-        return { format, s3Uri: `s3://${bucket}/${asset.originalKey}` };
-      }
-      return { format, bytes: await readFile(inputPaths[index]) };
-    }));
-    response = await generateBedrockVideoText(
-      systemPrompt,
-      userPrompt,
-      bedrockInputs,
-      { maxTokens: 3000, temperature: 0.2 }
-    );
-  }
+  const response = await generateGeminiVideoText(
+    systemPrompt,
+    userPrompt,
+    assets.map((asset, index) => ({
+      path: inputPaths[index],
+      mimeType: asset.mimeType,
+      displayName: `video-edit-source-${index + 1}`,
+    })),
+    { maxTokens: 3000, temperature: 0.2 }
+  );
 
   let parsed: unknown;
   try {
@@ -958,7 +929,6 @@ async function analyzeSourceVideos(
 }
 
 async function reviewRenderedVideo(
-  provider: VideoEditAiProvider,
   videoPath: string,
   mimeType: string,
   durationSeconds: number,
@@ -972,24 +942,11 @@ async function reviewRenderedVideo(
     "Use 'CHECK' only for a likely defect and 'NOTE' for a subjective suggestion. Omit timestamps when the issue applies to the whole video. This is an advisory review, not approval.",
   ].join(" ");
   const userPrompt = JSON.stringify({ task: "Review the complete output and give timestamped, actionable notes.", durationSeconds });
-  let response: string;
-  if (provider === "GEMINI") {
-    response = await generateGeminiVideoText(systemPrompt, userPrompt, [{
-      path: videoPath,
-      mimeType,
-      displayName: "video-edit-rendered-preview",
-    }], { maxTokens: 1800, temperature: 0.1 });
-  } else {
-    if (mimeType === "video/webm") throw new Error("Bedrock review does not support WebM exports; choose Gemini for AI review.");
-    const bytes = await readFile(videoPath);
-    if (bytes.byteLength > MAX_BEDROCK_INLINE_VIDEO_BYTES) {
-      throw new Error("The rendered preview is over Bedrock's 24 MB inline review limit; choose Gemini for AI review.");
-    }
-    response = await generateBedrockVideoText(systemPrompt, userPrompt, [{
-      format: bedrockVideoFormat(mimeType),
-      bytes,
-    }], { maxTokens: 1800, temperature: 0.1 });
-  }
+  const response = await generateGeminiVideoText(systemPrompt, userPrompt, [{
+    path: videoPath,
+    mimeType,
+    displayName: "video-edit-rendered-preview",
+  }], { maxTokens: 1800, temperature: 0.1 });
 
   const parsed = extractJsonObject(response);
   const review = VideoEditEditorialReviewSchema.parse(parsed);
@@ -1115,7 +1072,6 @@ async function processClaimedJob(jobId: string) {
       if (!job.visualProvider) throw new Error("Choose a provider for video understanding.");
       await updateProcessingJob(job.id, { progress: 40 });
       visualAnalysis = await analyzeSourceVideos(
-        job.visualProvider,
         orderedAssets,
         inputPaths,
         clipDurations,
@@ -1144,7 +1100,6 @@ async function processClaimedJob(jobId: string) {
         ? validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack })
         : undefined;
       plan = await generatePlan(
-        job.aiProvider,
         job.prompt,
         clipDurations,
         hasMusicTrack,
@@ -1356,7 +1311,6 @@ async function processClaimedJob(jobId: string) {
     if (job.visualUnderstanding && job.visualProvider) {
       try {
         editorialReview = await reviewRenderedVideo(
-          job.visualProvider,
           outputPath,
           getVideoEditOutputMimeType(plan),
           outputProbe.duration,
@@ -1474,8 +1428,11 @@ export async function processNextVideoEditJob(): Promise<boolean> {
   });
   if (claim.count === 0) return false;
 
+  console.info(`[video-edit-worker] Claimed edit job ${candidate.id}; planning and rendering started.`);
+  workerActivity = `processing video edit ${candidate.id}`;
   try {
     await processClaimedJob(candidate.id);
+    console.info(`[video-edit-worker] Edit job ${candidate.id} processing finished.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown video edit failure.";
     const failed = await prisma.videoEditJob.updateMany({
@@ -1501,7 +1458,11 @@ export async function processNextVideoEditJob(): Promise<boolean> {
     }
   }
 
-  await advanceSocialCampaignAfterEdit(candidate.id);
+  try {
+    await advanceSocialCampaignAfterEdit(candidate.id);
+  } finally {
+    workerActivity = "polling queues";
+  }
 
   return true;
 }
@@ -1826,7 +1787,7 @@ export async function processNextVideoGenerationJob(): Promise<boolean> {
       { status: "PROCESSING", updatedAt: { lt: staleBefore } },
     ] },
     orderBy: { createdAt: "asc" },
-    select: { id: true },
+    select: { id: true, task: true },
   });
   if (!candidate) return false;
   const claim = await prisma.videoGenerationJob.updateMany({
@@ -1837,7 +1798,13 @@ export async function processNextVideoGenerationJob(): Promise<boolean> {
     data: { status: "PROCESSING", progress: 3 },
   });
   if (claim.count !== 1) return false;
-  await processClaimedVideoGenerationJob(candidate.id);
+  console.info(`[video-generation] Claimed ${candidate.task} job ${candidate.id}.`);
+  workerActivity = `processing generated-video job ${candidate.id}`;
+  try {
+    await processClaimedVideoGenerationJob(candidate.id);
+  } finally {
+    workerActivity = "polling queues";
+  }
   return true;
 }
 
@@ -1849,21 +1816,44 @@ export async function runVideoEditWorker() {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
+  console.info("[video-edit-worker] Started; polling video edits, generated videos, and AI-film jobs every 5 seconds.");
+  workerActivity = "polling queues";
+  const heartbeat = setInterval(() => console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`), 60_000);
+  heartbeat.unref();
   try {
     let queueTurn = 0;
+    let consecutivePollErrors = 0;
     while (!stopping) {
-      const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob];
-      let processed = false;
-      for (let offset = 0; offset < queues.length && !processed; offset += 1) {
-        const index = (queueTurn + offset) % queues.length;
-        processed = await queues[index]!();
-        if (processed) queueTurn = (index + 1) % queues.length;
+      try {
+        workerActivity = "polling queues";
+        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob];
+        let processed = false;
+        for (let offset = 0; offset < queues.length && !processed; offset += 1) {
+          const index = (queueTurn + offset) % queues.length;
+          processed = await queues[index]!();
+          if (processed) queueTurn = (index + 1) % queues.length;
+        }
+        consecutivePollErrors = 0;
+        if (!processed && !stopping) {
+          workerActivity = "idle; no queued jobs found";
+          await delay(5_000);
+        } else if (processed) {
+          workerActivity = "polling queues";
+        }
+      } catch (error) {
+        consecutivePollErrors += 1;
+        const retrySeconds = Math.min(30, 5 * consecutivePollErrors);
+        const message = error instanceof Error ? error.message : String(error);
+        workerActivity = `queue poll failed; retrying in ${retrySeconds}s`;
+        console.error(`[video-edit-worker] Queue poll failed: ${message}. Retrying in ${retrySeconds}s.`);
+        if (!stopping) await delay(retrySeconds * 1_000);
       }
-      if (!processed && !stopping) await delay(5_000);
     }
   } finally {
+    clearInterval(heartbeat);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await prisma.$disconnect();
+    console.info("[video-edit-worker] Stopped.");
   }
 }

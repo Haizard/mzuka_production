@@ -28,6 +28,7 @@ import {
   getVideoEditOutputMimeType,
   parseCaptions,
   rippleDeleteVideoEditSegment,
+  sanitizeAiVideoEditSegments,
   rollVideoEditCut,
   rollVideoEditLayer,
   shiftVideoEditPlanFrom,
@@ -90,6 +91,21 @@ function runFfmpeg(args: string[], acceptFailure = false) {
 }
 
 describe("video edit plan", () => {
+  it("clamps AI source ranges to measured clip duration and removes unsupported effects", () => {
+    const generated = {
+      segments: [
+        { clipNumber: 1, startSeconds: 0, endSeconds: 30, speed: 1, volume: 1, effect: "vignette" },
+        { clipNumber: 1, startSeconds: 24, endSeconds: 30, speed: 1, volume: 1, effect: "not-a-real-effect" },
+      ],
+    };
+
+    sanitizeAiVideoEditSegments(generated, [24.5]);
+
+    expect(generated.segments[0]).toMatchObject({ startSeconds: 0, endSeconds: 24.5, effect: "vignette-strong" });
+    expect(generated.segments[1]).toMatchObject({ startSeconds: 24, endSeconds: 24.5 });
+    expect(generated.segments[1]).not.toHaveProperty("effect");
+  });
+
   it("creates a bounded manual starter cut without requiring an AI plan", () => {
     const starter = createManualVideoEditPlan([3.5, 12, 0.75]);
 

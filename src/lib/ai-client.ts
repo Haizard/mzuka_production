@@ -1,58 +1,10 @@
 /**
- * ai-client.ts — Centralized AWS Bedrock AI client for Muzuka Gilbert
- *
- * Uses the Bedrock Converse API which provides a unified interface
- * across all Bedrock models (DeepSeek, Claude, Titan, Llama, etc.)
- *
- * Environment variables:
- *   BEDROCK_ACCESS_KEY_ID     — AWS access key for Bedrock
- *   BEDROCK_SECRET_ACCESS_KEY — AWS secret key for Bedrock
- *   AWS_BEDROCK_REGION         — AWS region (e.g. us-east-1)
- *   AWS_BEDROCK_MODEL_ID       — Model ID (e.g. deepseek.v3-v1:0)
- *
- * Recommended models for customer service:
- *   deepseek.v3-v1:0          — DeepSeek V3.1 (fast, light, cost-effective)
- *   anthropic.claude-3-haiku-20240307-v1:0 — Claude 3 Haiku (fast, high quality)
- *   amazon.titan-text-express-v1 — Amazon Titan Express
+ * Centralized Gemini AI client for Muzuka Gilbert.
  */
 
-import {
-  BedrockRuntimeClient,
-  ConverseCommand,
-  type Message,
-  type SystemContentBlock,
-  type VideoFormat,
-} from "@aws-sdk/client-bedrock-runtime";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-
-// ── Client singleton ────────────────────────────────────────────────────────
-
-let client: BedrockRuntimeClient | null = null;
-
-function getClient(): BedrockRuntimeClient {
-  if (client) return client;
-
-  const region = process.env.AWS_BEDROCK_REGION || "us-east-1";
-  const accessKeyId = process.env.BEDROCK_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.BEDROCK_SECRET_ACCESS_KEY;
-
-  if (!accessKeyId || !secretAccessKey) {
-    throw new Error("AWS_BEDROCK credentials not configured. Set BEDROCK_ACCESS_KEY_ID and BEDROCK_SECRET_ACCESS_KEY.");
-  }
-
-  client = new BedrockRuntimeClient({
-    region,
-    credentials: { accessKeyId, secretAccessKey },
-  });
-
-  return client;
-}
-
-function getModelId(): string {
-  return process.env.AWS_BEDROCK_MODEL_ID || "us.deepseek.v3-v1:0";
-}
 
 // ── Chat completion interface ───────────────────────────────────────────────
 
@@ -74,91 +26,76 @@ export interface ChatCompletionResult {
   usage?: { inputTokens: number; outputTokens: number };
 }
 
-// ── Core chat function ──────────────────────────────────────────────────────
+interface GeminiResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: unknown }> };
+    finishReason?: string;
+  }>;
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+}
+
+// ── Gemini chat function ────────────────────────────────────────────────────
 
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
   const { messages, maxTokens = 2048, temperature = 0.7, model } = options;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
 
-  const bedrock = getClient();
-  const modelId = model || getModelId();
-
-  // Separate system message from conversation messages
-  const systemMessages: SystemContentBlock[] = [];
-  const conversationMessages: Message[] = [];
-
-  for (const msg of messages) {
-    if (msg.role === "system") {
-      systemMessages.push({ text: msg.content });
-    } else {
-      conversationMessages.push({
-        role: msg.role as "user" | "assistant",
-        content: [{ text: msg.content }],
-      });
-    }
+  const systemPrompt = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n\n");
+  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+  for (const message of messages) {
+    if (message.role === "system") continue;
+    const role = message.role === "assistant" ? "model" : "user";
+    const previous = contents.at(-1);
+    if (previous?.role === role) previous.parts[0]!.text += `\n\n${message.content}`;
+    else contents.push({ role, parts: [{ text: message.content }] });
   }
+  if (contents[0]?.role !== "user") contents.unshift({ role: "user", parts: [{ text: "Please help me with the following:" }] });
+  if (contents.length === 0) contents.push({ role: "user", parts: [{ text: "Hello" }] });
 
-  // Ensure conversation starts with user message (Bedrock requirement)
-  if (conversationMessages.length > 0 && conversationMessages[0].role !== "user") {
-    conversationMessages.unshift({ role: "user", content: [{ text: "Please help me with the following:" }] });
-  }
-
-  // Ensure alternating roles (Bedrock requirement)
-  const cleanedMessages: Message[] = [];
-  for (const msg of conversationMessages) {
-    const lastMsg = cleanedMessages[cleanedMessages.length - 1];
-    if (lastMsg && lastMsg.role === msg.role) {
-      // Merge consecutive same-role messages
-      const existingText = (lastMsg.content as Array<{ text: string }>).map((c) => c.text).join("\n");
-      const newText = (msg.content as Array<{ text: string }>).map((c) => c.text).join("\n");
-      lastMsg.content = [{ text: `${existingText}\n\n${newText}` }];
-    } else {
-      cleanedMessages.push({ ...msg });
-    }
-  }
-
-  if (cleanedMessages.length === 0) {
-    cleanedMessages.push({ role: "user", content: [{ text: "Hello" }] });
-  }
-
-  const command = new ConverseCommand({
-    modelId,
-    system: systemMessages.length > 0 ? systemMessages : undefined,
-    messages: cleanedMessages,
-    inferenceConfig: {
-      maxTokens,
-      temperature,
-    },
+  const modelId = model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+  const body = JSON.stringify({
+    ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+    contents,
+    generationConfig: { maxOutputTokens: maxTokens, temperature },
   });
 
-  let response;
-  try {
-    response = await bedrock.send(command);
-  } catch (err: unknown) {
-    // If the model ID is invalid, log a helpful message
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("model identifier is invalid") || msg.includes("ValidationException")) {
-      console.error(
-        `[ai] Invalid model ID "${modelId}". Check your AWS_BEDROCK_MODEL_ID env var. ` +
-        `Valid options: us.deepseek.v3-v1:0, anthropic.claude-3-haiku-20240307-v1:0, ` +
-        `anthropic.claude-3-5-sonnet-20241022-v2:0, amazon.titan-text-express-v1`
-      );
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body,
+        signal: AbortSignal.timeout(60_000),
+      });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      continue;
     }
-    throw err;
+    if (!response.ok) {
+      if (response.status === 429 || response.status >= 500) {
+        lastError = new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
+        continue;
+      }
+      throw new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
+    }
+    const result = await response.json() as GeminiResponse;
+    const content = result.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text).filter((text): text is string => typeof text === "string").join("") ?? "";
+    if (!content.trim()) throw new Error("Gemini returned no text.");
+    return {
+      content,
+      stopReason: result.candidates?.[0]?.finishReason,
+      usage: result.usageMetadata
+        ? { inputTokens: result.usageMetadata.promptTokenCount ?? 0, outputTokens: result.usageMetadata.candidatesTokenCount ?? 0 }
+        : undefined,
+    };
   }
-
-  const outputMessage = response.output?.message;
-  const textContent = outputMessage?.content
-    ?.filter((c): c is { text: string } => "text" in c)
-    .map((c) => c.text)
-    .join("") ?? "";
-
-  return {
-    content: textContent,
-    stopReason: response.stopReason,
-    usage: response.usage
-      ? { inputTokens: response.usage.inputTokens ?? 0, outputTokens: response.usage.outputTokens ?? 0 }
-      : undefined,
-  };
+  throw lastError ?? new Error("Gemini request failed after retries.");
 }
 
 // ── Convenience: simple prompt → response ───────────────────────────────────
@@ -168,22 +105,13 @@ export async function generateText(
   userPrompt: string,
   options?: { maxTokens?: number; temperature?: number; model?: string }
 ): Promise<string> {
-  const result = await chatCompletion({
+  return (await chatCompletion({
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
     ...options,
-  });
-  return result.content;
-}
-
-interface GeminiResponse {
-  candidates?: Array<{
-    content?: {
-      parts?: Array<{ text?: unknown }>;
-    };
-  }>;
+  })).content;
 }
 
 export async function generateGeminiText(
@@ -438,70 +366,5 @@ export async function generateGeminiVideoText(
         console.error("[ai] Gemini temporary video deletion failed.", error);
       }
     }));
-  }
-}
-
-export interface BedrockVideoInput {
-  format: VideoFormat;
-  bytes?: Uint8Array;
-  s3Uri?: string;
-}
-
-export async function generateBedrockVideoText(
-  systemPrompt: string,
-  userPrompt: string,
-  videos: BedrockVideoInput[],
-  options?: { maxTokens?: number; temperature?: number; model?: string }
-): Promise<string> {
-  if (videos.length < 1 || videos.length > 5) throw new Error("Video analysis requires between one and five source clips.");
-  const content: NonNullable<Message["content"]> = [
-    { text: userPrompt },
-    ...videos.map((video) => {
-      if (video.bytes) {
-        return { video: { format: video.format, source: { bytes: video.bytes } } };
-      }
-      if (video.s3Uri) {
-        return { video: { format: video.format, source: { s3Location: { uri: video.s3Uri } } } };
-      }
-      throw new Error("Bedrock video input is missing a source.");
-    }),
-  ];
-
-  const response = await getClient().send(new ConverseCommand({
-    modelId: options?.model || process.env.AWS_BEDROCK_VIDEO_MODEL_ID || "us.amazon.nova-lite-v1:0",
-    system: [{ text: systemPrompt }],
-    messages: [{ role: "user", content }],
-    inferenceConfig: {
-      maxTokens: options?.maxTokens ?? 3000,
-      temperature: options?.temperature ?? 0.2,
-    },
-  }));
-  const text = response.output?.message?.content
-    ?.filter((block): block is { text: string } => "text" in block)
-    .map((block) => block.text)
-    .join("") ?? "";
-  if (!text.trim()) throw new Error("Bedrock returned no video analysis.");
-  return text;
-}
-
-// ── Health check ────────────────────────────────────────────────────────────
-
-export async function checkBedrockHealth(): Promise<{ ok: boolean; model: string; error?: string }> {
-  try {
-    await chatCompletion({
-      messages: [
-        { role: "system", content: "Reply with just 'OK'." },
-        { role: "user", content: "Health check" },
-      ],
-      maxTokens: 10,
-      temperature: 0,
-    });
-    return { ok: true, model: getModelId() };
-  } catch (error) {
-    return {
-      ok: false,
-      model: getModelId(),
-      error: error instanceof Error ? error.message : "Unknown error",
-    };
   }
 }

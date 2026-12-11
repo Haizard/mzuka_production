@@ -220,6 +220,34 @@ export const VIDEO_EDIT_EFFECTS = [
   "tmix-trail",
 ] as const;
 
+/** Keep AI-proposed source ranges inside the measured clips and effect catalogue. */
+export function sanitizeAiVideoEditSegments(input: unknown, clipDurations: number[]) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const plan = input as Record<string, unknown>;
+  if (!Array.isArray(plan.segments)) return;
+
+  for (const value of plan.segments) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const segment = value as Record<string, unknown>;
+    const clipNumber = segment.clipNumber;
+    if (Number.isInteger(clipNumber) && typeof clipNumber === "number" && clipNumber >= 1) {
+      const duration = clipDurations[clipNumber - 1];
+      if (typeof duration === "number" && Number.isFinite(duration) && duration >= 0.5
+        && typeof segment.startSeconds === "number" && Number.isFinite(segment.startSeconds)
+        && typeof segment.endSeconds === "number" && Number.isFinite(segment.endSeconds)) {
+        const start = Math.min(Math.max(0, segment.startSeconds), duration - 0.5);
+        segment.startSeconds = start;
+        segment.endSeconds = Math.min(duration, Math.max(start + 0.5, segment.endSeconds));
+      }
+    }
+
+    if (typeof segment.effect === "string") {
+      if (segment.effect === "vignette") segment.effect = "vignette-strong";
+      else if (!(VIDEO_EDIT_EFFECTS as readonly string[]).includes(segment.effect)) delete segment.effect;
+    }
+  }
+}
+
 export type VideoEditEffect = (typeof VIDEO_EDIT_EFFECTS)[number];
 
 export const VIDEO_EFFECT_OPTIONS: ReadonlyArray<{ value: VideoEditEffect; label: string }> = [
