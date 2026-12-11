@@ -6,10 +6,10 @@ import {
   Camera, ShieldCheck, Download,
   Star, CalendarDays, CheckCircle2, ArrowRight, Play,
   Mail, Phone, MapPin, Globe, Share2, GalleryHorizontalEnd,
-  Sparkles, Lock,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { SupportChat } from "@/components/support-chat";
+import { HeroSlider } from "@/components/hero-slider";
 import { CategoryGalleryPreview } from "@/components/category-gallery-preview";
 import TestimonialsCarousel from "@/components/testimonials-carousel";
 import PlansCarousel from "@/components/plans-carousel";
@@ -113,14 +113,7 @@ function Hero() {
   return (
     <section className="relative min-h-dvh flex items-end justify-center overflow-hidden pt-16">
       {/* Full-bleed background */}
-      <Image
-        src="/brand/muzuka-primary-concept.jpeg"
-        alt="Muzuka Gilbert luxury photography"
-        fill
-        priority
-        className="object-cover object-center scale-105"
-        style={{ transform: "scale(1.05)" }}
-      />
+      <HeroSlider />
 
       {/* Layered overlays — dark bottom fade for text readability */}
       <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 to-black/20" />

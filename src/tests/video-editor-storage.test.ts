@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLocalMediaKey,
+  copyLocalMediaToFile,
   getLocalMediaPath,
   getVideoEditStorageProvider,
   streamLocalMedia,
@@ -16,6 +17,11 @@ describe("video editor local storage", () => {
     NODE_ENV: process.env.NODE_ENV,
     VERCEL: process.env.VERCEL,
     VIDEO_EDIT_STORAGE_PROVIDER: process.env.VIDEO_EDIT_STORAGE_PROVIDER,
+    CLOUDFLARE_S3_API_ENDPOINT: process.env.CLOUDFLARE_S3_API_ENDPOINT,
+    CLOUDFLARE_R2_BUCKET: process.env.CLOUDFLARE_R2_BUCKET,
+    CLOUDFLARE_ACCESS_KEY_ID: process.env.CLOUDFLARE_ACCESS_KEY_ID,
+    CLOUDFLARE_SECRET_ACCESS_KEY: process.env.CLOUDFLARE_SECRET_ACCESS_KEY,
+    CLOUDFLARE_SECRECT_ACCESS_KEY: process.env.CLOUDFLARE_SECRECT_ACCESS_KEY,
   };
 
   afterEach(() => {
@@ -74,10 +80,45 @@ describe("video editor local storage", () => {
     expect(() => getLocalMediaPath("local://video-editor/uploads/clip.mp4")).toThrow(/disabled in production/);
   });
 
-  it("blocks local media storage on Vercel production to prevent proxy uploads", () => {
+  it("reports missing local sources cleanly and handles source stream errors without crashing", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "mg-local-media-missing-test-"));
+    const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(workspace);
+    try {
+      const missingKey = createLocalMediaKey("uploads", "missing.source");
+      await expect(copyLocalMediaToFile(missingKey, join(workspace, "staged.mp4"), 1_000_000))
+        .rejects.toThrow(/source file is missing.*Upload the video again/i);
+
+      const brokenKey = createLocalMediaKey("uploads", "broken.source");
+      const brokenSource = new Readable({ read() { this.destroy(Object.assign(new Error("source disappeared"), { code: "ENOENT" })); } });
+      await expect(writeLocalMediaStream(brokenKey, brokenSource, 1_000_000))
+        .rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(getLocalMediaPath(brokenKey))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      cwdSpy.mockRestore();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("uses direct R2 uploads on Vercel even when local storage was selected", () => {
     process.env.NODE_ENV = "production";
     process.env.VERCEL = "1";
     process.env.VIDEO_EDIT_STORAGE_PROVIDER = "local";
-    expect(() => getVideoEditStorageProvider()).toThrow(/Set VIDEO_EDIT_STORAGE_PROVIDER=r2/);
+    process.env.CLOUDFLARE_S3_API_ENDPOINT = "https://account.r2.cloudflarestorage.com";
+    process.env.CLOUDFLARE_R2_BUCKET = "test-bucket";
+    process.env.CLOUDFLARE_ACCESS_KEY_ID = "test-access-key";
+    process.env.CLOUDFLARE_SECRET_ACCESS_KEY = "test-secret-key";
+    expect(getVideoEditStorageProvider()).toBe("R2");
+  });
+
+  it("refuses Vercel local uploads when R2 is not configured", () => {
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL = "1";
+    process.env.VIDEO_EDIT_STORAGE_PROVIDER = "local";
+    delete process.env.CLOUDFLARE_S3_API_ENDPOINT;
+    delete process.env.CLOUDFLARE_R2_BUCKET;
+    delete process.env.CLOUDFLARE_ACCESS_KEY_ID;
+    delete process.env.CLOUDFLARE_SECRET_ACCESS_KEY;
+    delete process.env.CLOUDFLARE_SECRECT_ACCESS_KEY;
+    expect(() => getVideoEditStorageProvider()).toThrow(/Local video storage cannot persist uploads on Vercel/);
   });
 });

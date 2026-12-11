@@ -1,12 +1,11 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { constants } from "node:fs";
 import { copyFile, mkdir, rm, stat } from "node:fs/promises";
 import { dirname, join, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable as NodeReadable } from "node:stream";
 
 export type MediaStorageProvider = "S3" | "R2" | "LOCAL";
-export type VideoEditAiProvider = "BEDROCK" | "GEMINI";
+export type VideoEditAiProvider = "GEMINI";
 
 const LOCAL_KEY_PATTERN = /^local:\/\/video-editor\/(uploads|outputs)\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -15,25 +14,28 @@ export function getVideoEditStorageProvider(): MediaStorageProvider {
   if (configured && configured !== "local" && configured !== "s3" && configured !== "r2") {
     throw new Error("VIDEO_EDIT_STORAGE_PROVIDER must be 'local', 's3', or 'r2'.");
   }
+  const isVercelRuntime = process.env.VERCEL === "1";
+  const r2CredentialsPresent = Boolean(
+    process.env.CLOUDFLARE_S3_API_ENDPOINT
+    && process.env.CLOUDFLARE_R2_BUCKET
+    && process.env.CLOUDFLARE_ACCESS_KEY_ID
+    && (process.env.CLOUDFLARE_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_SECRECT_ACCESS_KEY)
+  );
   if (configured === "r2") return "R2";
   if (configured === "s3") return "S3";
   if (configured === "local") {
-    if (process.env.VERCEL === "1" && process.env.NODE_ENV === "production") {
-      throw new Error("Local video storage is not supported on Vercel production. Set VIDEO_EDIT_STORAGE_PROVIDER=r2 (or s3).");
+    if (isVercelRuntime) {
+      if (r2CredentialsPresent) return "R2";
+      throw new Error("Local video storage cannot persist uploads on Vercel. Configure CLOUDFLARE_S3_API_ENDPOINT, CLOUDFLARE_R2_BUCKET, CLOUDFLARE_ACCESS_KEY_ID, and CLOUDFLARE_SECRET_ACCESS_KEY, then set VIDEO_EDIT_STORAGE_PROVIDER=r2.");
     }
     return "LOCAL";
   }
-  if (process.env.NODE_ENV === "production") {
+  if (isVercelRuntime || process.env.NODE_ENV === "production") {
     // Local storage is allowed in production only when explicitly requested,
     // for testing. Files live in the server's temporary directory and are
     // not durable across deploys or instances.
     return "R2";
   }
-  const r2CredentialsPresent = Boolean(
-    process.env.CLOUDFLARE_S3_API_ENDPOINT
-    && process.env.CLOUDFLARE_ACCESS_KEY_ID
-    && (process.env.CLOUDFLARE_SECRET_ACCESS_KEY || process.env.CLOUDFLARE_SECRECT_ACCESS_KEY)
-  );
   return r2CredentialsPresent ? "R2" : "LOCAL";
 }
 
@@ -64,10 +66,22 @@ export function getLocalMediaPath(key: string): string {
 
 async function writeLimitedFile(
   destinationPath: string,
-  source: NodeReadable,
+  source: NodeReadable | (() => NodeReadable),
   maxBytes: number
 ): Promise<number> {
-  await mkdir(dirname(destinationPath), { recursive: true });
+  let pipelineStarted = false;
+  let earlySourceError: Error | undefined;
+  const sourceStream = typeof source === "function" ? undefined : source;
+  const captureEarlySourceError = (error: Error) => {
+    if (!pipelineStarted) earlySourceError = error;
+  };
+  sourceStream?.on("error", captureEarlySourceError);
+  try {
+    await mkdir(dirname(destinationPath), { recursive: true });
+  } catch (error) {
+    sourceStream?.off("error", captureEarlySourceError);
+    throw error;
+  }
 
   let bytesWritten = 0;
   let destinationCreated = false;
@@ -84,26 +98,16 @@ async function writeLimitedFile(
   });
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const onOpen = () => {
-        destinationCreated = true;
-        cleanup();
-        resolve();
-      };
-      const onError = (error: Error) => {
-        cleanup();
-        reject(error);
-      };
-      const cleanup = () => {
-        destination.off("open", onOpen);
-        destination.off("error", onError);
-      };
-      destination.once("open", onOpen);
-      destination.once("error", onError);
-    });
-    await pipeline(source, byteLimit, destination);
+    if (earlySourceError) throw earlySourceError;
+    destination.once("open", () => { destinationCreated = true; });
+    pipelineStarted = true;
+    const input = typeof source === "function" ? source() : source;
+    const write = pipeline(input, byteLimit, destination);
+    sourceStream?.off("error", captureEarlySourceError);
+    await write;
     return bytesWritten;
   } catch (error) {
+    sourceStream?.off("error", captureEarlySourceError);
     if (destinationCreated) await rm(destinationPath, { force: true });
     throw error;
   }
@@ -130,11 +134,19 @@ export async function copyLocalMediaToFile(
   destinationPath: string,
   maxBytes: number
 ): Promise<number> {
-  return writeLimitedFile(
-    destinationPath,
-    createReadStream(getLocalMediaPath(key)),
-    maxBytes
-  );
+  const sourcePath = getLocalMediaPath(key);
+  try {
+    const sourceStats = await stat(sourcePath);
+    if (!sourceStats.isFile() || sourceStats.size <= 0 || sourceStats.size > maxBytes) {
+      throw new Error("Local media source is empty or exceeds the allowed size limit.");
+    }
+    return await writeLimitedFile(destinationPath, () => createReadStream(sourcePath), maxBytes);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      throw new Error("This local video source file is missing. Upload the video again in this running app, then retry the edit.");
+    }
+    throw error;
+  }
 }
 
 export async function copyFileToLocalMedia(

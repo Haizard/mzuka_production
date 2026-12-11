@@ -160,7 +160,7 @@ interface VideoEditWorkspace {
   canApprove: boolean;
   whisperAvailable: boolean;
   videoGenerationAvailable: boolean;
-  aiProviders: { BEDROCK: boolean; GEMINI: boolean };
+  aiProviders: { GEMINI: boolean };
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
   generatedShots: VideoGenerationJobSummary[];
@@ -485,8 +485,8 @@ export default function AdminVideoEditorPage() {
   const [sourceSearch, setSourceSearch] = useState("");
   const [sourceSeekTarget, setSourceSeekTarget] = useState<number | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
-  const [aiProvider, setAiProvider] = useState<"BEDROCK" | "GEMINI">("BEDROCK");
-  const [visualProvider, setVisualProvider] = useState<"BEDROCK" | "GEMINI">("GEMINI");
+  const aiProvider = "GEMINI" as const;
+  const visualProvider = "GEMINI" as const;
   const [useVisualUnderstanding, setUseVisualUnderstanding] = useState(false);
   const [useWhisperTranscription, setUseWhisperTranscription] = useState(false);
   const [whisperModel, setWhisperModel] = useState<"tiny" | "base" | "small">("base");
@@ -714,13 +714,6 @@ export default function AdminVideoEditorPage() {
     try {
       const result = await getVideoEditWorkspaceAction();
       setWorkspace(result);
-      setAiProvider((current) =>
-        result.aiProviders[current]
-          ? current
-          : result.aiProviders.GEMINI
-            ? "GEMINI"
-            : "BEDROCK"
-      );
       setSelectedGalleryId((current) =>
         result.galleries.some((gallery) => gallery.id === current)
           ? current
@@ -901,6 +894,7 @@ export default function AdminVideoEditorPage() {
   const handleDirectUpload = async (file: File) => {
     setIsUploadingDirect(true);
     setPageError(null);
+    let uploadStorageProvider: "LOCAL" | "S3" | "R2" | null = null;
     try {
       const result = await uploadVideoDirectAction({
         filename: file.name,
@@ -911,6 +905,14 @@ export default function AdminVideoEditorPage() {
         setPageError(result.error);
         return;
       }
+      uploadStorageProvider = result.storageProvider;
+      const reportUploadFailure = async (response: Response) => {
+        if (response.status === 413 && uploadStorageProvider === "LOCAL") {
+          return "This deployment is sending the video through its server and hit Vercel’s upload limit. Set VIDEO_EDIT_STORAGE_PROVIDER=r2 in Vercel and redeploy so the browser uploads directly to Cloudflare R2.";
+        }
+        const detail = (await response.text().catch(() => "")).trim().slice(0, 300);
+        return `Video upload failed (${response.status}${response.statusText ? ` ${response.statusText}` : ""}).${detail ? ` ${detail}` : ""}`;
+      };
       if (result.storageProvider === "LOCAL") {
         const response = await fetch(result.uploadUrl, {
           method: "PUT",
@@ -918,7 +920,7 @@ export default function AdminVideoEditorPage() {
           body: file,
         });
         if (!response.ok) {
-          setPageError("Could not upload the video file.");
+          setPageError(await reportUploadFailure(response));
           return;
         }
       } else {
@@ -928,7 +930,7 @@ export default function AdminVideoEditorPage() {
           body: file,
         });
         if (!response.ok) {
-          setPageError("Could not upload the video file.");
+          setPageError(await reportUploadFailure(response));
           return;
         }
       }
@@ -937,7 +939,10 @@ export default function AdminVideoEditorPage() {
       setSelectedVideoIds([result.mediaAssetId]);
       setActiveSourceAssetId(result.mediaAssetId);
     } catch (error) {
-      setPageError(error instanceof Error ? error.message : "Could not upload the video.");
+      const message = error instanceof Error ? error.message : "Could not upload the video.";
+      setPageError(uploadStorageProvider === "R2" && message.toLowerCase().includes("fetch")
+        ? "Could not reach Cloudflare R2 from this browser. Check the bucket CORS policy allows PUT requests from this site’s origin."
+        : message);
     } finally {
       setIsUploadingDirect(false);
       if (directUploadInputRef.current) directUploadInputRef.current.value = "";
@@ -2902,25 +2907,12 @@ export default function AdminVideoEditorPage() {
           {planningMode === "AI" && (
             <label className="block space-y-2 text-sm">
               <span className="text-zinc-300">AI planner</span>
-              <select
-                value={aiProvider}
-                onChange={(event) => {
-                  if (event.target.value === "BEDROCK" || event.target.value === "GEMINI") {
-                    setAiProvider(event.target.value);
-                  }
-                }}
-                className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-white outline-none focus:border-amber-500"
-              >
-                <option value="BEDROCK" disabled={!workspace?.aiProviders.BEDROCK}>
-                  AWS Bedrock{workspace?.aiProviders.BEDROCK ? "" : " — not configured"}
-                </option>
-                <option value="GEMINI" disabled={!workspace?.aiProviders.GEMINI}>
-                  Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — add GEMINI_API_KEY"}
-                </option>
-              </select>
-              {!workspace?.aiProviders.BEDROCK && !workspace?.aiProviders.GEMINI && (
+              <div className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-white">
+                Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — add GEMINI_API_KEY"}
+              </div>
+              {!workspace?.aiProviders.GEMINI && (
                 <span className="block text-xs text-amber-300">
-                  Configure Bedrock credentials or GEMINI_API_KEY for AI planning. Manual starter cuts work without AI credentials.
+                  Configure GEMINI_API_KEY for AI planning. Manual starter cuts work without AI credentials.
                 </span>
               )}
             </label>
@@ -2945,24 +2937,11 @@ export default function AdminVideoEditorPage() {
               {useVisualUnderstanding && (
                 <label className="block space-y-2 text-sm">
                   <span className="text-xs text-zinc-400">Video-understanding provider</span>
-                  <select
-                    value={visualProvider}
-                    onChange={(event) => {
-                      if (event.target.value === "BEDROCK" || event.target.value === "GEMINI") {
-                        setVisualProvider(event.target.value);
-                      }
-                    }}
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white outline-none focus:border-amber-500"
-                  >
-                    <option value="GEMINI" disabled={!workspace?.aiProviders.GEMINI}>
-                      Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — not configured"}
-                    </option>
-                    <option value="BEDROCK" disabled={!workspace?.aiProviders.BEDROCK}>
-                      AWS Bedrock (Nova Lite){workspace?.aiProviders.BEDROCK ? "" : " — not configured"}
-                    </option>
-                  </select>
+                  <div className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white">
+                    Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — add GEMINI_API_KEY"}
+                  </div>
                   <span className="block text-xs text-amber-200">
-                    Provider processing may incur charges. Gemini receives a temporary upload that the app deletes after analysis. Bedrock uses the private S3 object when available.
+                    Gemini receives a temporary upload that the app deletes after analysis. Provider use may incur charges.
                   </span>
                 </label>
               )}
@@ -3099,6 +3078,11 @@ export default function AdminVideoEditorPage() {
                   <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
                     <div className="h-full rounded-full bg-amber-500 transition-all" style={{ width: `${jobDetail.progress}%` }} />
                   </div>
+                  {jobDetail.status === "QUEUED" && (
+                    <p className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/[.06] px-3 py-2 text-[11px] leading-5 text-amber-100/80">
+                      This app queues edits but does not run the background worker. Start <code className="rounded bg-black/30 px-1 py-0.5 text-amber-100">pnpm video:worker</code> locally, or deploy the worker container as a separate always-on service with the app’s database, R2, and Gemini environment variables. The worker is not started by Vercel.
+                    </p>
+                  )}
                 </div>
               )}
 
