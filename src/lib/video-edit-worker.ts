@@ -1517,13 +1517,13 @@ async function advanceSocialCampaignAfterShot(generationJobId: string) {
   for (const campaign of candidates) {
     const generationIds = Array.isArray(campaign.videoGenerationJobIds)
       ? campaign.videoGenerationJobIds.filter((id): id is string => typeof id === "string") : [];
-    if (!generationIds.includes(generationJobId) || generationIds.length !== 3) continue;
+    if (!generationIds.includes(generationJobId) || generationIds.length < 3 || generationIds.length > 4) continue;
     const shots = await prisma.videoGenerationJob.findMany({ where: { id: { in: generationIds }, galleryId: campaign.galleryId }, orderBy: { createdAt: "asc" } });
     if (shots.some((shot) => shot.status === "FAILED")) {
       await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "GENERATING" }, data: { status: "FAILED", error: "One or more generated campaign shots failed. Retry the failed shot before continuing." } });
       continue;
     }
-    if (shots.length !== 3 || shots.some((shot) => shot.status !== "COMPLETED" || !shot.outputMediaAssetId)) continue;
+    if (shots.length !== generationIds.length || shots.some((shot) => shot.status !== "COMPLETED" || !shot.outputMediaAssetId)) continue;
     const claim = await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "GENERATING" }, data: { status: "RENDERING" } });
     if (claim.count !== 1) continue;
     const voiceoverWorkspace = await mkdtemp(join(tmpdir(), "mg-social-voice-"));
@@ -1537,18 +1537,22 @@ async function advanceSocialCampaignAfterShot(generationJobId: string) {
       if (!narration) throw new Error("The campaign plan has no narration script.");
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey) throw new Error("GEMINI_API_KEY is required for campaign narration.");
-      const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-2.5-flash-preview-tts";
+      const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-tts";
       const speechResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent`, {
         method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: `Read in a natural, confident, friendly promotional voice: ${narration}` }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.SOCIAL_TTS_VOICE?.trim() || "Kore" } } } } }),
         signal: AbortSignal.timeout(120_000),
       });
       const speechPayload = await speechResponse.json() as { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }> };
-      const encodedAudio = speechPayload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData?.data;
+      const generatedAudio = speechPayload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
+      const encodedAudio = generatedAudio?.data;
       if (!speechResponse.ok || !encodedAudio) throw new Error(speechPayload.error?.message ?? "Gemini did not return campaign narration audio.");
-      const rawAudioPath = join(voiceoverWorkspace, "narration.pcm");
-      await writeFile(rawAudioPath, Buffer.from(encodedAudio, "base64"), { flag: "wx" });
-      const wavResult = await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", rawAudioPath, "-c:a", "pcm_s16le", narrationPath], { timeoutMs: 120_000 });
+      const generatedAudioPath = join(voiceoverWorkspace, generatedAudio?.mimeType?.includes("wav") ? "narration-response.wav" : "narration-response.pcm");
+      await writeFile(generatedAudioPath, Buffer.from(encodedAudio, "base64"), { flag: "wx" });
+      const audioInputArgs = generatedAudioPath.endsWith(".wav")
+        ? ["-i", generatedAudioPath]
+        : ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", generatedAudioPath];
+      const wavResult = await runFfmpeg(["-y", "-hide_banner", "-loglevel", "error", ...audioInputArgs, "-c:a", "pcm_s16le", narrationPath], { timeoutMs: 120_000 });
       if (wavResult.exitCode !== 0) throw new Error(wavResult.stderr.slice(-500) || "Could not package campaign narration as WAV audio.");
       if (campaign.backgroundMusicKey && campaign.backgroundMusicStorageProvider) {
         const bedPath = join(voiceoverWorkspace, "licensed-music-bed");

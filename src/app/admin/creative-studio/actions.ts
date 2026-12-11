@@ -24,7 +24,28 @@ const SocialInput = z.object({
   targetDurationSeconds: z.coerce.number().int().min(15).max(60), approvalRequired: z.boolean(),
   brandColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#E7BD62"), logoAssetId: z.string().cuid().optional(),
 });
+const SocialCreativeSchema = z.object({
+  hook: z.string().trim().min(3).max(240),
+  script: z.string().trim().min(10).max(4000),
+  narration: z.string().trim().min(10).max(4000),
+  callToAction: z.string().trim().min(2).max(300),
+  shots: z.array(z.object({
+    number: z.number().int().positive(),
+    durationSeconds: z.number().int().min(5).max(15),
+    visualPrompt: z.string().trim().min(20).max(1200),
+    onScreenText: z.string().trim().max(120),
+  })).min(3).max(4),
+  caption: z.string().trim().min(3).max(1000),
+  hashtags: z.array(z.string().trim().min(2).max(60)).max(20),
+});
 const LONGFORM_MAX_UPLOAD_BYTES = 20 * 1024 * 1024 * 1024;
+
+function getSocialShotDurations(targetDurationSeconds: number) {
+  const shotCount = Math.max(3, Math.ceil(targetDurationSeconds / 15));
+  const base = Math.floor(targetDurationSeconds / shotCount);
+  const remainder = targetDurationSeconds % shotCount;
+  return Array.from({ length: shotCount }, (_, index) => base + (index < remainder ? 1 : 0));
+}
 
 export async function createLongFormUploadAction(input: { galleryId: string; filename: string; mimeType: string; sizeBytes: number }) {
   const user = await requireAdminAccess("/admin/creative-studio");
@@ -247,13 +268,36 @@ export async function createSocialCampaignAction(input: unknown) {
     if (!logo) return { success: false as const, error: "Choose a brand image from the selected gallery." };
   }
   try {
+    const shotDurations = getSocialShotDurations(parsed.data.targetDurationSeconds);
+    const creativeModel = process.env.GEMINI_SOCIAL_CREATIVE_MODEL_ID?.trim() || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
     const raw = await generateGeminiText(
-      "You are a senior social-video creative producer. Return only valid JSON with keys: hook, script, narration, callToAction, shots (3 objects: number, durationSeconds 5-15, visualPrompt, onScreenText), caption, hashtags. Keep the full edit under the requested duration; use safe, factual product claims.",
-      JSON.stringify({ brief: parsed.data.brief, audience: parsed.data.audience, callToAction: parsed.data.callToAction, platforms: parsed.data.platforms, durationSeconds: parsed.data.targetDurationSeconds }),
-      { maxTokens: 2400, temperature: 0.65, responseMimeType: "application/json" },
+      [
+        "You are a senior commercial director, social-video producer, and brand-safety editor.",
+        "Return only JSON matching the requested fields. Do not invent product capabilities, statistics, endorsements, discounts, guarantees, or customer results; use only claims explicitly present in the brief. If proof is missing, keep the copy descriptive and avoid the claim.",
+        "Create a cohesive, production-ready shot plan. Give each shot one clear visual action, camera movement, lighting and composition direction. Keep the main subject and visual style consistent between shots. Do not ask the video model to render text, logos, captions, or UI copy into the footage; onScreenText is a separate overlay instruction.",
+        "Write concise spoken narration that fits the exact target runtime at a natural speaking pace. The hook should land immediately, the middle should demonstrate the product or benefit from supplied facts, and the last beat should deliver the CTA.",
+        `Return exactly ${shotDurations.length} shots. Their durations, in order, must be exactly ${shotDurations.join(", ")} seconds (sum ${parsed.data.targetDurationSeconds}). Each visualPrompt must be self-contained enough to generate without relying on unseen previous context.`,
+        "Use readable, platform-appropriate copy. Do not add hashtags to spoken narration. Return a short post caption and relevant hashtags separately.",
+      ].join(" "),
+      JSON.stringify({
+        campaignTitle: parsed.data.title,
+        brief: parsed.data.brief,
+        audience: parsed.data.audience || "Not specified",
+        requestedCallToAction: parsed.data.callToAction || "Create a concise, truthful next step based on the brief",
+        platforms: parsed.data.platforms,
+        durationSeconds: parsed.data.targetDurationSeconds,
+        brandColor: parsed.data.brandColor,
+        brandLogoAvailable: Boolean(parsed.data.logoAssetId),
+        exactShotDurationsSeconds: shotDurations,
+      }),
+      { model: creativeModel, maxTokens: 3000, temperature: 0.45, responseMimeType: "application/json" },
     );
-    const creative = JSON.parse(raw) as { shots?: Array<{ number?: number; durationSeconds?: number; visualPrompt?: string; onScreenText?: string }> };
-    if (!Array.isArray(creative.shots) || creative.shots.length !== 3 || creative.shots.some((shot) => !shot.visualPrompt)) throw new Error("The creative model returned an incomplete shot list. Try again.");
+    const candidate = SocialCreativeSchema.safeParse(JSON.parse(raw));
+    if (!candidate.success) throw new Error("The creative model returned an incomplete campaign package. Try again.");
+    const creative = candidate.data;
+    if (creative.shots.length !== shotDurations.length || creative.shots.some((shot, index) => shot.number !== index + 1 || shot.durationSeconds !== shotDurations[index]) || creative.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0) !== parsed.data.targetDurationSeconds) {
+      throw new Error("The campaign shot plan does not match the requested runtime. Generate the plan again.");
+    }
     const campaign = await prisma.socialVideoCampaign.create({ data: {
       galleryId: parsed.data.galleryId, createdById: user.id, title: parsed.data.title, brief: parsed.data.brief,
       audience: parsed.data.audience, callToAction: parsed.data.callToAction, targetPlatforms: parsed.data.platforms,
@@ -276,7 +320,7 @@ export async function startSocialCampaignAction(campaignId: string) {
   const creative = campaign.creativePackage && typeof campaign.creativePackage === "object" && !Array.isArray(campaign.creativePackage)
     ? campaign.creativePackage as { shots?: Array<{ number?: number; durationSeconds?: number; visualPrompt?: string }> }
     : {};
-  if (!Array.isArray(creative.shots) || creative.shots.length !== 3 || creative.shots.some((shot) => !shot.visualPrompt)) return { success: false as const, error: "The campaign creative package has an incomplete shot list." };
+  if (!Array.isArray(creative.shots) || creative.shots.length < 3 || creative.shots.length > 4 || creative.shots.some((shot) => !shot.visualPrompt)) return { success: false as const, error: "The campaign creative package has an incomplete shot list." };
   if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Configure GEMINI_API_KEY on the video worker before generating campaign shots." };
   const claim = await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "PLANNING" }, data: { status: "GENERATING" } });
   if (claim.count !== 1) return { success: false as const, error: "Another request has already started this campaign." };
@@ -302,7 +346,9 @@ export async function assembleSocialCampaignAction(campaignId: string) {
   if (Array.isArray(campaign.videoEditJobIds) && campaign.videoEditJobIds.length) return { success: false as const, error: "This campaign already has platform edit jobs." };
   const generationIds = Array.isArray(campaign.videoGenerationJobIds) ? campaign.videoGenerationJobIds.filter((id): id is string => typeof id === "string") : [];
   const generated = await prisma.videoGenerationJob.findMany({ where: { id: { in: generationIds }, galleryId: campaign.galleryId }, orderBy: { createdAt: "asc" } });
-  if (generated.length !== 3 || generated.some((job) => job.status !== "COMPLETED" || !job.outputMediaAssetId)) return { success: false as const, error: "Wait until all three generated shots finish before assembling." };
+  const expectedShots = campaign.creativePackage && typeof campaign.creativePackage === "object" && !Array.isArray(campaign.creativePackage)
+    ? (campaign.creativePackage as { shots?: unknown[] }).shots?.length : 0;
+  if (generated.length !== expectedShots || generated.some((job) => job.status !== "COMPLETED" || !job.outputMediaAssetId)) return { success: false as const, error: "Wait until every generated shot finishes before assembling." };
   if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Gemini is not configured for AI edit planning." };
   const platforms = Array.isArray(campaign.targetPlatforms) ? campaign.targetPlatforms.filter((item): item is string => typeof item === "string") : [];
   const assets = generated.map((job) => job.outputMediaAssetId!);
