@@ -12,11 +12,17 @@ import {
 } from "@/lib/video-editor-storage";
 
 describe("video editor local storage", () => {
-  const originalNodeEnv = process.env.NODE_ENV;
+  const originalEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    VERCEL: process.env.VERCEL,
+    VIDEO_EDIT_STORAGE_PROVIDER: process.env.VIDEO_EDIT_STORAGE_PROVIDER,
+  };
 
   afterEach(() => {
-    if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = originalNodeEnv;
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
 
   it("writes bounded media under the ignored root and supports byte ranges", async () => {
@@ -58,11 +64,20 @@ describe("video editor local storage", () => {
   });
 
   it("rejects unsafe keys and refuses local storage in production", () => {
+    delete process.env.VIDEO_EDIT_STORAGE_PROVIDER;
+    delete process.env.VERCEL;
     expect(() => getLocalMediaPath("local://video-editor/uploads/../secret")).toThrow(/Invalid local media key/);
     expect(() => createLocalMediaKey("outputs", "../secret.mp4")).toThrow(/Invalid local media filename/);
 
     process.env.NODE_ENV = "production";
     expect(getVideoEditStorageProvider()).toBe("R2");
     expect(() => getLocalMediaPath("local://video-editor/uploads/clip.mp4")).toThrow(/disabled in production/);
+  });
+
+  it("blocks local media storage on Vercel production to prevent proxy uploads", () => {
+    process.env.NODE_ENV = "production";
+    process.env.VERCEL = "1";
+    process.env.VIDEO_EDIT_STORAGE_PROVIDER = "local";
+    expect(() => getVideoEditStorageProvider()).toThrow(/Set VIDEO_EDIT_STORAGE_PROVIDER=r2/);
   });
 });

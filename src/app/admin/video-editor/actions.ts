@@ -1326,6 +1326,12 @@ export async function uploadVideoDirectAction(input: unknown) {
     };
   } catch (error) {
     console.error("Failed to upload video directly:", error);
-    return { success: false as const, error: "Failed to prepare video upload." };
+    const message = error instanceof Error ? error.message : "";
+    return {
+      success: false as const,
+      error: message.includes("Local video storage is not supported on Vercel production")
+        ? message
+        : "Failed to prepare video upload.",
+    };
   }
 }

@@ -17,7 +17,12 @@ export function getVideoEditStorageProvider(): MediaStorageProvider {
   }
   if (configured === "r2") return "R2";
   if (configured === "s3") return "S3";
-  if (configured === "local") return "LOCAL";
+  if (configured === "local") {
+    if (process.env.VERCEL === "1" && process.env.NODE_ENV === "production") {
+      throw new Error("Local video storage is not supported on Vercel production. Set VIDEO_EDIT_STORAGE_PROVIDER=r2 (or s3).");
+    }
+    return "LOCAL";
+  }
   if (process.env.NODE_ENV === "production") {
     // Local storage is allowed in production only when explicitly requested,
     // for testing. Files live in the server's temporary directory and are

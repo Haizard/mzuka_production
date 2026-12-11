@@ -312,8 +312,22 @@ The post-render `qualityReport` is added by migration `20261210150000_video_edit
 
 Runtime requirements:
 
-- For local testing, set `VIDEO_EDIT_STORAGE_PROVIDER=local` if video editing should use `.local-media/`; photos still use R2. Set `VIDEO_EDIT_STORAGE_PROVIDER=r2` to test Cloudflare for both photos and videos. Never put a real key in chat or source control.
-- Configure `CLOUDFLARE_S3_API_ENDPOINT`, `CLOUDFLARE_R2_BUCKET`, `CLOUDFLARE_ACCESS_KEY_ID`, and `CLOUDFLARE_SECRET_ACCESS_KEY` (the older misspelled `CLOUDFLARE_SECRECT_ACCESS_KEY` is also accepted) in the web app and worker. R2 uses its S3-compatible endpoint with region `auto`; the API token is not used for object reads/writes. Configure the R2 bucket's CORS policy to permit browser `PUT` requests from the exact app origins and the `Content-Type` request header. Legacy AWS S3 assets still need their AWS credentials and bucket configured until they are copied or retired. Bedrock video analysis accepts Amazon S3 URIs; Cloudflare R2 sources are passed inline and are subject to the 24 MB combined inline limit, so choose Gemini for larger R2 sources.
+- For local testing, set `VIDEO_EDIT_STORAGE_PROVIDER=local` if video editing should use `.local-media/`; photos still use R2. Set `VIDEO_EDIT_STORAGE_PROVIDER=r2` to test Cloudflare for both photos and videos. On Vercel production, explicitly set `VIDEO_EDIT_STORAGE_PROVIDER=r2`; local storage is rejected so video uploads cannot accidentally be proxied through a serverless function and hit its request-size limit. Never put a real key in chat or source control.
+- Configure `CLOUDFLARE_S3_API_ENDPOINT`, `CLOUDFLARE_R2_BUCKET`, `CLOUDFLARE_ACCESS_KEY_ID`, and `CLOUDFLARE_SECRET_ACCESS_KEY` (the older misspelled `CLOUDFLARE_SECRECT_ACCESS_KEY` is also accepted) in the web app and worker. R2 uses its S3-compatible endpoint with region `auto`; the API token is not used for object reads/writes. Configure bucket CORS for each exact app origin, allowing `PUT` with the `Content-Type` header and exposing `ETag` for multipart uploads. For this production app, the CORS policy should include:
+
+  ```json
+  [
+    {
+      "AllowedOrigins": ["https://mzukaproduction.vercel.app"],
+      "AllowedMethods": ["GET", "HEAD", "PUT"],
+      "AllowedHeaders": ["Content-Type"],
+      "ExposeHeaders": ["ETag"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+  ```
+
+  Add `http://127.0.0.1:3123` only while testing from localhost. Legacy AWS S3 assets still need their AWS credentials and bucket configured until they are copied or retired. Bedrock video analysis accepts Amazon S3 URIs; Cloudflare R2 sources are passed inline and are subject to the 24 MB combined inline limit, so choose Gemini for larger R2 sources.
 - Upload at least one video asset to a gallery.
 - Soundtracks are optional MP3, WAV, M4A, AAC, or OGG files uploaded privately through the editor.
 - Run the web app and `pnpm video:worker` as separate, supervised production processes. Run one or more worker instances against the same PostgreSQL database and private R2 bucket; the database claim prevents two workers from processing the same queued job. Workers need the same R2 environment, network access to PostgreSQL, legacy S3 when old assets are in use, and enabled AI providers, plus enough temporary disk for the aggregate 2 GB source limit and output. For local transcription, set `VIDEO_EDITOR_WHISPER_ENABLED=true` on the web app, install `openai-whisper` and FFmpeg on the worker, and set `VIDEO_EDITOR_WHISPER_PYTHON` on the worker to the interpreter with Whisper installed (defaults to `python3`). Whisper downloads the selected model on first use, so allow outbound access and persistent model-cache storage. Provide disk capacity, CPU/memory, and process timeouts appropriate for renders up to 60 minutes; restart the worker automatically after failures and shut it down gracefully with SIGTERM/SIGINT. Do not rely on an ephemeral web-server filesystem for worker inputs or outputs.
