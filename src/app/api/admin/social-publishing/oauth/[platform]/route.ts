@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { encryptSocialToken, getSocialPublishingSetup, parseSocialPlatform } from "@/lib/social-publishing-auth";
 
@@ -61,7 +62,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       accountId = String(profile.user_id ?? profile.id ?? accountId); accountName = String(profile.name ?? profile.username ?? "Instagram account"); username = String(profile.username ?? "") || undefined; scopes = ["instagram_business_basic", "instagram_business_content_publish"]; metadata.accountType = profile.account_type;
     }
     if (!accessToken || !accountId) throw new Error("The provider did not return an account we can publish to.");
-    await prisma.socialAccountConnection.upsert({ where: { userId_platform_platformAccountId: { userId: stored.userId, platform, platformAccountId: accountId } }, create: { userId: stored.userId, platform, platformAccountId: accountId, accountName, username, accessTokenEncrypted: encryptSocialToken(accessToken), refreshTokenEncrypted: refreshToken ? encryptSocialToken(refreshToken) : null, tokenExpiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null, refreshExpiresAt: refreshExpiresIn ? new Date(Date.now() + refreshExpiresIn * 1000) : null, scopes, metadata, status: "ACTIVE" }, update: { accountName, username, accessTokenEncrypted: encryptSocialToken(accessToken), refreshTokenEncrypted: refreshToken ? encryptSocialToken(refreshToken) : null, tokenExpiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null, refreshExpiresAt: refreshExpiresIn ? new Date(Date.now() + refreshExpiresIn * 1000) : null, scopes, metadata, status: "ACTIVE", connectedAt: new Date() } });
+    const metadataJson = JSON.parse(JSON.stringify(metadata)) as Prisma.InputJsonObject;
+    await prisma.socialAccountConnection.upsert({ where: { userId_platform_platformAccountId: { userId: stored.userId, platform, platformAccountId: accountId } }, create: { userId: stored.userId, platform, platformAccountId: accountId, accountName, username, accessTokenEncrypted: encryptSocialToken(accessToken), refreshTokenEncrypted: refreshToken ? encryptSocialToken(refreshToken) : null, tokenExpiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null, refreshExpiresAt: refreshExpiresIn ? new Date(Date.now() + refreshExpiresIn * 1000) : null, scopes, metadata: metadataJson, status: "ACTIVE" }, update: { accountName, username, accessTokenEncrypted: encryptSocialToken(accessToken), refreshTokenEncrypted: refreshToken ? encryptSocialToken(refreshToken) : null, tokenExpiresAt: expiresIn ? new Date(Date.now() + expiresIn * 1000) : null, refreshExpiresAt: refreshExpiresIn ? new Date(Date.now() + refreshExpiresIn * 1000) : null, scopes, metadata: metadataJson, status: "ACTIVE", connectedAt: new Date() } });
     returnUrl.searchParams.set("connected", platform.toLowerCase());
   } catch (error) {
     returnUrl.searchParams.set("error", error instanceof Error ? error.message : "Could not connect this account.");

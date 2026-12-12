@@ -153,7 +153,7 @@ export async function processNextSocialPublishingJob(): Promise<boolean> {
     const stats = await stat(path);
     if (!stats.size || stats.size > MAX_PUBLISH_BYTES) throw new Error("The approved render is empty or exceeds the 4 GB publishing limit.");
     const result = candidate.platform === "YOUTUBE" ? await publishYoutubeFixed(candidate, token, path, stats.size) : await publishTikTok(candidate, token, path, stats.size);
-    await prisma.socialPublishJob.update({ where: { id: candidate.id }, data: { status: "PUBLISHED", publishedAt: new Date(), externalPostId: result.id, externalPostUrl: result.url, providerData: result.providerData as object } });
+    await prisma.socialPublishJob.update({ where: { id: candidate.id }, data: { status: "PUBLISHED", publishedAt: new Date(), externalPostId: result.id, externalPostUrl: result.url, providerData: result.providerData } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Publishing failed.";
     await prisma.socialPublishJob.update({ where: { id: candidate.id }, data: { status: "FAILED", error: message.slice(0, 4000) } });
