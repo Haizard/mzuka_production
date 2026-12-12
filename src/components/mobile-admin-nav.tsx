@@ -9,6 +9,7 @@ import {
   ClipboardList, BookOpen, Users, Scale, Shield, Wrench, UserCheck,
   Receipt, TrendingDown, FileText, CalendarRange, Truck, RotateCcw, Crown, Wallet,
   Send,
+  Settings,
 } from "lucide-react";
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -30,6 +31,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   "/admin/video-editor":       Video,
   "/admin/ai-film":            Clapperboard,
   "/admin/social-publisher":   Send,
+  "/admin/settings":           Settings,
   "/admin/analytics":           BarChart2,
   "/admin/reports":             ClipboardList,
   "/admin/academy":             BookOpen,

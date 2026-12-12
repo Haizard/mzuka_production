@@ -17,6 +17,7 @@ import { VIDEO_TRANSCRIPTION_MODELS, VideoTranscriptSchema } from "@/lib/video-t
 import { applyCaptionTranslations, buildCaptionTranslationPrompt } from "@/lib/video-caption-translation";
 import { generateGeminiText } from "@/lib/ai-client";
 import { isGeminiVideoGenerationConfigured } from "@/lib/video-generation";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-editor-storage";
 import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
 import { randomUUID } from "node:crypto";
@@ -103,13 +104,8 @@ const SourceDurationsSchema = z.array(z.number().finite().positive()).min(1).max
 const SourceAssetIdsSchema = z.array(z.string().cuid()).min(1).max(5)
   .refine((ids) => new Set(ids).size === ids.length);
 
-function hasSecret(value: string | undefined) {
-  const secret = value?.trim();
-  return Boolean(secret && !/^replace[-_]?me$/i.test(secret));
-}
-
-function isAiProviderConfigured() {
-  return hasSecret(process.env.GEMINI_API_KEY);
+async function isAiProviderConfigured() {
+  return Boolean(await getGeminiApiKey());
 }
 
 export async function getVideoEditWorkspaceAction() {
@@ -164,8 +160,8 @@ export async function getVideoEditWorkspaceAction() {
   return {
     canApprove: canManageGalleries(user),
     whisperAvailable: isWhisperEnabled(),
-    videoGenerationAvailable: isGeminiVideoGenerationConfigured(),
-    aiProviders: { GEMINI: isAiProviderConfigured() },
+    videoGenerationAvailable: await isGeminiVideoGenerationConfigured(),
+    aiProviders: { GEMINI: await isAiProviderConfigured() },
     galleries: galleries.map((gallery) => ({
       id: gallery.id,
       title: gallery.title,
@@ -206,7 +202,7 @@ export async function createVideoGenerationJobAction(input: unknown) {
   if (!parsed.success) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid generated shot request." };
   }
-  if (!isGeminiVideoGenerationConfigured()) {
+  if (!(await isGeminiVideoGenerationConfigured())) {
     return { success: false as const, error: "Gemini video generation is not configured. Set GEMINI_API_KEY on the video worker." };
   }
   const gallery = await prisma.gallery.findUnique({
@@ -274,14 +270,14 @@ export async function createVideoEditJobAction(input: unknown) {
     select: { id: true },
   });
   if (!gallery) return { success: false as const, error: "Gallery not found." };
-  if (aiProvider && !isAiProviderConfigured()) {
+  if (aiProvider && !(await isAiProviderConfigured())) {
     return {
       success: false as const,
       error: "Gemini is not configured on the server.",
     };
   }
   const visualProvider = parsed.data.visualUnderstanding ? parsed.data.visualProvider : null;
-  if (visualProvider && !isAiProviderConfigured()) {
+  if (visualProvider && !(await isAiProviderConfigured())) {
     return {
       success: false as const,
       error: "Gemini is not configured for video understanding.",
@@ -819,7 +815,7 @@ export async function retryFailedVideoEditJobAction(jobId: string) {
     if (!job.aiProvider) {
       return { success: false as const, error: "This AI edit has no configured planner." };
     }
-    if (!isAiProviderConfigured()) {
+    if (!(await isAiProviderConfigured())) {
       return {
         success: false as const,
         error: "Gemini is not configured on the server.",
@@ -966,7 +962,7 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
   if (!parsed.success) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid AI revision request." };
   }
-  if (!isAiProviderConfigured()) {
+  if (!(await isAiProviderConfigured())) {
     return {
       success: false as const,
       error: "Gemini is not configured on the server.",
@@ -1069,7 +1065,7 @@ export async function translateVideoCaptionsAction(input: unknown) {
   if (!parsed.success) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid caption translation request." };
   }
-  if (!isAiProviderConfigured()) {
+  if (!(await isAiProviderConfigured())) {
     return { success: false as const, error: "Gemini is not configured on the server." };
   }
 

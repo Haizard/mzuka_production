@@ -67,13 +67,14 @@ export function checkRequiredVideoEditorSchema(columns: Array<{ table_name: stri
     "VideoEditJob.qualityReport",
     "VideoGenerationJob.id",
     "VideoGenerationJob.outputMediaAssetId",
+    "AdminAiProviderSetting.provider",
   ];
   const missing = required.filter((column) => !present.has(column));
   return {
     status: missing.length === 0 ? "PASS" as const : "FAIL" as const,
     detail: missing.length === 0
-      ? "Video editor and generated-shot database migrations are present."
-      : `Apply the video-editor migrations before deploying the worker; missing ${missing.join(", ")}.`,
+      ? "Video editor, generated-shot, and admin AI settings migrations are present."
+      : `Apply the video-editor and admin AI settings migrations before deploying the worker; missing ${missing.join(", ")}.`,
   };
 }
 

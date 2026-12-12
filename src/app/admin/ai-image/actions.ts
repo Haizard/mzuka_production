@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateR2DownloadUrl } from "@/lib/r2";
 
 const QueueSchema = z.object({
@@ -31,7 +32,7 @@ export async function queueAiImageJobAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-image");
   const parsed = QueueSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the image request." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Set GEMINI_API_KEY to generate or edit images." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate or edit images." };
   if (parsed.data.sourceMediaAssetId) {
     const asset = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.sourceMediaAssetId, kind: "PHOTO", uploadedByStaffId: user.id }, select: { id: true } });
     if (!asset) return { success: false as const, error: "The source photo is not available in your library." };

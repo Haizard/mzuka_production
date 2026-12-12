@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateGeminiText } from "@/lib/ai-client";
 import { getVideoEditStorageProvider } from "@/lib/video-editor-storage";
 import { approveVideoEditAction } from "@/app/admin/video-editor/actions";
@@ -180,7 +181,7 @@ export async function createSectionEditAction(input: { sectionId: string; prompt
   const user = await requireAdminAccess("/admin/creative-studio");
   const parsed = z.object({ sectionId: z.string().cuid(), prompt: z.string().trim().min(10).max(2000) }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Describe the section edit." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Configure GEMINI_API_KEY on the video worker before queuing an AI section edit." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings before queuing an AI section edit." };
   const section = await prisma.longFormEditSection.findUnique({ where: { id: parsed.data.sectionId }, include: { project: { include: { sourceAsset: true } } } });
   if (!section || section.project.createdById !== user.id && !["ADMIN", "FOUNDER"].includes(user.role)) return { success: false as const, error: "Section not found or access denied." };
   if (section.editJobId) return { success: false as const, error: "This section already has an edit job. Create a new revision in the video editor." };
@@ -236,7 +237,7 @@ export async function assembleLongFormProjectAction(projectId: string) {
     sourceAssetIds = previousJobs.map((job) => job.outputMediaAssetId!);
     level = (prior.level ?? 1) + 1;
   }
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Configure Gemini on the video worker to assemble the master." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to assemble the master." };
   if (sourceAssetIds.length <= 5) {
     const job = await prisma.videoEditJob.create({ data: {
       galleryId: project.galleryId, createdById: user.id, sourceAssetIds,
@@ -262,7 +263,7 @@ export async function createSocialCampaignAction(input: unknown) {
   const user = await requireAdminAccess("/admin/creative-studio");
   const parsed = SocialInput.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the campaign brief." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Configure GEMINI_API_KEY to generate a campaign creative package." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate a campaign creative package." };
   if (parsed.data.logoAssetId) {
     const logo = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.logoAssetId, galleryId: parsed.data.galleryId, kind: "PHOTO" }, select: { id: true } });
     if (!logo) return { success: false as const, error: "Choose a brand image from the selected gallery." };
@@ -321,7 +322,7 @@ export async function startSocialCampaignAction(campaignId: string) {
     ? campaign.creativePackage as { shots?: Array<{ number?: number; durationSeconds?: number; visualPrompt?: string }> }
     : {};
   if (!Array.isArray(creative.shots) || creative.shots.length < 3 || creative.shots.length > 4 || creative.shots.some((shot) => !shot.visualPrompt)) return { success: false as const, error: "The campaign creative package has an incomplete shot list." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Configure GEMINI_API_KEY on the video worker before generating campaign shots." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings before generating campaign shots." };
   const claim = await prisma.socialVideoCampaign.updateMany({ where: { id: campaign.id, status: "PLANNING" }, data: { status: "GENERATING" } });
   if (claim.count !== 1) return { success: false as const, error: "Another request has already started this campaign." };
   try {
@@ -349,7 +350,7 @@ export async function assembleSocialCampaignAction(campaignId: string) {
   const expectedShots = campaign.creativePackage && typeof campaign.creativePackage === "object" && !Array.isArray(campaign.creativePackage)
     ? (campaign.creativePackage as { shots?: unknown[] }).shots?.length : 0;
   if (generated.length !== expectedShots || generated.some((job) => job.status !== "COMPLETED" || !job.outputMediaAssetId)) return { success: false as const, error: "Wait until every generated shot finishes before assembling." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Gemini is not configured for AI edit planning." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings for AI edit planning." };
   const platforms = Array.isArray(campaign.targetPlatforms) ? campaign.targetPlatforms.filter((item): item is string => typeof item === "string") : [];
   const assets = generated.map((job) => job.outputMediaAssetId!);
   const jobs = await prisma.$transaction(platforms.map((platform) => prisma.videoEditJob.create({ data: {

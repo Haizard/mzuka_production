@@ -13,6 +13,7 @@ import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } fr
 import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import {
   generateGeminiText,
   generateGeminiVideoText,
@@ -1595,7 +1596,7 @@ async function advanceSocialCampaignAfterShot(generationJobId: string) {
         : {};
       const narration = typeof creative.narration === "string" ? creative.narration.trim() : typeof creative.script === "string" ? creative.script.trim() : "";
       if (!narration) throw new Error("The campaign plan has no narration script.");
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
+      const apiKey = await getGeminiApiKey();
       if (!apiKey) throw new Error("GEMINI_API_KEY is required for campaign narration.");
       const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-tts";
       const speechResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent`, {

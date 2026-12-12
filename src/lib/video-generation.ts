@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 
 const GeminiVideoInteractionSchema = z.object({
   id: z.string().min(1).max(300),
@@ -33,8 +34,8 @@ export type UploadedGeminiVideo = {
   state?: string;
 };
 
-export function isGeminiVideoGenerationConfigured() {
-  const key = process.env.GEMINI_API_KEY?.trim();
+export async function isGeminiVideoGenerationConfigured() {
+  const key = await getGeminiApiKey();
   return Boolean(key && !/^replace[-_]?me$/i.test(key));
 }
 
@@ -70,7 +71,7 @@ export async function uploadGeminiVideoFile(
   displayName: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<UploadedGeminiVideo> {
-  const key = getApiKey();
+  const key = await getApiKey();
   const fileStats = await stat(filePath);
   if (!fileStats.isFile() || fileStats.size <= 0 || fileStats.size > 500_000_000) {
     throw new Error("The source video is empty or exceeds the 500 MB editing limit.");
@@ -144,7 +145,7 @@ function parseGeminiFile(input: unknown): UploadedGeminiVideo {
 export async function getGeminiVideoFile(name: string, fetchImpl: typeof fetch = fetch) {
   if (!/^files\/[A-Za-z0-9-]+$/.test(name)) throw new Error("The Gemini source file ID is invalid.");
   const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/${name}`, {
-    headers: { "x-goog-api-key": getApiKey() },
+    headers: { "x-goog-api-key": await getApiKey() },
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(`Gemini source file status failed (HTTP ${response.status}).`);
@@ -155,7 +156,7 @@ export async function deleteGeminiVideoFile(name: string, fetchImpl: typeof fetc
   if (!/^files\/[A-Za-z0-9-]+$/.test(name)) return;
   const response = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/${name}`, {
     method: "DELETE",
-    headers: { "x-goog-api-key": getApiKey() },
+    headers: { "x-goog-api-key": await getApiKey() },
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok && response.status !== 404) {
@@ -185,9 +186,9 @@ export function parseGeminiVideoInteraction(input: unknown) {
   return GeminiVideoInteractionSchema.parse(input);
 }
 
-function getApiKey() {
-  const key = process.env.GEMINI_API_KEY?.trim();
-  if (!key || /^replace[-_]?me$/i.test(key)) throw new Error("Gemini video generation is not configured. Set GEMINI_API_KEY on the worker.");
+async function getApiKey() {
+  const key = await getGeminiApiKey();
+  if (!key || /^replace[-_]?me$/i.test(key)) throw new Error("Gemini video generation is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the worker.");
   return key;
 }
 
@@ -211,7 +212,7 @@ export async function startGeminiVideoGeneration(
   sourceVideoUri?: string,
   referenceImages: UploadedGeminiVideo[] = [],
 ) {
-  const key = getApiKey();
+  const key = await getApiKey();
   const input = buildGeminiVideoRequest(options, process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash", sourceVideoUri, referenceImages);
   const raw = await requestJson("https://generativelanguage.googleapis.com/v1beta/interactions", {
     method: "POST",
@@ -223,7 +224,7 @@ export async function startGeminiVideoGeneration(
 }
 
 export async function getGeminiVideoInteraction(id: string, fetchImpl: typeof fetch = fetch) {
-  const key = getApiKey();
+  const key = await getApiKey();
   const raw = await requestJson(getInteractionUrl(id), {
     headers: { "x-goog-api-key": key },
   }, fetchImpl);
@@ -248,7 +249,7 @@ export async function downloadGeminiGeneratedVideo(
     throw new Error("Gemini returned an unsupported generated video location.");
   }
   const response = await fetchImpl(uri, {
-    headers: { "x-goog-api-key": getApiKey() },
+    headers: { "x-goog-api-key": await getApiKey() },
     signal: AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error(`Could not download the generated video (HTTP ${response.status}).`);
@@ -260,7 +261,7 @@ export async function downloadGeminiGeneratedVideo(
 export async function deleteGeminiVideoInteraction(id: string, fetchImpl: typeof fetch = fetch) {
   const response = await fetchImpl(getInteractionUrl(id), {
     method: "DELETE",
-    headers: { "x-goog-api-key": getApiKey() },
+    headers: { "x-goog-api-key": await getApiKey() },
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok && response.status !== 404) {

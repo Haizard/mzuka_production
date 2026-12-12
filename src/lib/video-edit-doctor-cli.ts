@@ -4,6 +4,7 @@ import { access, constants } from "node:fs/promises";
 import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
 import { prisma } from "@/lib/db";
+import { getGeminiApiKeyStatus } from "@/lib/gemini-credentials";
 import { isLocalWhisperAvailable } from "@/lib/video-whisper";
 import { checkRequiredVideoEditorSchema, checkR2StorageEnum, checkVideoEditorEnvironment, type VideoEditorReadiness } from "@/lib/video-editor-readiness";
 
@@ -17,7 +18,17 @@ function report(check: VideoEditorReadiness) {
 }
 
 async function main() {
-  for (const check of checkVideoEditorEnvironment(process.env)) report(check);
+  for (const check of checkVideoEditorEnvironment(process.env)) {
+    if (check.label !== "AI planning and generated shots") report(check);
+  }
+  const gemini = await getGeminiApiKeyStatus();
+  report({
+    label: "AI planning and generated shots",
+    status: gemini.configured ? "PASS" : "WARN",
+    detail: gemini.configured
+      ? `Gemini is configured through ${gemini.source === "admin" ? "encrypted admin settings" : "the environment"}. Video generation may require a paid Gemini API project.`
+      : "Gemini is optional; configure it in Admin > Settings or set GEMINI_API_KEY on the app and worker.",
+  });
 
   const binary = process.env.FFMPEG_PATH?.trim() || ffmpegPath;
   if (!binary) {
@@ -50,7 +61,8 @@ async function main() {
         FROM information_schema.columns
         WHERE table_schema = current_schema()
           AND ((table_name = 'VideoEditJob' AND column_name IN ('whisperTranscription', 'whisperModel', 'transcript', 'qualityReport'))
-            OR (table_name = 'VideoGenerationJob' AND column_name IN ('id', 'outputMediaAssetId')))
+            OR (table_name = 'VideoGenerationJob' AND column_name IN ('id', 'outputMediaAssetId'))
+            OR (table_name = 'AdminAiProviderSetting' AND column_name = 'provider'))
       `;
       const schema = checkRequiredVideoEditorSchema(columns);
       report({ label: "Video editor database schema", ...schema });

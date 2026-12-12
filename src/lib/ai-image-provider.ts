@@ -1,4 +1,5 @@
 import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 
 const GeminiImageResponse = {
   parse(value: unknown): { bytes: Buffer; mimeType: string } {
@@ -13,8 +14,8 @@ const GeminiImageResponse = {
 };
 
 export async function generateGeminiImage(prompt: string, source?: { bytes: Buffer; mimeType: string }) {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("Set GEMINI_API_KEY on the worker to generate images.");
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) throw new Error("Configure Gemini in Admin > Settings or set GEMINI_API_KEY on the worker to generate images.");
   const model = process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3";
   const input: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
   if (source) {

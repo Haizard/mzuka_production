@@ -5,6 +5,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 
 function retryDelay(response: Response, attempt: number, maxWaitMs: number) {
   const retryAfter = response.headers.get("retry-after");
@@ -79,8 +80,8 @@ interface GeminiResponse {
 
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
   const { messages, maxTokens = 2048, temperature = 0.7, model } = options;
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
 
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n\n");
   const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
@@ -145,8 +146,8 @@ export async function generateGeminiText(
   userPrompt: string,
   options?: { maxTokens?: number; temperature?: number; model?: string; responseMimeType?: string }
 ): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
 
   const model = options?.model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -197,8 +198,8 @@ interface GeminiVideoInput {
 }
 
 async function uploadGeminiVideo(input: GeminiVideoInput): Promise<GeminiFile> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
   const fileStats = await stat(input.path);
   if (!fileStats.isFile() || fileStats.size <= 0) throw new Error("A source video is empty or unavailable.");
 
@@ -267,7 +268,7 @@ async function uploadGeminiVideo(input: GeminiVideoInput): Promise<GeminiFile> {
 }
 
 async function waitForGeminiVideo(file: GeminiFile): Promise<GeminiFile> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = await getGeminiApiKey();
   if (!apiKey || !file.name) throw new Error("Gemini video file metadata is incomplete.");
   const deadline = Date.now() + 15 * 60_000;
 
@@ -299,8 +300,8 @@ export async function generateGeminiVideoText(
   videos: GeminiVideoInput[],
   options?: { maxTokens?: number; temperature?: number; model?: string }
 ): Promise<string> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("Gemini is not configured. Set GEMINI_API_KEY in the private environment.");
+  const apiKey = await getGeminiApiKey();
+  if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
   if (videos.length < 1 || videos.length > 5) throw new Error("Video analysis requires between one and five source clips.");
 
   const uploadedFiles: GeminiFile[] = [];

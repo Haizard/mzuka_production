@@ -4,6 +4,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
+import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateGeminiText } from "@/lib/ai-client";
 import {
   AiFilmEpisodeBreakdownSchema,
@@ -123,7 +124,7 @@ export async function queueAiFilmCharacterPortraitAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid film character." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Set GEMINI_API_KEY to generate character images." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate character images." };
   const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true } });
   if (!character) return { success: false as const, error: "Character not found in this film project." };
   const visualContinuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 1200) : "";
@@ -145,7 +146,7 @@ export async function createAiFilmProjectAction(input: unknown) {
 
 export async function developAiFilmStoryAction(projectIdInput: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Film project saved. Set GEMINI_API_KEY before developing its story bible." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Film project saved. Configure a Gemini API key in Admin Settings before developing its story bible." };
   const projectId = z.string().cuid().safeParse(projectIdInput);
   if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
   const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id } });
@@ -360,7 +361,7 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = z.object({ shotId: z.string().cuid(), resolution: z.enum(["720p", "1080p", "4k"]).default("720p") }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot and output resolution." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Set GEMINI_API_KEY to generate cinematic shots." };
+  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate cinematic shots." };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id, approvedStoryAt: { not: null } } } } },
     include: { scene: { include: { episode: { include: { project: true } } } } },
