@@ -14,7 +14,7 @@ import PlansCarousel from "@/components/plans-carousel";
 
 export default function Home() {
   return (
-    <main className="min-h-dvh bg-[var(--background)] text-white overflow-x-hidden pb-[72px] lg:pb-0">
+    <main className="min-h-dvh bg-[var(--background)] text-[var(--content)] overflow-x-hidden pb-[72px] lg:pb-0">
       <Nav />
       <Hero />
       <TrustBar />
@@ -179,9 +179,9 @@ function Hero() {
 
 function TrustBar() {
   return (
-    <section className="border-y border-white/8 bg-black/60 backdrop-blur-sm py-5">
+    <section className="border-y border-[var(--panel-border)] bg-[var(--panel-strong)] backdrop-blur-sm py-5">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-center justify-center gap-x-10 gap-y-3 text-sm text-zinc-500">
+        <div className="flex flex-wrap items-center justify-center gap-x-10 gap-y-3 text-sm text-[var(--content-muted)]">
           {[
             "Wedding Photography",
             "Corporate Events",
@@ -236,8 +236,8 @@ function Services() {
       <div className="mx-auto max-w-7xl">
         <div className="text-center mb-16">
           <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">What We Do</p>
-          <h2 className="text-4xl sm:text-5xl font-bold text-white">Our Services</h2>
-          <p className="mt-4 text-zinc-400 text-lg max-w-2xl mx-auto">
+          <h2 className="text-4xl sm:text-5xl font-bold text-[var(--content)]">Our Services</h2>
+          <p className="mt-4 text-[var(--content-muted)] text-lg max-w-2xl mx-auto">
             Every service backed by our private gallery system, AI quality gate, and secure delivery platform.
           </p>
         </div>
@@ -245,7 +245,7 @@ function Services() {
         <div className="grid gap-6 grid-cols-2 lg:grid-cols-4">
           {services.map((s) => (
             <div key={s.title}
-              className="group relative rounded-2xl border border-white/10 bg-[var(--surface)] p-6 hover:border-[var(--gold)]/40 hover:bg-[var(--surface-strong)] transition-all duration-300">
+              className="group relative rounded-2xl border border-[var(--panel-border)] bg-[var(--panel)] p-6 hover:border-[var(--gold)]/40 hover:bg-[var(--panel-strong)] transition-all duration-300">
               {s.tag && (
                 <span className="absolute -top-3 left-5 text-xs px-3 py-1 rounded-full bg-[var(--gold)] text-black font-bold">
                   {s.tag}
@@ -254,8 +254,8 @@ function Services() {
               <div className="h-12 w-12 rounded-xl bg-[var(--gold)]/10 border border-[var(--gold)]/20 flex items-center justify-center mb-5 group-hover:bg-[var(--gold)]/20 transition">
                 <s.icon className="h-6 w-6 text-[var(--gold)]" />
               </div>
-              <h3 className="text-base sm:text-lg font-bold text-white mb-3 break-words">{s.title}</h3>
-              <p className="text-sm text-zinc-400 leading-relaxed">{s.desc}</p>
+              <h3 className="text-base sm:text-lg font-bold text-[var(--content)] mb-3 break-words">{s.title}</h3>
+              <p className="text-sm text-[var(--content-muted)] leading-relaxed">{s.desc}</p>
               <Link href="/register"
                 className="inline-flex items-center gap-1.5 mt-5 text-sm text-[var(--gold)] hover:gap-2.5 transition-all">
                 Book Now <ArrowRight className="h-3.5 w-3.5" />
@@ -290,8 +290,8 @@ function HowItWorks() {
             <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gold)]">The Process</p>
             <span className="h-px w-10 bg-gradient-to-l from-transparent to-[var(--gold)]" />
           </div>
-          <h2 className="font-serif text-4xl italic text-white sm:text-6xl">How It Works</h2>
-          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
+          <h2 className="font-serif text-4xl italic text-[var(--content)] sm:text-6xl">How It Works</h2>
+          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-[var(--content-muted)] sm:text-lg">
             From the first request to the final protected download — every step is designed to keep your story private, flawless, and entirely yours.
           </p>
         </div>
@@ -305,24 +305,24 @@ function HowItWorks() {
               return (
                 <article
                   key={step.num}
-                  className="group relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.06] to-white/[0.01] p-6 backdrop-blur-sm transition-all duration-500 hover:-translate-y-1 hover:border-[var(--gold)]/40 hover:shadow-[0_20px_60px_-30px_rgba(212,175,55,0.45)] sm:p-7"
+                  className="group relative overflow-hidden rounded-3xl border border-[var(--panel-border)] bg-[var(--panel)] p-6 backdrop-blur-sm transition-all duration-500 hover:-translate-y-1 hover:border-[var(--gold)]/40 hover:shadow-[0_20px_60px_-30px_rgba(212,175,55,0.45)] sm:p-7"
                 >
                   <div className="pointer-events-none absolute inset-0 rounded-3xl bg-[radial-gradient(circle_at_top_left,rgba(212,175,55,0.10),transparent_55%)] opacity-0 transition-opacity duration-500 group-hover:opacity-100" />
 
                   <div className="relative flex items-center justify-between">
-                    <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--gold)]/40 bg-black/60 text-[var(--gold)] shadow-[0_0_30px_-10px_rgba(212,175,55,0.6)] transition-transform duration-500 group-hover:scale-110">
+                    <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--gold)]/40 bg-[var(--panel-strong)] text-[var(--gold)] shadow-[0_0_30px_-10px_rgba(212,175,55,0.6)] transition-transform duration-500 group-hover:scale-110">
                       <Icon className="h-7 w-7" strokeWidth={1.5} />
                     </div>
-                    <span className="font-serif text-4xl italic text-[var(--gold)]/25">{step.num}</span>
+                    <span className="font-serif text-4xl italic text-[var(--gold)]/40">{step.num}</span>
                   </div>
 
                   <div className="relative mt-8">
                     <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.3em] text-[var(--gold)]/70">Step {step.num}</p>
-                    <h3 className="font-serif text-2xl text-white">{step.title}</h3>
-                    <p className="mt-3 text-sm leading-relaxed text-zinc-400">{step.desc}</p>
+                    <h3 className="font-serif text-2xl text-[var(--content)]">{step.title}</h3>
+                    <p className="mt-3 text-sm leading-relaxed text-[var(--content-muted)]">{step.desc}</p>
                   </div>
 
-                  <div className="relative mt-6 flex items-center gap-2 text-xs font-medium text-zinc-500 transition-colors group-hover:text-[var(--gold)]">
+                  <div className="relative mt-6 flex items-center gap-2 text-xs font-medium text-[var(--content-muted)] transition-colors group-hover:text-[var(--gold)]">
                     <span className="h-px w-6 bg-current" />
                     {step.num === "04" ? "Your gallery awaits" : "Next step"}
                     <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
@@ -332,7 +332,7 @@ function HowItWorks() {
             })}
           </div>
 
-          <p className="mt-10 text-center text-xs uppercase tracking-[0.3em] text-zinc-600">Private · Seamless · Fully controlled</p>
+          <p className="mt-10 text-center text-xs uppercase tracking-[0.3em] text-[var(--content-muted)]">Private · Seamless · Fully controlled</p>
         </div>
       </div>
     </section>
@@ -348,7 +348,7 @@ function Gallery() {
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 mb-12">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Our Work</p>
-            <h2 className="text-4xl sm:text-5xl font-bold text-white">Masterpieces</h2>
+            <h2 className="text-4xl sm:text-5xl font-bold text-[var(--content)]">Masterpieces</h2>
           </div>
           <Link href="/register"
             className="inline-flex items-center gap-2 text-sm text-[var(--gold)] hover:text-yellow-400 transition">
@@ -360,7 +360,7 @@ function Gallery() {
         <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 lg:gap-4">
           {/* Large featured image */}
           <div className="col-span-2 lg:col-span-2 row-span-2 relative rounded-2xl overflow-hidden aspect-square lg:aspect-auto lg:h-[500px] group">
-            <Image src="/brand/muzuka-primary-concept.jpeg" alt="Featured work" fill className="object-cover group-hover:scale-105 transition-transform duration-700" />
+            <Image src="/brand/masterpieces/wedding.jpg" alt="Wedding coverage" fill className="object-cover object-center group-hover:scale-105 transition-transform duration-700" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
             <div className="absolute bottom-5 left-5">
               <span className="text-xs uppercase tracking-widest text-[var(--gold)] bg-black/60 px-3 py-1.5 rounded-full backdrop-blur">Wedding Coverage</span>
@@ -369,7 +369,7 @@ function Gallery() {
 
           {/* Top right */}
           <div className="relative rounded-2xl overflow-hidden aspect-square group">
-            <Image src="/brand/customer-admin-concept.jpeg" alt="Client portal" fill className="object-cover group-hover:scale-105 transition-transform duration-700" />
+            <Image src="/brand/masterpieces/portrait.jpg" alt="Luxury portrait session" fill className="object-cover object-right group-hover:scale-105 transition-transform duration-700" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent" />
             <div className="absolute bottom-3 left-3">
               <span className="text-xs uppercase tracking-widest text-[var(--gold)] bg-black/60 px-2 py-1 rounded-full backdrop-blur">Portrait</span>
@@ -378,7 +378,7 @@ function Gallery() {
 
           {/* Bottom right */}
           <div className="relative rounded-2xl overflow-hidden aspect-square group">
-            <Image src="/brand/mg-ai-dashboard-concept.jpeg" alt="AI powered" fill className="object-cover group-hover:scale-105 transition-transform duration-700" />
+            <Image src="/brand/masterpieces/cinematic.jpg" alt="Cinematic event film" fill className="object-cover object-right group-hover:scale-105 transition-transform duration-700" />
             <div className="absolute inset-0 bg-gradient-to-t from-black/40 to-transparent" />
             <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition">
               <div className="w-16 h-16 rounded-full bg-[var(--gold)] flex items-center justify-center">
@@ -392,12 +392,12 @@ function Gallery() {
         </div>
 
         {/* Gallery access CTA */}
-        <div className="mt-8 rounded-2xl border border-white/10 bg-[var(--surface)] p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="mt-8 rounded-2xl border border-[var(--panel-border)] bg-[var(--panel)] p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <ShieldCheck className="h-8 w-8 text-[var(--gold)] shrink-0" />
             <div>
-              <p className="font-semibold text-white">Private Gallery Access</p>
-              <p className="text-sm text-zinc-400">Your full gallery is protected and only accessible to you.</p>
+              <p className="font-semibold text-[var(--content)]">Private Gallery Access</p>
+              <p className="text-sm text-[var(--content-muted)]">Your full gallery is protected and only accessible to you.</p>
             </div>
           </div>
           <Link href="/register"
@@ -476,17 +476,17 @@ function AISection() {
           {/* Left: text */}
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">AI-Powered Quality</p>
-            <h2 className="text-4xl sm:text-5xl font-bold text-white leading-tight mb-6">
+            <h2 className="text-4xl sm:text-5xl font-bold text-[var(--content)] leading-tight mb-6">
               Only your best photos reach your gallery.
             </h2>
-            <p className="text-zinc-400 text-lg leading-relaxed mb-8">
+            <p className="text-[var(--content-muted)] text-lg leading-relaxed mb-8">
               Every image is automatically analyzed across 7 quality dimensions by our AI engine. Photos scoring below 70 are filtered out — so you only receive masterpieces.
             </p>
             <div className="space-y-2">
               {["Sharpness & focus detection", "Professional lighting analysis", "Facial expression & emotion scoring", "Composition & framing evaluation", "Color grading assessment"].map((item) => (
                 <div key={item} className="flex items-center gap-3">
                   <CheckCircle2 className="h-5 w-5 text-[var(--gold)] shrink-0" />
-                  <span className="text-zinc-300 text-sm">{item}</span>
+                  <span className="text-[var(--content-soft)] text-sm">{item}</span>
                 </div>
               ))}
             </div>
@@ -574,8 +574,8 @@ function Testimonials() {
             <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gold)]">Client Stories</p>
             <span className="h-px w-10 bg-gradient-to-l from-transparent to-[var(--gold)]" />
           </div>
-          <h2 className="font-serif text-4xl italic text-white sm:text-6xl">What Our Clients Say</h2>
-          <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-zinc-400">
+          <h2 className="font-serif text-4xl italic text-[var(--content)] sm:text-6xl">What Our Clients Say</h2>
+          <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-[var(--content-muted)]">
             Every story is private. Every memory is protected. Here is what that feels like.
           </p>
         </div>
@@ -617,12 +617,21 @@ const plans = [
 
 function Pricing() {
   return (
-    <section id="pricing" className="py-24 px-4 sm:px-6 lg:px-8 bg-[var(--surface)]">
-      <div className="mx-auto max-w-7xl">
-        <div className="text-center mb-16">
-          <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Investment</p>
-          <h2 className="text-4xl sm:text-5xl font-bold text-white">Choose Your Package</h2>
-          <p className="mt-4 text-zinc-400 text-lg">Every package includes private gallery access and AI quality scoring.</p>
+    <section id="pricing" className="relative overflow-hidden py-28 px-4 sm:px-6 lg:px-8">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_10%,rgba(212,175,55,0.10),transparent_55%)]" />
+      <div className="pointer-events-none absolute -right-40 bottom-0 h-96 w-96 rounded-full bg-[var(--deep-red)]/15 blur-3xl" />
+
+      <div className="relative mx-auto max-w-7xl">
+        <div className="mb-16 text-center">
+          <div className="mb-5 flex items-center justify-center gap-3">
+            <span className="h-px w-10 bg-gradient-to-r from-transparent to-[var(--gold)]" />
+            <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gold)]">Investment</p>
+            <span className="h-px w-10 bg-gradient-to-l from-transparent to-[var(--gold)]" />
+          </div>
+          <h2 className="font-serif text-4xl italic text-[var(--content)] sm:text-6xl">Choose Your Package</h2>
+          <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-[var(--content-muted)] sm:text-lg">
+            Every package includes private gallery access and AI quality scoring.
+          </p>
         </div>
 
         <PlansCarousel plans={plans} />

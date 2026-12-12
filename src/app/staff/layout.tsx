@@ -31,7 +31,7 @@ export default async function StaffLayout({ children }: { children: React.ReactN
   const RoleIcon = meta?.icon ?? ListTodo;
 
   return (
-    <div className="min-h-dvh bg-[var(--background)] text-[var(--foreground)]">
+    <div className="system-shell min-h-dvh bg-[var(--background)] text-[var(--foreground)]">
       {/* Top bar */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[var(--surface)] backdrop-blur">
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-4 sm:px-6">

@@ -92,7 +92,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const navItems = filterNav(staffRole, isFounder, isAdmin);
 
   return (
-    <div className="min-h-dvh bg-[var(--background)] text-[var(--foreground)]">
+    <div className="system-shell min-h-dvh bg-[var(--background)] text-[var(--foreground)]">
 
       {/* ── Desktop sidebar ───────────────────────────────────── */}
       <div className="hidden lg:fixed lg:inset-y-0 lg:flex lg:w-60 lg:flex-col">

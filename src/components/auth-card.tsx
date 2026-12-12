@@ -16,7 +16,7 @@ export function AuthCard({
   title: string;
 }>) {
   return (
-    <main className="grid min-h-dvh place-items-center bg-[var(--background)] px-4 py-10 text-[var(--foreground)] relative overflow-hidden">
+    <main className="system-shell grid min-h-dvh place-items-center bg-[var(--background)] px-4 py-10 text-[var(--foreground)] relative overflow-hidden">
 
       {/* Mobile: decorative gold glow behind card */}
       <div className="absolute top-0 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full bg-[var(--gold)]/5 blur-3xl pointer-events-none lg:hidden" />

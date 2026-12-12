@@ -37,15 +37,15 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
       <div className="mx-auto max-w-7xl">
         <div className="text-center mb-12">
           <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Photography Categories</p>
-          <h2 className="text-4xl sm:text-5xl font-bold text-white">Browse by category</h2>
-          <p className="mt-4 text-zinc-400 text-lg max-w-2xl mx-auto">
+          <h2 className="text-4xl sm:text-5xl font-bold text-[var(--content)]">Browse by category</h2>
+          <p className="mt-4 text-[var(--content-muted)] text-lg max-w-2xl mx-auto">
             Explore sample photography for each collection. These previews are illustrative, not client galleries.
           </p>
         </div>
 
         <div className="flex flex-col lg:flex-row gap-10">
           <div className="space-y-4 lg:w-[38%]">
-            <div className="rounded-3xl border border-white/10 bg-black/40 p-6">
+            <div className="rounded-3xl border border-[var(--panel-border)] bg-[var(--panel)] p-6">
               <p className="text-sm uppercase tracking-[0.3em] text-[var(--gold)] mb-4">Popular categories</p>
               <div className="flex gap-3 overflow-x-auto py-1 px-1 lg:flex-col lg:overflow-visible">
                 <div className="-mx-6 px-6 lg:mx-0 lg:px-0">
@@ -57,11 +57,11 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
                           key={category.name}
                           type="button"
                           onClick={() => setActiveIndex(index)}
-                          className={`rounded-2xl px-4 py-3 transition flex-shrink-0 ${isSmall ? 'min-w-[140px]' : 'w-full text-left'} ${active ? 'bg-white/10 border border-[var(--gold)]/20 text-white' : 'bg-white/5 text-zinc-300 hover:bg-white/10'}`}
+                          className={`rounded-2xl px-4 py-3 transition flex-shrink-0 ${isSmall ? 'min-w-[140px]' : 'w-full text-left'} ${active ? 'bg-[var(--panel-strong)] border border-[var(--gold)]/20 text-[var(--content)]' : 'bg-[var(--panel)] text-[var(--content-soft)] hover:bg-[var(--panel-strong)]'}`}
                         >
                           <div className={`flex items-center justify-between gap-3 ${isSmall ? 'flex-col items-start gap-2' : ''}`}>
                             <span className="font-medium">{category.name}</span>
-                            <span className="text-xs uppercase tracking-[0.25em] text-zinc-400">{category.images.length} photos</span>
+                            <span className="text-xs uppercase tracking-[0.25em] text-[var(--content-muted)]">{category.images.length} photos</span>
                           </div>
                         </button>
                       );
@@ -71,17 +71,17 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
               </div>
             </div>
 
-            <div className="rounded-3xl border border-white/10 bg-black/40 p-6">
+            <div className="rounded-3xl border border-[var(--panel-border)] bg-[var(--panel)] p-6">
               <p className="text-sm uppercase tracking-[0.3em] text-[var(--gold)] mb-4">Sample preview</p>
-              <p className="text-zinc-300 text-base leading-relaxed">
+              <p className="text-[var(--content-soft)] text-base leading-relaxed">
                 Each collection includes sample photography to show the style and moments we capture.
               </p>
             </div>
           </div>
 
           <div className="lg:flex-1">
-            <div className="rounded-[2.5rem] overflow-hidden border border-white/10 bg-black/20 shadow-2xl shadow-black/20">
-              <div className="p-2 bg-zinc-950/90">
+            <div className="rounded-[2.5rem] overflow-hidden border border-[var(--panel-border)] bg-[var(--panel)] shadow-2xl shadow-black/20">
+              <div className="p-2 bg-[var(--panel-strong)]">
                 {activeCategory.images.length > 0 ? (
                   isSmall ? (
                     <div className="grid grid-cols-2 gap-2">
@@ -124,16 +124,16 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
                     </div>
                   )
                 ) : (
-                  <div className="flex h-72 items-center justify-center rounded-3xl bg-white/5 p-6 text-center text-zinc-400">
+                  <div className="flex h-72 items-center justify-center rounded-3xl bg-[var(--panel)] p-6 text-center text-[var(--content-muted)]">
                     No preview images were found for this category.
                   </div>
                 )}
               </div>
-              <div className="p-6 bg-black/80">
+              <div className="border-t border-[var(--panel-border)] bg-[var(--panel)] p-6">
                 <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
                     <p className="text-sm uppercase tracking-[0.3em] text-[var(--gold)]">{activeCategory.name}</p>
-                    <p className="mt-2 text-white text-xl font-semibold">{activeCategory.images.length} images available</p>
+                    <p className="mt-2 text-[var(--content)] text-xl font-semibold">{activeCategory.images.length} images available</p>
                   </div>
                   <div className="flex flex-wrap gap-3">
                     <button
@@ -159,7 +159,7 @@ function LinkButton({ href, children }: { href: string; children?: ReactNode }) 
   return (
     <a
       href={href}
-      className="inline-flex h-11 items-center justify-center rounded-xl border border-white/10 bg-white/5 px-5 text-sm font-semibold text-white hover:bg-white/10 transition"
+      className="inline-flex h-11 items-center justify-center rounded-xl border border-[var(--panel-border)] bg-[var(--panel-strong)] px-5 text-sm font-semibold text-[var(--content)] hover:bg-[var(--panel)] transition"
     >
       {children ?? "Explore gallery"}
     </a>

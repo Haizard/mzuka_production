@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
-import { Star } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Quote, ShieldCheck, Star } from "lucide-react";
 
 type Testimonial = {
   name: string;
@@ -11,85 +11,152 @@ type Testimonial = {
 };
 
 export default function TestimonialsCarousel({ testimonials }: { testimonials: Testimonial[] }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const intervalRef = useRef<number | null>(null);
+  const [active, setActive] = useState(0);
+  const [paused, setPaused] = useState(false);
+
+  const total = testimonials.length;
 
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
+    if (paused || total < 2) return;
+    const timer = window.setInterval(() => {
+      setActive((current) => (current + 1) % total);
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, [paused, total]);
 
-    // hide scrollbar for webkit via injected style
-    // set up auto-scroll every 4s
-    function step() {
-      if (!el) return;
-      const children = el.querySelectorAll<HTMLElement>(".testimonial-card");
-      if (!children || children.length === 0) return;
-      const card = children[0];
-      const stepWidth = card.getBoundingClientRect().width;
-      const max = el.scrollWidth - el.clientWidth;
-      const next = Math.min(el.scrollLeft + stepWidth, el.scrollWidth);
-      if (el.scrollLeft >= max - 1) {
-        el.scrollTo({ left: 0, behavior: "smooth" });
-      } else {
-        el.scrollTo({ left: next, behavior: "smooth" });
-      }
-    }
+  const move = (direction: number) => {
+    if (total === 0) return;
+    setActive((current) => (current + direction + total) % total);
+  };
 
-    intervalRef.current = window.setInterval(step, 4000);
-
-    // pause on hover/touch
-    function pause() {
-      if (intervalRef.current) {
-        window.clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    }
-    function resume() {
-      if (!intervalRef.current) intervalRef.current = window.setInterval(step, 4000);
-    }
-
-    el.addEventListener("mouseenter", pause);
-    el.addEventListener("mouseleave", resume);
-    el.addEventListener("touchstart", pause);
-    el.addEventListener("touchend", resume);
-
-    return () => {
-      if (intervalRef.current) window.clearInterval(intervalRef.current);
-      el.removeEventListener("mouseenter", pause);
-      el.removeEventListener("mouseleave", resume);
-      el.removeEventListener("touchstart", pause);
-      el.removeEventListener("touchend", resume);
-    };
-  }, [testimonials]);
+  const current = testimonials[active];
+  if (!current) return null;
 
   return (
-    <div className="-mx-4 px-4">
-      <style>{`.hide-scrollbar::-webkit-scrollbar{display:none}.hide-scrollbar{ -ms-overflow-style:none; scrollbar-width:none; }`}</style>
-      <div
-        ref={ref}
-        className="hide-scrollbar flex gap-6 overflow-x-auto snap-x snap-mandatory"
-        aria-label="Client testimonials carousel"
-      >
-        {testimonials.map((t) => (
-          <div key={t.name} className="testimonial-card snap-center flex-shrink-0 w-[66.666vw] md:w-auto rounded-2xl border border-white/10 bg-[var(--surface)] p-7 hover:border-[var(--gold)]/30 transition">
-            <div className="flex gap-1 mb-5">
-              {Array.from({ length: t.rating }).map((_, i) => (
-                <Star key={i} className="h-4 w-4 text-[var(--gold)] fill-[var(--gold)]" />
+    <div
+      className="relative"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onTouchStart={() => setPaused(true)}
+      onTouchEnd={() => setPaused(false)}
+    >
+      <div className="pointer-events-none absolute -inset-12 -z-10 rounded-[4rem] bg-[radial-gradient(ellipse_at_center,rgba(212,175,55,0.14),transparent_60%)] blur-3xl" />
+
+      <div className="relative overflow-hidden rounded-[2.25rem] border border-[var(--gold)]/40 bg-[var(--panel)] px-6 py-14 shadow-[0_45px_130px_-60px_rgba(0,0,0,0.95)] backdrop-blur-sm sm:px-14 sm:py-16 lg:px-20">
+        <div className="pointer-events-none absolute left-5 top-5 h-8 w-8 rounded-tl-xl border-l border-t border-[var(--gold)]/35" />
+        <div className="pointer-events-none absolute right-5 top-5 h-8 w-8 rounded-tr-xl border-r border-t border-[var(--gold)]/35" />
+        <div className="pointer-events-none absolute bottom-5 left-5 h-8 w-8 rounded-bl-xl border-b border-l border-[var(--gold)]/35" />
+        <div className="pointer-events-none absolute bottom-5 right-5 h-8 w-8 rounded-br-xl border-b border-r border-[var(--gold)]/35" />
+
+        <div className="pointer-events-none absolute -left-6 -top-10 text-[var(--gold)]/[0.14] sm:left-2 sm:-top-12">
+          <Quote className="h-40 w-40 sm:h-56 sm:w-56" strokeWidth={1} />
+        </div>
+        <div className="pointer-events-none absolute -bottom-28 -right-16 h-80 w-80 rounded-full bg-[var(--deep-red)]/25 blur-3xl" />
+
+        <div className="absolute right-7 top-7 hidden items-center gap-2 rounded-full border border-[var(--gold)]/30 bg-[var(--panel-strong)] px-3 py-1.5 backdrop-blur-sm sm:flex">
+          <Star className="h-3.5 w-3.5 fill-[var(--gold)] text-[var(--gold)]" />
+          <span className="font-serif text-lg leading-none text-[var(--content)]">5.0</span>
+          <span className="text-[9px] font-semibold uppercase tracking-[0.2em] text-[var(--content-muted)]">Avg.</span>
+        </div>
+
+        <div className="relative mx-auto max-w-3xl text-center" aria-live="polite">
+          <div className="mb-7 flex items-center justify-center gap-3">
+            <span className="h-px w-8 bg-gradient-to-r from-transparent to-[var(--gold)]/50" />
+            <div className="flex gap-1.5">
+              {Array.from({ length: current.rating }).map((_, index) => (
+                <Star key={index} className="h-4 w-4 fill-[var(--gold)] text-[var(--gold)]" />
               ))}
             </div>
-            <p className="text-zinc-300 text-sm leading-relaxed mb-6 italic">&ldquo;{t.text}&rdquo;</p>
-            <div className="flex items-center gap-3 pt-4 border-t border-white/10">
-              <div className="w-10 h-10 rounded-full bg-[var(--gold)]/20 flex items-center justify-center text-[var(--gold)] font-bold text-sm shrink-0">
-                {t.name.charAt(0)}
-              </div>
-              <div>
-                <p className="text-white font-semibold text-sm">{t.name}</p>
-                <p className="text-zinc-500 text-xs">{t.role}</p>
+            <span className="h-px w-8 bg-gradient-to-l from-transparent to-[var(--gold)]/50" />
+          </div>
+
+          <p
+            key={current.name}
+            className="animate-[quoteIn_0.7s_ease-out] font-serif text-2xl italic leading-[1.4] text-[var(--content)] sm:text-4xl lg:text-[2.75rem]"
+          >
+            &ldquo;{current.text}&rdquo;
+          </p>
+
+          <div className="mx-auto my-9 flex max-w-sm items-center gap-4">
+            <span className="h-px flex-1 bg-gradient-to-r from-transparent to-[var(--gold)]/40" />
+            <span className="h-2 w-2 rotate-45 border border-[var(--gold)]/60" />
+            <span className="h-px flex-1 bg-gradient-to-l from-transparent to-[var(--gold)]/40" />
+          </div>
+
+          <div className="flex flex-col items-center gap-3">
+            <div className="relative">
+              <div className="absolute -inset-1.5 rounded-full bg-[var(--gold)]/20 blur-md" />
+              <div className="relative flex h-16 w-16 items-center justify-center rounded-full border border-[var(--gold)]/60 bg-gradient-to-br from-[var(--gold)]/25 to-black font-serif text-2xl text-[var(--gold)] shadow-[0_0_25px_-8px_rgba(212,175,55,0.6)]">
+                {current.name.charAt(0)}
               </div>
             </div>
+            <p className="font-serif text-2xl text-[var(--content)]">{current.name}</p>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.25em] text-[var(--content-muted)]">{current.role}</p>
+            <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[var(--gold)]/30 bg-[var(--panel-strong)] px-3 py-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-[var(--gold)]">
+              <ShieldCheck className="h-3 w-3" />
+              Verified Client
+            </span>
           </div>
-        ))}
+        </div>
+
+        {total > 1 && (
+          <>
+            <button
+              type="button"
+              onClick={() => move(-1)}
+              aria-label="Previous testimonial"
+              className="absolute left-3 top-1/2 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--panel-border)] bg-[var(--panel-strong)] text-[var(--content-muted)] backdrop-blur-sm transition hover:border-[var(--gold)]/40 hover:text-[var(--gold)] sm:flex"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => move(1)}
+              aria-label="Next testimonial"
+              className="absolute right-3 top-1/2 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--panel-border)] bg-[var(--panel-strong)] text-[var(--content-muted)] backdrop-blur-sm transition hover:border-[var(--gold)]/40 hover:text-[var(--gold)] sm:flex"
+            >
+              <ChevronRight className="h-5 w-5" />
+            </button>
+          </>
+        )}
       </div>
+
+      {total > 1 && (
+        <div className="mt-8 flex items-center justify-center gap-4 sm:gap-2">
+          <button
+            type="button"
+            onClick={() => move(-1)}
+            aria-label="Previous testimonial"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--panel-border)] bg-[var(--panel)] text-[var(--content-muted)] transition hover:border-[var(--gold)]/40 hover:text-[var(--gold)] sm:hidden"
+          >
+            <ChevronLeft className="h-4 w-4" />
+          </button>
+
+          {testimonials.map((testimonial, index) => (
+            <button
+              key={testimonial.name}
+              type="button"
+              onClick={() => setActive(index)}
+              aria-label={`Show testimonial from ${testimonial.name}`}
+              aria-current={index === active}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                index === active
+                  ? "w-8 bg-[var(--gold)]"
+                  : "w-1.5 bg-white/25 hover:bg-white/50"
+              }`}
+            />
+          ))}
+
+          <button
+            type="button"
+            onClick={() => move(1)}
+            aria-label="Next testimonial"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--panel-border)] bg-[var(--panel)] text-[var(--content-muted)] transition hover:border-[var(--gold)]/40 hover:text-[var(--gold)] sm:hidden"
+          >
+            <ChevronRight className="h-4 w-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
