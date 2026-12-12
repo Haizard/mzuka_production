@@ -1,9 +1,14 @@
 import { Clock, ShieldCheck } from "lucide-react";
 import { logoutAction } from "@/app/(auth)/actions";
 import { requireUser } from "@/lib/auth";
+import { redirect } from "next/navigation";
 
 export default async function PendingApprovalPage() {
   const user = await requireUser();
+
+  if (user.role === "CLIENT" && user.approvalStatus === "APPROVED") {
+    redirect("/client");
+  }
 
   return (
     <main className="grid min-h-dvh place-items-center bg-[var(--background)] px-4 py-10 text-white">

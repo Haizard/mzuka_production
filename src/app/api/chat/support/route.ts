@@ -16,7 +16,7 @@ SERVICES & PACKAGES:
 - Legacy: From $1,499 — multi-day, unlimited photos, full cinematic film, 1 year gallery, RAW files, dedicated account manager
 
 HOW IT WORKS:
-1. Client creates an account and requests access (approved within 24 hours)
+1. Client creates an account and can immediately sign in
 2. They book a session, choose service, pick a date and package
 3. After the shoot, every photo is scored by AI — only top-quality images pass
 4. Client gets watermarked previews first, then pays to unlock full 6K/8K downloads

@@ -57,7 +57,7 @@ export async function registerAction(
       phone: parsed.data.phone,
       passwordHash: await hashPassword(parsed.data.password),
       role: isFirstUser ? "FOUNDER" : "CLIENT",
-      approvalStatus: isFirstUser ? "APPROVED" : "PENDING",
+      approvalStatus: "APPROVED",
     },
     select: { id: true, approvalStatus: true, role: true },
   });
@@ -69,7 +69,7 @@ export async function registerAction(
       decidedAt: user.approvalStatus === "APPROVED" ? new Date() : null,
       notes: isFirstUser
         ? "First registered user becomes the approved founder account."
-        : "Client registration awaiting admin approval.",
+        : "Client account automatically approved during registration.",
     },
   });
 
@@ -83,11 +83,8 @@ export async function registerAction(
     phone: parsed.data.phone,
   }).catch((err) => console.error("[messages] welcome send failed:", err));
 
-  if (user.role === "FOUNDER") {
-    redirect("/admin");
-  }
-
-  redirect("/pending-approval");
+  if (user.role === "FOUNDER") redirect("/admin");
+  redirect("/client");
 }
 
 export async function loginAction(

@@ -95,7 +95,7 @@ export async function GET(req: NextRequest) {
           name,
           email,
           role: isFirstUser ? "FOUNDER" : "CLIENT",
-          approvalStatus: isFirstUser ? "APPROVED" : "PENDING",
+          approvalStatus: "APPROVED",
         },
         select: { id: true, role: true, approvalStatus: true },
       });
@@ -108,7 +108,7 @@ export async function GET(req: NextRequest) {
           decidedAt: user.approvalStatus === "APPROVED" ? new Date() : null,
           notes: isFirstUser
             ? "First registered user becomes the approved founder account."
-            : "Google sign-in registration — awaiting admin approval.",
+            : "Client account automatically approved during Google registration.",
         },
       });
     }

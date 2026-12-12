@@ -186,15 +186,15 @@ async function notifyAll(
 // ── 1. Welcome ────────────────────────────────────────────────────────────────
 
 export async function notifyWelcome(r: Recipient): Promise<void> {
-  const subject = "Welcome to Muzuka Gilbert — Your account is pending approval";
+  const subject = "Welcome to Muzuka Gilbert — Your account is ready";
   const html = emailLayout(`
     <h2>Welcome, ${esc(r.name)}! 👋</h2>
     <p>Thank you for registering with <strong>Muzuka Gilbert</strong> — your luxury photography & videography studio.</p>
-    <p>Your account is currently <strong>pending review</strong>. We typically approve within <strong>24 hours</strong>.</p>
-    <p>You will receive another notification the moment your account is approved.</p>
+    <p>Your client account is ready. You can sign in now to explore our packages, manage bookings, and access your private galleries.</p>
+    ${ctaBtn("Sign In", `${BASE_URL}/login`)}
     <p style="margin-top:24px;font-style:italic;color:#888;">"We don't just take pictures. We create masterpieces."</p>
   `);
-  const sms = `Hi ${r.name}, welcome to Muzuka Gilbert! Your account is pending approval — you'll be notified within 24 hours. 📸`;
+  const sms = `Hi ${r.name}, welcome to Muzuka Gilbert! Your account is ready. Sign in to explore packages and manage bookings: ${BASE_URL}/login 📸`;
   await notifyAll(r, subject, html, sms);
 }
 

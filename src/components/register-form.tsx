@@ -14,7 +14,7 @@ export function RegisterForm() {
 
   return (
     <div className="space-y-4">
-      {/* Google sign-in — instant auto-approval */}
+      {/* Google sign-in — client accounts are ready to use immediately */}
       <a
         href="/api/auth/google"
         className="flex h-12 w-full items-center justify-center gap-3 rounded-lg border border-white/10 bg-white/5 text-sm font-medium text-white hover:bg-white/10 hover:border-white/20 transition"
@@ -23,7 +23,7 @@ export function RegisterForm() {
         Continue with Google
       </a>
       <p className="text-center text-xs text-emerald-400">
-        ✓ Google sign-in is instant — no approval wait
+        ✓ Create an account and start right away
       </p>
 
       <div className="flex items-center gap-3">
@@ -50,10 +50,10 @@ export function RegisterForm() {
           type="submit"
         >
           <UserCheck className="h-4 w-4" />
-          {pending ? "Creating account..." : "Request private access"}
+          {pending ? "Creating account..." : "Create account"}
         </button>
         <p className="text-center text-xs text-zinc-500">
-          Email registration requires admin approval
+          Your client account is ready as soon as you register.
         </p>
       </form>
     </div>

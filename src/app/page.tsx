@@ -271,7 +271,7 @@ function Services() {
 // ── How It Works ──────────────────────────────────────────────────────────────
 
 const steps = [
-  { num: "01", title: "Request Access", desc: "Create your private account. Our team reviews and approves access within 24 hours.", icon: ShieldCheck },
+  { num: "01", title: "Create Account", desc: "Sign up in a few moments and start managing your bookings and private media.", icon: ShieldCheck },
   { num: "02", title: "Book Your Session", desc: "Choose your service, pick a date, and select your package. Reminders sent automatically.", icon: CalendarDays },
   { num: "03", title: "AI Quality Gate", desc: "Every photo is scored by our AI across 7 dimensions. Only top-tier images pass to your gallery.", icon: Sparkles },
   { num: "04", title: "Protected Delivery", desc: "Watermarked previews first. Complete payment to unlock full 6K/8K quality downloads.", icon: Lock },

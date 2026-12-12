@@ -103,7 +103,7 @@ export async function getCurrentUser() {
     return null;
   }
 
-  return prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { id: payload.userId },
     select: {
       id: true,
@@ -117,6 +117,53 @@ export async function getCurrentUser() {
       createdAt: true,
     },
   });
+
+  // Client registration is open. Activate legacy client accounts that were
+  // left pending by the former admin-approval workflow, but do not change
+  // explicitly rejected, suspended, or deactivated accounts.
+  if (user?.role === "CLIENT" && user.approvalStatus === "PENDING") {
+    const decidedAt = new Date();
+    const changed = await prisma.$transaction(async (tx) => {
+      const result = await tx.user.updateMany({
+        where: { id: user.id, role: "CLIENT", approvalStatus: "PENDING" },
+        data: { approvalStatus: "APPROVED" },
+      });
+
+      if (result.count > 0) {
+        await tx.clientApproval.updateMany({
+          where: { clientId: user.id, status: "PENDING" },
+          data: {
+            status: "APPROVED",
+            decidedAt,
+            notes: "Automatically approved under the open client registration policy.",
+          },
+        });
+      }
+
+      return result.count;
+    });
+
+    if (changed > 0) return { ...user, approvalStatus: "APPROVED" as const };
+
+    // Another request or an administrator may have changed the account while
+    // this request was running. Return the current database state.
+    return prisma.user.findUnique({
+      where: { id: user.id },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        phone: true,
+        role: true,
+        staffRole: true,
+        approvalStatus: true,
+        isProductionManager: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  return user;
 }
 
 export async function requireUser() {

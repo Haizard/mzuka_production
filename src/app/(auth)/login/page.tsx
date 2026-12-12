@@ -26,7 +26,7 @@ export default async function LoginPage({
     <>
       <AuthCard
         footerHref="/register"
-        footerLabel="Request access"
+        footerLabel="Create account"
         footerText="No private account yet?"
         subtitle="Sign in to manage bookings, protected galleries, payments, and final delivery."
         title="Sign in"

@@ -21,7 +21,7 @@ export default async function RegisterPage() {
         footerHref="/login"
         footerLabel="Sign in"
         footerText="Already have an account?"
-        subtitle="Use Google for instant access, or register with email for admin-reviewed access."
+        subtitle="Create an account with Google or email and get started right away."
         title="Get started"
       >
         <RegisterForm />
