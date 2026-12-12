@@ -33,7 +33,7 @@ const ALL_NAV: Array<{
   { ...ADMIN_NAV_ITEMS[31], icon: Clapperboard },
   { ...ADMIN_NAV_ITEMS[32], icon: Megaphone },
   { ...ADMIN_NAV_ITEMS[33], icon: Send },
-  { ...ADMIN_NAV_ITEMS[34], icon: Settings },
+  { ...ADMIN_NAV_ITEMS[35], icon: Settings },
   { ...ADMIN_NAV_ITEMS[6],  icon: CalendarRange },
   { ...ADMIN_NAV_ITEMS[7],  icon: Truck },
   { ...ADMIN_NAV_ITEMS[8],  icon: DollarSign },
