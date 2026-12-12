@@ -117,6 +117,18 @@ export default function AiFilmStudioClient() {
   };
 
   const createProject = async () => {
+    if (form.title.trim().length < 2) {
+      setError("Add a working title with at least 2 characters.");
+      return;
+    }
+    if (form.premise.trim().length < 30) {
+      setError(`Add a premise with at least 30 characters (${form.premise.trim().length}/30 so far).`);
+      return;
+    }
+    if (form.creativeBrief.trim().length < 20) {
+      setError(`Add a creative brief with at least 20 characters (${form.creativeBrief.trim().length}/20 so far).`);
+      return;
+    }
     setBusy("create"); setError(null); setNotice(null);
     try {
       const result = await createAiFilmProjectAction(form);
@@ -149,16 +161,16 @@ export default function AiFilmStudioClient() {
         <aside className="space-y-5">
           <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">
             <h2 className="font-medium text-white">Start a film project</h2>
-            <label className="block text-xs text-zinc-400">Working title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={160} /></label>
-            <label className="block text-xs text-zinc-400">Premise<textarea value={form.premise} onChange={(event) => setForm({ ...form, premise: event.target.value })} className="mt-1 min-h-24 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={4000} placeholder="Who is the story about, what do they want, and what stands in their way?" /></label>
+            <label className="block text-xs text-zinc-400">Working title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" minLength={2} maxLength={160} aria-invalid={form.title.trim().length > 0 && form.title.trim().length < 2} /></label>
+            <label className="block text-xs text-zinc-400">Premise<textarea value={form.premise} onChange={(event) => setForm({ ...form, premise: event.target.value })} className="mt-1 min-h-24 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" minLength={30} maxLength={4000} aria-invalid={form.premise.trim().length > 0 && form.premise.trim().length < 30} placeholder="Who is the story about, what do they want, and what stands in their way?" /><span className="mt-1 block text-[11px] text-zinc-500">At least 30 characters · {form.premise.trim().length}/30</span></label>
             <label className="block text-xs text-zinc-400">Genre / tone<input value={form.genre} onChange={(event) => setForm({ ...form, genre: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={100} /></label>
-            <label className="block text-xs text-zinc-400">Creative brief<textarea value={form.creativeBrief} onChange={(event) => setForm({ ...form, creativeBrief: event.target.value })} className="mt-1 min-h-20 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={4000} placeholder="Visual style, audience, rating, language, themes, production constraints…" /></label>
+            <label className="block text-xs text-zinc-400">Creative brief<textarea value={form.creativeBrief} onChange={(event) => setForm({ ...form, creativeBrief: event.target.value })} className="mt-1 min-h-20 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" minLength={20} maxLength={4000} aria-invalid={form.creativeBrief.trim().length > 0 && form.creativeBrief.trim().length < 20} placeholder="Visual style, audience, rating, language, themes, production constraints…" /><span className="mt-1 block text-[11px] text-zinc-500">At least 20 characters · {form.creativeBrief.trim().length}/20</span></label>
             <div className="grid grid-cols-2 gap-3">
               <label className="text-xs text-zinc-400">Film minutes<input type="number" min={30} max={180} step={5} value={form.targetRuntimeMinutes} onChange={(event) => setForm({ ...form, targetRuntimeMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" /></label>
               <label className="text-xs text-zinc-400">Minutes per episode<select value={form.episodeTargetMinutes} onChange={(event) => setForm({ ...form, episodeTargetMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white">{[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}</select></label>
             </div>
             <p className="text-[11px] text-zinc-500">A {form.targetRuntimeMinutes}-minute film at {form.episodeTargetMinutes} minutes per episode plans about {Math.ceil(form.targetRuntimeMinutes / form.episodeTargetMinutes)} episodes.</p>
-            <button type="button" onClick={() => void createProject()} disabled={busy !== null || form.title.trim().length < 2 || form.premise.trim().length < 30 || form.creativeBrief.trim().length < 20} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2.5 text-sm font-semibold text-black disabled:opacity-40"><Plus className="h-4 w-4" />{busy === "create" ? "Creating…" : "Create film project"}</button>
+            <button type="button" onClick={() => void createProject()} disabled={busy !== null} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-3 py-2.5 text-sm font-semibold text-black disabled:opacity-40"><Plus className="h-4 w-4" />{busy === "create" ? "Creating…" : "Create film project"}</button>
           </section>
 
           <section className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/60 p-4">

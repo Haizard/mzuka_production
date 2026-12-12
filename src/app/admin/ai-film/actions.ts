@@ -13,6 +13,7 @@ import {
   buildAiFilmSceneShotPrompt,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 
@@ -118,7 +119,6 @@ export async function createAiFilmProjectAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = CreateProjectSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the film project details." };
-  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Set GEMINI_API_KEY to develop the film with Gemini." };
   const project = await prisma.aiFilmProject.create({
     data: { ...parsed.data, createdById: user.id },
     select: { id: true },
@@ -128,6 +128,7 @@ export async function createAiFilmProjectAction(input: unknown) {
 
 export async function developAiFilmStoryAction(projectIdInput: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
+  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Film project saved. Set GEMINI_API_KEY before developing its story bible." };
   const projectId = z.string().cuid().safeParse(projectIdInput);
   if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
   const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id } });
@@ -147,7 +148,7 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
       prompt,
       { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json" },
     );
-    const story = AiFilmStoryBibleSchema.parse(extractAiFilmJson(raw));
+    const story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(raw)));
     const expectedEpisodes = Math.ceil(project.targetRuntimeMinutes / project.episodeTargetMinutes);
     if (story.episodes.length !== expectedEpisodes || story.episodes.some((episode, index) => episode.episodeNumber !== index + 1)) {
       throw new Error(`The story plan must contain exactly ${expectedEpisodes} episodes numbered from 1.`);
@@ -201,7 +202,9 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
     });
     return { success: true as const };
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not develop the film story.";
+    const message = error instanceof z.ZodError
+      ? "Gemini returned an incomplete story outline. The app attempted to normalize its response, but required story details are still missing. Retry story development; if it repeats, shorten the creative brief or try again later."
+      : error instanceof Error ? error.message : "Could not develop the film story.";
     await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
     return { success: false as const, error: message };
   }

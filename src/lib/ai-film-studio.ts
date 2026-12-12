@@ -87,6 +87,57 @@ export function extractAiFilmJson(value: string): unknown {
   }
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function asString(value: unknown, fallback = "") {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return fallback;
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+/** Repairs common Gemini wrappers and episode beat names into our persisted story bible shape. */
+export function normalizeAiFilmStoryBible(value: unknown): unknown {
+  const outer = asRecord(value);
+  if (!outer) return value;
+  const nested = asRecord(outer.storyBible);
+  const source = nested ?? outer;
+  const episodes = Array.isArray(outer.episodes)
+    ? outer.episodes
+    : Array.isArray(source.episodes) ? source.episodes : [];
+
+  return {
+    logline: source.logline ?? outer.logline,
+    themes: source.themes ?? outer.themes,
+    worldRules: source.worldRules ?? outer.worldRules,
+    visualLanguage: source.visualLanguage ?? outer.visualLanguage,
+    audioLanguage: source.audioLanguage ?? outer.audioLanguage,
+    characters: source.characters ?? outer.characters,
+    locations: source.locations ?? outer.locations,
+    episodes: episodes.map((value, index) => {
+      const episode = asRecord(value) ?? {};
+      const summary = asString(episode.summary ?? episode.synopsis);
+      const dramaticTurn = asString(episode.dramaticTurn ?? episode.middle, summary);
+      const compellingEnding = asString(episode.compellingEnding ?? episode.ending, dramaticTurn || summary);
+      return {
+        episodeNumber: episode.episodeNumber ?? index + 1,
+        title: episode.title,
+        synopsis: episode.synopsis ?? episode.summary,
+        beginning: episode.beginning ?? episode.setup ?? summary,
+        middle: episode.middle ?? episode.dramaticTurn ?? summary,
+        ending: episode.ending ?? episode.compellingEnding ?? episode.dramaticTurn ?? summary,
+        continuityStart: asString(episode.continuityStart ?? episode.continuityIn, "Opening story state"),
+        continuityEnd: asString(episode.continuityEnd ?? episode.continuityOut, "Closing story state"),
+        characterNames: episode.characterNames ?? [],
+        locationNames: episode.locationNames ?? [],
+      };
+    }),
+  };
+}
+
 export function buildAiFilmStoryPrompt(input: {
   title: string;
   premise: string;
@@ -98,7 +149,9 @@ export function buildAiFilmStoryPrompt(input: {
   const episodeCount = Math.ceil(input.targetRuntimeMinutes / input.episodeTargetMinutes);
   return [
     "You are a showrunner developing a producible AI-generated cinematic film series.",
-    "Return JSON only. Plan the entire feature as episodes of 5 to 15 minutes. Episode count must match ceil(total runtime / target episode minutes). Episode lengths will be balanced by the production planner so the episode runtimes exactly add up to the requested film runtime.",
+    "Return one JSON object only. Do not wrap it in a storyBible, project, or other object. Do not include title, premise, genre, runtime, or any keys outside this exact contract:",
+    '{"logline":"string","themes":["string"],"worldRules":["string"],"visualLanguage":"string","audioLanguage":"string","characters":[{"name":"string","role":"string","storyDescription":"string","visualDescription":"string","voiceDescription":"string","arc":["string"],"continuityState":{"age":"string","wardrobe":"string","physicalTraits":["string"],"relationships":["string"],"secrets":["string"]}}],"locations":[{"name":"string","description":"string","visualDescription":"string","continuityState":{"geography":"string","lighting":"string","persistentDetails":["string"]}}],"episodes":[{"episodeNumber":1,"title":"string","synopsis":"string","beginning":"string","middle":"string","ending":"string","continuityStart":"string snapshot of time, place, injuries, costume, props, emotions, knowledge, and open threads","continuityEnd":"string snapshot of the same state categories","characterNames":["exact character name"],"locationNames":["exact location name"]}]}',
+    "Plan the entire feature as episodes of 5 to 15 minutes. Episode count must match ceil(total runtime / target episode minutes). Episode lengths will be balanced by the production planner so the episode runtimes exactly add up to the requested film runtime.",
     "Build a coherent dramatic arc with setup, escalation, reversals, climax, and resolution; each episode must have an internal dramatic turn and a compelling ending that advances the larger film.",
     "Create a durable story bible: character psychology and arcs, stable visual identity, wardrobe by story state, world rules, recurring locations, visual language, and sound language.",
     "Make every episode's continuityStart and continuityEnd concrete state snapshots: time, place, injuries, costume, props, emotional state, knowledge, and unresolved story threads. Later episodes must continue from the prior ending and may not reset these facts.",
