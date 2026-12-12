@@ -10,7 +10,7 @@ import { Prisma } from "@prisma/client";
 import sharp from "sharp";
 import { z } from "zod";
 import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
-import { deleteR2Object, downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
+import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
 import {
   generateGeminiText,
