@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, ArrowUpRight, CalendarClock, Check, CheckCircle2, ChevronDown, Clock3, Film, Instagram, LoaderCircle, Play, Send, ShieldCheck, Sparkles, Trash2, UploadCloud, Youtube } from "lucide-react";
+import { AlertCircle, ArrowUpRight, CalendarClock, Camera, Check, CheckCircle2, ChevronDown, Clock3, Film, LoaderCircle, Play, Send, ShieldCheck, Sparkles, Trash2, UploadCloud, Video } from "lucide-react";
 import { cancelSocialPublishingJobAction, createSocialPublishingJobsAction, disconnectSocialAccountAction } from "./actions";
 
 type Platform = "TIKTOK" | "INSTAGRAM" | "YOUTUBE";
@@ -14,7 +14,7 @@ type Data = {
 };
 
 const labels: Record<Platform, string> = { TIKTOK: "TikTok", INSTAGRAM: "Instagram", YOUTUBE: "YouTube" };
-const icons = { TIKTOK: Film, INSTAGRAM: Instagram, YOUTUBE: Youtube };
+const icons = { TIKTOK: Film, INSTAGRAM: Camera, YOUTUBE: Video };
 const accents: Record<Platform, string> = { TIKTOK: "from-cyan-300/15 to-rose-300/10", INSTAGRAM: "from-fuchsia-400/20 to-amber-300/10", YOUTUBE: "from-red-400/20 to-orange-300/10" };
 const platformFields: Record<Platform, string[]> = { TIKTOK: ["privacyLevel", "allowComments", "allowDuet", "allowStitch"], INSTAGRAM: ["shareToFeed"], YOUTUBE: ["privacyStatus", "categoryId", "madeForKids"] };
 
