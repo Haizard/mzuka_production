@@ -1,11 +1,9 @@
-import fs from "fs";
-import path from "path";
 import Image from "next/image";
 import Link from "next/link";
 import {
   Camera, ShieldCheck, Download,
   Star, CalendarDays, CheckCircle2, ArrowRight, Play,
-  Mail, Phone, MapPin, Globe, Share2, GalleryHorizontalEnd,
+  Mail, Phone, MapPin, Globe, Share2, GalleryHorizontalEnd, Sparkles, Lock,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { SupportChat } from "@/components/support-chat";
@@ -273,41 +271,68 @@ function Services() {
 // ── How It Works ──────────────────────────────────────────────────────────────
 
 const steps = [
-  { num: "01", title: "Request Access", desc: "Create your private account. Our team reviews and approves access within 24 hours." },
-  { num: "02", title: "Book Your Session", desc: "Choose your service, pick a date, and select your package. Reminders sent automatically." },
-  { num: "03", title: "AI Quality Gate", desc: "Every photo is scored by our AI across 7 dimensions. Only top-tier images pass to your gallery." },
-  { num: "04", title: "Protected Delivery", desc: "Watermarked previews first. Complete payment to unlock full 6K/8K quality downloads." },
+  { num: "01", title: "Request Access", desc: "Create your private account. Our team reviews and approves access within 24 hours.", icon: ShieldCheck },
+  { num: "02", title: "Book Your Session", desc: "Choose your service, pick a date, and select your package. Reminders sent automatically.", icon: CalendarDays },
+  { num: "03", title: "AI Quality Gate", desc: "Every photo is scored by our AI across 7 dimensions. Only top-tier images pass to your gallery.", icon: Sparkles },
+  { num: "04", title: "Protected Delivery", desc: "Watermarked previews first. Complete payment to unlock full 6K/8K quality downloads.", icon: Lock },
 ];
 
 function HowItWorks() {
   return (
-    <section id="how" className="py-24 px-4 sm:px-6 lg:px-8 bg-[var(--surface)]">
-      <div className="mx-auto max-w-7xl">
-        <div className="text-center mb-16">
-          <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">The Process</p>
-          <h2 className="text-4xl sm:text-5xl font-bold text-white">How It Works</h2>
-          <p className="mt-4 text-zinc-400 text-lg max-w-xl mx-auto">
-            From booking to delivery — a seamless, private, and fully controlled experience.
+    <section id="how" className="relative overflow-hidden py-28 px-4 sm:px-6 lg:px-8">
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_0%,rgba(212,175,55,0.10),transparent_55%)]" />
+      <div className="pointer-events-none absolute -left-32 top-1/3 h-72 w-72 rounded-full bg-[var(--deep-red)]/20 blur-3xl" />
+
+      <div className="relative mx-auto max-w-7xl">
+        <div className="mb-20 text-center">
+          <div className="mb-5 flex items-center justify-center gap-3">
+            <span className="h-px w-10 bg-gradient-to-r from-transparent to-[var(--gold)]" />
+            <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gold)]">The Process</p>
+            <span className="h-px w-10 bg-gradient-to-l from-transparent to-[var(--gold)]" />
+          </div>
+          <h2 className="font-serif text-4xl italic text-white sm:text-6xl">How It Works</h2>
+          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-zinc-400 sm:text-lg">
+            From the first request to the final protected download — every step is designed to keep your story private, flawless, and entirely yours.
           </p>
         </div>
 
-        <div className="grid gap-8 grid-cols-2 lg:grid-cols-4">
-          {steps.map((step, i) => (
-            <div key={step.num} className="relative">
-              {/* Connector line */}
-              {i < steps.length - 1 && (
-                <div className="hidden lg:block absolute top-8 left-full w-8 h-px bg-gradient-to-r from-[var(--gold)]/40 to-transparent z-10" />
-              )}
-              <div className="relative">
-                <div className="text-5xl font-black text-[var(--gold)]/15 mb-4 leading-none">{step.num}</div>
-                <div className="w-14 h-14 rounded-2xl bg-[var(--gold)] flex items-center justify-center mb-5 text-black font-bold text-lg">
-                  {parseInt(step.num)}
-                </div>
-                <h3 className="text-lg font-bold text-white mb-2">{step.title}</h3>
-                <p className="text-sm text-zinc-400 leading-relaxed">{step.desc}</p>
-              </div>
-            </div>
-          ))}
+        <div className="relative">
+          <div className="pointer-events-none absolute left-0 right-0 top-9 hidden h-px bg-gradient-to-r from-transparent via-[var(--gold)]/45 to-transparent lg:block" />
+
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+            {steps.map((step) => {
+              const Icon = step.icon;
+              return (
+                <article
+                  key={step.num}
+                  className="group relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-b from-white/[0.06] to-white/[0.01] p-6 backdrop-blur-sm transition-all duration-500 hover:-translate-y-1 hover:border-[var(--gold)]/40 hover:shadow-[0_20px_60px_-30px_rgba(212,175,55,0.45)] sm:p-7"
+                >
+                  <div className="pointer-events-none absolute inset-0 rounded-3xl bg-[radial-gradient(circle_at_top_left,rgba(212,175,55,0.10),transparent_55%)] opacity-0 transition-opacity duration-500 group-hover:opacity-100" />
+
+                  <div className="relative flex items-center justify-between">
+                    <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-[var(--gold)]/40 bg-black/60 text-[var(--gold)] shadow-[0_0_30px_-10px_rgba(212,175,55,0.6)] transition-transform duration-500 group-hover:scale-110">
+                      <Icon className="h-7 w-7" strokeWidth={1.5} />
+                    </div>
+                    <span className="font-serif text-4xl italic text-[var(--gold)]/25">{step.num}</span>
+                  </div>
+
+                  <div className="relative mt-8">
+                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.3em] text-[var(--gold)]/70">Step {step.num}</p>
+                    <h3 className="font-serif text-2xl text-white">{step.title}</h3>
+                    <p className="mt-3 text-sm leading-relaxed text-zinc-400">{step.desc}</p>
+                  </div>
+
+                  <div className="relative mt-6 flex items-center gap-2 text-xs font-medium text-zinc-500 transition-colors group-hover:text-[var(--gold)]">
+                    <span className="h-px w-6 bg-current" />
+                    {step.num === "04" ? "Your gallery awaits" : "Next step"}
+                    <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          <p className="mt-10 text-center text-xs uppercase tracking-[0.3em] text-zinc-600">Private · Seamless · Fully controlled</p>
         </div>
       </div>
     </section>
@@ -388,24 +413,40 @@ function Gallery() {
 // ── Client Gallery Section ─────────────────────────────────────────────────
 
 function getGalleryCategoryData() {
-  const categories = ["Wedding", "Portrait", "Family", "Seniors", "Events", "Adventure", "Commercial", "Sports"];
-  return categories.map((name) => {
-    const imagesDir = path.join(process.cwd(), "src", "images");
-    const dirFolders = fs.existsSync(imagesDir) ? fs.readdirSync(imagesDir) : [];
-
-    // Find folder case-insensitively and trim stray whitespace/newlines
-    const desired = name.toLowerCase().trim();
-    const matchedFolder = dirFolders.find((f) => f && f.toString().trim().toLowerCase() === desired);
-    const folder = matchedFolder ? matchedFolder.toString() : name === "Wedding" ? "wedding" : name.toLowerCase();
-
-    const folderPath = path.join(imagesDir, folder);
-    const imageFiles = fs.existsSync(folderPath)
-      ? fs.readdirSync(folderPath).filter((file) => typeof file === "string" && file.length > 0 && /\.(jpe?g|png|webp|avif)$/i.test(file)).sort()
-      : [];
-
-    const images = imageFiles.map((file) => ({ filename: file, alt: `${name} sample photo` }));
-    return { name, folder, images };
-  });
+  return [
+    { name: "Wedding", images: [
+      { src: "/images/categories/wedding/wedding-01.jpg", alt: "Newlyweds celebrating together outdoors" },
+      { src: "/images/categories/wedding/wedding-02.jpg", alt: "Bride and groom sharing a wedding-day moment" },
+    ] },
+    { name: "Portrait", images: [
+      { src: "/images/categories/portrait/portrait-01.jpg", alt: "Studio-style individual portrait" },
+      { src: "/images/categories/portrait/portrait-02.jpg", alt: "Natural-light portrait session" },
+    ] },
+    { name: "Family", images: [
+      { src: "/images/categories/family/family-01.jpg", alt: "Family portrait celebrating togetherness" },
+      { src: "/images/categories/family/family-02.jpg", alt: "Multigenerational family gathered together" },
+    ] },
+    { name: "Seniors", images: [
+      { src: "/images/categories/seniors/seniors-01.jpg", alt: "Senior portrait in soft natural light" },
+      { src: "/images/categories/seniors/seniors-02.jpg", alt: "Classic portrait of an older adult" },
+    ] },
+    { name: "Events", images: [
+      { src: "/images/categories/events/events-01.jpg", alt: "Live event with a crowd enjoying the show" },
+      { src: "/images/categories/events/events-02.jpg", alt: "Performers on stage at a live event" },
+    ] },
+    { name: "Adventure", images: [
+      { src: "/images/categories/adventure/adventure-01.jpg", alt: "Hiker exploring a mountain trail" },
+      { src: "/images/categories/adventure/adventure-02.jpg", alt: "Hikers crossing a dramatic mountain landscape" },
+    ] },
+    { name: "Commercial", images: [
+      { src: "/images/categories/commercial/commercial-01.jpg", alt: "Creative team setting up a product shoot" },
+      { src: "/images/categories/commercial/commercial-02.jpg", alt: "Commercial photography production in progress" },
+    ] },
+    { name: "Sports", images: [
+      { src: "/images/categories/sports/sports-01.jpg", alt: "Football players competing on the pitch" },
+      { src: "/images/categories/sports/sports-02.jpg", alt: "Athlete in action during a football match" },
+    ] },
+  ];
 }
 
 function GalleryCategoriesSection() {
@@ -523,11 +564,20 @@ const testimonials = [
 
 function Testimonials() {
   return (
-    <section className="py-24 px-4 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-7xl">
-        <div className="text-center mb-16">
-          <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Client Stories</p>
-          <h2 className="text-4xl sm:text-5xl font-bold text-white">What Our Clients Say</h2>
+    <section id="testimonials" className="relative overflow-hidden py-28 px-4 sm:px-6 lg:px-8">
+      <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,transparent,rgba(74,15,24,0.16),transparent)]" />
+
+      <div className="relative mx-auto max-w-7xl">
+        <div className="mb-16 text-center">
+          <div className="mb-5 flex items-center justify-center gap-3">
+            <span className="h-px w-10 bg-gradient-to-r from-transparent to-[var(--gold)]" />
+            <p className="text-xs font-semibold uppercase tracking-[0.35em] text-[var(--gold)]">Client Stories</p>
+            <span className="h-px w-10 bg-gradient-to-l from-transparent to-[var(--gold)]" />
+          </div>
+          <h2 className="font-serif text-4xl italic text-white sm:text-6xl">What Our Clients Say</h2>
+          <p className="mx-auto mt-5 max-w-xl text-base leading-relaxed text-zinc-400">
+            Every story is private. Every memory is protected. Here is what that feels like.
+          </p>
         </div>
 
         <TestimonialsCarousel testimonials={testimonials} />

@@ -1,16 +1,16 @@
 "use client";
 
+import Image from "next/image";
 import { useState, useEffect } from "react";
 import type { ReactNode } from "react";
 
 type CategoryImage = {
-  filename: string;
+  src: string;
   alt: string;
 };
 
 type CategoryGallery = {
   name: string;
-  folder: string;
   images: CategoryImage[];
 };
 
@@ -36,10 +36,10 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
     <section className="py-24 px-4 sm:px-6 lg:px-8 bg-[var(--surface)]">
       <div className="mx-auto max-w-7xl">
         <div className="text-center mb-12">
-          <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Client Galleries</p>
+          <p className="text-xs uppercase tracking-[0.3em] text-[var(--gold)] mb-3">Photography Categories</p>
           <h2 className="text-4xl sm:text-5xl font-bold text-white">Browse by category</h2>
           <p className="mt-4 text-zinc-400 text-lg max-w-2xl mx-auto">
-            Click a category to preview the actual gallery imagery for that collection.
+            Explore sample photography for each collection. These previews are illustrative, not client galleries.
           </p>
         </div>
 
@@ -72,9 +72,9 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
             </div>
 
             <div className="rounded-3xl border border-white/10 bg-black/40 p-6">
-              <p className="text-sm uppercase tracking-[0.3em] text-[var(--gold)] mb-4">Featured gallery</p>
+              <p className="text-sm uppercase tracking-[0.3em] text-[var(--gold)] mb-4">Sample preview</p>
               <p className="text-zinc-300 text-base leading-relaxed">
-                Selected category previews come directly from the matching folder in the project image library.
+                Each collection includes sample photography to show the style and moments we capture.
               </p>
             </div>
           </div>
@@ -87,19 +87,23 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
                     <div className="grid grid-cols-2 gap-2">
                       {activeCategory.images[0] && (
                         <div className="relative col-span-2 aspect-[4/3] overflow-hidden rounded-3xl bg-zinc-900">
-                          <img
-                            src={`/api/gallery-image?category=${encodeURIComponent(activeCategory.name)}&file=${encodeURIComponent(activeCategory.images[0].filename)}`}
+                          <Image
+                            src={activeCategory.images[0].src}
                             alt={activeCategory.images[0].alt}
-                            className="h-full w-full object-cover"
+                            fill
+                            sizes="(max-width: 639px) 86vw, (max-width: 1023px) 44vw, 30vw"
+                            className="h-full w-full object-contain"
                           />
                         </div>
                       )}
                       {activeCategory.images.slice(1, 4).map((image) => (
-                        <div key={image.filename} className="relative aspect-[4/3] overflow-hidden rounded-3xl bg-zinc-900">
-                          <img
-                            src={`/api/gallery-image?category=${encodeURIComponent(activeCategory.name)}&file=${encodeURIComponent(image.filename)}`}
+                        <div key={image.src} className="relative aspect-[4/3] overflow-hidden rounded-3xl bg-zinc-900">
+                          <Image
+                            src={image.src}
                             alt={image.alt}
-                            className="h-full w-full object-cover"
+                            fill
+                            sizes="(max-width: 639px) 42vw, (max-width: 1023px) 44vw, 30vw"
+                            className="h-full w-full object-contain"
                           />
                         </div>
                       ))}
@@ -107,11 +111,13 @@ export function CategoryGalleryPreview({ categories }: CategoryGalleryPreviewPro
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       {activeCategory.images.slice(0, 4).map((image) => (
-                        <div key={image.filename} className="relative aspect-[4/3] overflow-hidden rounded-3xl bg-zinc-900">
-                          <img
-                            src={`/api/gallery-image?category=${encodeURIComponent(activeCategory.name)}&file=${encodeURIComponent(image.filename)}`}
+                        <div key={image.src} className="relative aspect-[4/3] overflow-hidden rounded-3xl bg-zinc-900">
+                          <Image
+                            src={image.src}
                             alt={image.alt}
-                            className="h-full w-full object-cover"
+                            fill
+                            sizes="(max-width: 639px) 42vw, (max-width: 1023px) 44vw, 30vw"
+                            className="h-full w-full object-contain"
                           />
                         </div>
                       ))}

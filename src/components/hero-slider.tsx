@@ -52,12 +52,19 @@ export function HeroSlider({ intervalMs = 6500 }: { intervalMs?: number }) {
         >
           <Image
             src={slide.src}
+            alt=""
+            fill
+            sizes="100vw"
+            aria-hidden="true"
+            className="scale-110 object-cover object-center opacity-35 blur-2xl"
+          />
+          <Image
+            src={slide.src}
             alt={slide.alt}
             fill
             priority={index === 0}
             sizes="100vw"
-            className="object-cover object-center scale-105"
-            style={{ transform: "scale(1.05)" }}
+            className="object-contain object-center"
           />
         </div>
       ))}
