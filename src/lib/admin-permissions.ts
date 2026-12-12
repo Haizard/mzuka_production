@@ -38,6 +38,7 @@ export const ADMIN_NAV_ITEMS = [
   { href: "/admin/finance/contracts",   label: "Contracts",    roles: ["ADMIN"] },
   { href: "/admin/payroll",             label: "Payroll",      roles: ["ADMIN", "HUMAN_RESOURCE"] },
   { href: "/admin/ai",                  label: "AI Assistant", roles: ["ADMIN", "PRODUCTION_MANAGER", "VIDEO_EDITOR"] },
+  { href: "/admin/ai-image",            label: "AI Image Studio", roles: ["ADMIN", "PRODUCTION_MANAGER", "PHOTOGRAPHER", "VIDEO_EDITOR", "EDITOR"] },
   { href: "/admin/analytics",           label: "Analytics",    roles: ["ADMIN", "HUMAN_RESOURCE"] },
   { href: "/admin/media-library",       label: "Media Library",roles: ["ADMIN", "PHOTOGRAPHER", "VIDEO_EDITOR", "EDITOR"] },
   { href: "/admin/reports",             label: "Reports",      roles: ["ADMIN", "HUMAN_RESOURCE"] },

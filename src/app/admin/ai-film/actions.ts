@@ -93,26 +93,43 @@ export async function listAiFilmProjectsAction() {
 
 export async function listAiFilmReferencePhotosAction() {
   const user = await requireAdminAccess("/admin/ai-film");
-  return prisma.mediaAsset.findMany({
-    where: { kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } },
-    orderBy: { createdAt: "desc" },
-    take: 150,
-    select: { id: true, filename: true, mimeType: true },
-  });
+  const [photos, images] = await Promise.all([
+    prisma.mediaAsset.findMany({ where: { kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, orderBy: { createdAt: "desc" }, take: 150, select: { id: true, filename: true, mimeType: true } }),
+    prisma.aiImageAsset.findMany({ where: { createdById: user.id }, orderBy: { createdAt: "desc" }, take: 150, select: { id: true, filename: true, mimeType: true } }),
+  ]);
+  return [...photos, ...images.map((image) => ({ ...image, id: `aiimage:${image.id}` }))];
 }
 
 export async function setAiFilmCharacterReferenceAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid(), assetId: z.string().cuid().nullable() }).safeParse(input);
+  const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid(), assetId: z.string().max(100).nullable() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid character reference photo." };
   const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { id: true } });
   if (!character) return { success: false as const, error: "Character not found in this film project." };
   if (parsed.data.assetId) {
-    const asset = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.assetId, kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, select: { id: true } });
-    if (!asset) return { success: false as const, error: "Reference photos must be JPEG, PNG, or WebP files uploaded by you." };
+    if (parsed.data.assetId.startsWith("aiimage:")) {
+      const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId.slice(8), createdById: user.id }, select: { id: true } });
+      if (!asset) return { success: false as const, error: "The generated reference image is no longer available." };
+    } else {
+      const asset = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.assetId, kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, select: { id: true } });
+      if (!asset) return { success: false as const, error: "Reference photos must be JPEG, PNG, or WebP files uploaded by you." };
+    }
   }
   await prisma.aiFilmCharacter.update({ where: { id: character.id }, data: { referenceAssetIds: parsed.data.assetId ? [parsed.data.assetId] : [] } });
   return { success: true as const };
+}
+
+export async function queueAiFilmCharacterPortraitAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid film character." };
+  if (!process.env.GEMINI_API_KEY?.trim()) return { success: false as const, error: "Set GEMINI_API_KEY to generate character images." };
+  const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true } });
+  if (!character) return { success: false as const, error: "Character not found in this film project." };
+  const visualContinuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 1200) : "";
+  const prompt = `Create a photorealistic cinematic character reference portrait for a film. Character: ${character.name}. Role: ${character.role ?? "supporting character"}. Visual design: ${character.visualDescription}. Continuity details: ${visualContinuity || "keep the design grounded and distinctive"}. Use a clean neutral background, full face visible, head and shoulders framing, natural skin texture, professional film character casting reference, no text or logos. Keep the identity and costume details clear for later image-to-video reference.`;
+  const result = await prisma.aiImageJob.create({ data: { createdById: user.id, prompt, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3", filmProjectId: parsed.data.projectId, characterId: parsed.data.characterId }, select: { id: true } });
+  return { success: true as const, jobId: result.id };
 }
 
 export async function createAiFilmProjectAction(input: unknown) {
@@ -354,8 +371,13 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
   const characters = characterIds.length ? await prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds }, projectId: shot.scene.episode.projectId }, select: { referenceAssetIds: true } }) : [];
   const referenceAssetIds = [...new Set(characters.flatMap((character) => Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.filter((id): id is string => typeof id === "string") : []))].slice(0, 6);
   if (referenceAssetIds.length) {
-    const available = await prisma.mediaAsset.count({ where: { id: { in: referenceAssetIds }, kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } } });
-    if (available !== referenceAssetIds.length) return { success: false as const, error: "A selected character reference photo is no longer available. Rebind the photo and try again." };
+    const generatedIds = referenceAssetIds.filter((id) => id.startsWith("aiimage:")).map((id) => id.slice(8));
+    const mediaIds = referenceAssetIds.filter((id) => !id.startsWith("aiimage:"));
+    const [availableMedia, availableGenerated] = await Promise.all([
+      mediaIds.length ? prisma.mediaAsset.count({ where: { id: { in: mediaIds }, kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } } }) : 0,
+      generatedIds.length ? prisma.aiImageAsset.count({ where: { id: { in: generatedIds }, createdById: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } } }) : 0,
+    ]);
+    if (availableMedia !== mediaIds.length || availableGenerated !== generatedIds.length) return { success: false as const, error: "A selected character reference photo is no longer available. Rebind the photo and try again." };
   }
   const result = await prisma.$transaction(async (tx) => {
     const current = await tx.aiFilmShot.updateMany({ where: { id: shot.id, status: shot.status }, data: { status: "QUEUED" } });

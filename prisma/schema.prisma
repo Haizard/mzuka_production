@@ -173,6 +173,19 @@ enum AiFilmProductionJobStatus {
   CANCELLED
 }
 
+enum AiImageJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AiImageJobMode {
+  GENERATE
+  EDIT
+}
+
 enum AuditAction {
   LOGIN
   CLIENT_APPROVED
@@ -256,6 +269,8 @@ model User {
   aiFilmProjects            AiFilmProject[]         @relation("AiFilmProjectCreator")
   aiFilmProductionJobs      AiFilmProductionJob[]   @relation("AiFilmJobCreator")
   aiFilmSoundtracks         AiFilmSoundtrack[]      @relation("AiFilmSoundtrackCreator")
+  aiImageJobs               AiImageJob[]            @relation("AiImageJobCreator")
+  aiImageAssets             AiImageAsset[]          @relation("AiImageAssetCreator")
   longFormEditProjects      LongFormEditProject[]   @relation("LongFormEditProjectCreator")
   longFormUploads           LongFormUpload[]
   socialVideoCampaigns      SocialVideoCampaign[]   @relation("SocialVideoCampaignCreator")
@@ -558,6 +573,7 @@ model MediaAsset {
   longFormSectionOutputs    LongFormEditSection[] @relation("LongFormSectionOutput")
   uploadedByStaffId         String?
   uploadedBy                User?                 @relation("UploadedByStaff", fields: [uploadedByStaffId], references: [id], onDelete: SetNull)
+  aiImageSourceJobs         AiImageJob[]
 }
 
 model VideoEditJob {
@@ -668,6 +684,7 @@ model AiFilmProject {
   locations                  AiFilmLocation[]
   soundtracks                AiFilmSoundtrack[]
   productionJobs             AiFilmProductionJob[]
+  aiImageJobs                AiImageJob[]
 
   @@index([createdById, createdAt])
   @@index([status, updatedAt])
@@ -743,6 +760,7 @@ model AiFilmCharacter {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  aiImageJobs       AiImageJob[]
 
   @@unique([projectId, name])
   @@index([projectId])
@@ -762,6 +780,52 @@ model AiFilmLocation {
 
   @@unique([projectId, name])
   @@index([projectId])
+}
+
+model AiImageJob {
+  id                   String          @id @default(cuid())
+  createdById          String
+  mode                 AiImageJobMode  @default(GENERATE)
+  status               AiImageJobStatus @default(QUEUED)
+  prompt               String          @db.Text
+  modelId              String
+  sourceMediaAssetId   String?
+  sourceAiImageAssetId String?
+  filmProjectId        String?
+  characterId          String?
+  error                String?         @db.Text
+  attempts             Int             @default(0)
+  maxAttempts          Int             @default(3)
+  startedAt            DateTime?
+  finishedAt           DateTime?
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  createdBy            User            @relation("AiImageJobCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  sourceMediaAsset     MediaAsset?     @relation(fields: [sourceMediaAssetId], references: [id], onDelete: SetNull)
+  sourceAiImageAsset   AiImageAsset?   @relation("AiImageEditSource", fields: [sourceAiImageAssetId], references: [id], onDelete: SetNull)
+  filmProject          AiFilmProject?  @relation(fields: [filmProjectId], references: [id], onDelete: Cascade)
+  character            AiFilmCharacter? @relation(fields: [characterId], references: [id], onDelete: SetNull)
+  output               AiImageAsset?   @relation("AiImageJobOutput")
+
+  @@index([status, createdAt])
+  @@index([createdById, createdAt])
+  @@index([filmProjectId, characterId])
+}
+
+model AiImageAsset {
+  id          String       @id @default(cuid())
+  createdById String
+  jobId       String       @unique
+  storageKey  String
+  filename    String
+  mimeType    String
+  prompt      String       @db.Text
+  createdAt   DateTime     @default(now())
+  createdBy   User         @relation("AiImageAssetCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  job         AiImageJob   @relation("AiImageJobOutput", fields: [jobId], references: [id], onDelete: Cascade)
+  editJobs    AiImageJob[] @relation("AiImageEditSource")
+
+  @@index([createdById, createdAt])
 }
 
 model AiFilmScene {

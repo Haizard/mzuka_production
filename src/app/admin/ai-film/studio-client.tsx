@@ -21,6 +21,7 @@ import {
   approveAiFilmSubtitlesAction,
   queueAiFilmEpisodeDeliveryAction,
   setAiFilmCharacterReferenceAction,
+  queueAiFilmCharacterPortraitAction,
 } from "./actions";
 
 type Projects = Awaited<ReturnType<typeof listAiFilmProjectsAction>>;
@@ -51,6 +52,7 @@ export default function AiFilmStudioClient() {
   const [uploadingSoundtrack, setUploadingSoundtrack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPortraitCharacterId, setPendingPortraitCharacterId] = useState<string | null>(null);
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? projects[0] ?? null;
 
   const refresh = useCallback(async () => {
@@ -79,6 +81,18 @@ export default function AiFilmStudioClient() {
     const timer = setTimeout(() => void refresh(), 5000);
     return () => clearTimeout(timer);
   }, [projects, refresh]);
+  useEffect(() => {
+    if (!pendingPortraitCharacterId || !selectedProject) return;
+    const character = selectedProject.characters.find((entry) => entry.id === pendingPortraitCharacterId);
+    const refs = Array.isArray(character?.referenceAssetIds) ? character.referenceAssetIds.filter((value): value is string => typeof value === "string") : [];
+    if (refs.some((value) => value.startsWith("aiimage:") && referencePhotos.some((photo) => photo.id === value))) {
+      setPendingPortraitCharacterId(null);
+      setNotice(`Generated portrait attached to ${character?.name ?? "the character"}.`);
+      return;
+    }
+    const timer = setTimeout(() => void refresh(), 5000);
+    return () => clearTimeout(timer);
+  }, [pendingPortraitCharacterId, selectedProject, referencePhotos, refresh]);
 
   const run = async (key: string, operation: () => Promise<{ success: boolean; error?: string }>, successNotice: string) => {
     setBusy(key);
@@ -193,7 +207,7 @@ export default function AiFilmStudioClient() {
               {selectedProject.storyBible ? <StoryBible data={selectedProject.storyBible} approved={Boolean(selectedProject.approvedStoryAt)} /> : <p className="rounded-lg border border-zinc-800 p-4 text-sm text-zinc-400">Next, Gemini proposes the story bible and complete episode arc. You review and approve them before any scene planning starts.</p>}
               {selectedProject.characters.length > 0 && <div className="space-y-2 rounded-lg border border-zinc-800 bg-black/20 p-4"><div><h3 className="text-sm font-medium text-white">Character reference photos</h3><p className="mt-1 text-xs text-zinc-500">Bind a photo to each recurring character. Their photos are attached to that character’s generated shots for visual continuity. Upload references through Galleries first; JPEG, PNG, and WebP are supported.</p></div>{selectedProject.characters.map((character) => {
                 const boundId = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.find((value): value is string => typeof value === "string") ?? "" : "";
-                return <label key={character.id} className="grid gap-2 text-xs text-zinc-300 sm:grid-cols-[minmax(150px,1fr)_minmax(220px,2fr)] sm:items-center"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><select value={boundId} onChange={(event) => void run(`reference:${character.id}`, () => setAiFilmCharacterReferenceAction({ projectId: selectedProject.id, characterId: character.id, assetId: event.target.value || null }), `${character.name} reference updated.`)} disabled={busy !== null} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"><option value="">No reference photo</option>{referencePhotos.map((photo) => <option key={photo.id} value={photo.id}>{photo.filename}</option>)}</select></label>;
+                return <div key={character.id} className="grid gap-2 text-xs text-zinc-300 sm:grid-cols-[minmax(150px,1fr)_minmax(220px,2fr)_auto] sm:items-center"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><select value={boundId} onChange={(event) => void run(`reference:${character.id}`, () => setAiFilmCharacterReferenceAction({ projectId: selectedProject.id, characterId: character.id, assetId: event.target.value || null }), `${character.name} reference updated.`)} disabled={busy !== null} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"><option value="">No reference photo</option>{referencePhotos.map((photo) => <option key={photo.id} value={photo.id}>{photo.filename}</option>)}</select><button type="button" disabled={busy !== null} onClick={() => { void (async () => { const result = await run(`portrait:${character.id}`, () => queueAiFilmCharacterPortraitAction({ projectId: selectedProject.id, characterId: character.id }), `A portrait for ${character.name} is queued and will attach to the character.`); if (result.success) setPendingPortraitCharacterId(character.id); })(); }} className="rounded border border-amber-800 px-2 py-2 text-amber-200 disabled:opacity-40">Generate portrait</button></div>;
               })}{referencePhotos.length === 0 && <p className="text-[11px] text-amber-200/80">No eligible reference photos found in your uploads.</p>}</div>}
               {selectedProject.storyBible && !selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject.id}`, () => approveAiFilmStoryAction(selectedProject.id), "Story approved. Episode scene breakdowns can now be generated one at a time.")} className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-200 disabled:opacity-40">Approve story bible and episode arc</button>}
             </section>

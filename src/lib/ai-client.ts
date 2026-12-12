@@ -6,6 +6,47 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
+function retryDelay(response: Response, attempt: number, maxWaitMs: number) {
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const dateDelay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(dateDelay) && dateDelay > 0) return Math.min(dateDelay, maxWaitMs);
+  }
+  return Math.min(maxWaitMs, 750 * 2 ** attempt) + Math.floor(Math.random() * Math.min(500, maxWaitMs / 4));
+}
+
+export function geminiHttpError(status: number, detail = "") {
+  if (status === 503 || status === 502 || status === 504) {
+    return `Gemini is temporarily unavailable (HTTP ${status})${detail ? `: ${detail}` : ". The provider may be overloaded; retry in a moment."}`;
+  }
+  if (status === 429) return `Gemini rate limit reached (HTTP 429)${detail ? `: ${detail}` : ". Wait briefly before retrying."}`;
+  return `Gemini request failed with HTTP ${status}${detail ? `: ${detail}` : ". Check the Gemini model and API-key configuration."}`;
+}
+
+export async function fetchGeminiWithRetry(url: string | URL, init: RequestInit, fetchImpl: typeof fetch = fetch, attempts = 5, maxWaitMs = 20_000) {
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    let response: Response;
+    try {
+      response = await fetchImpl(url, { ...init, signal: init.signal ?? AbortSignal.timeout(120_000) });
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
+      if (attempt + 1 < attempts) {
+        await delay(Math.min(maxWaitMs, 750 * 2 ** attempt) + Math.floor(Math.random() * Math.min(500, maxWaitMs / 4)));
+        continue;
+      }
+      throw lastError;
+    }
+    if (response.ok || ![429, 500, 502, 503, 504].includes(response.status) || attempt + 1 >= attempts) return response;
+    const waitMs = retryDelay(response, attempt, maxWaitMs);
+    await response.body?.cancel().catch(() => undefined);
+    await delay(waitMs);
+    lastError = new Error(geminiHttpError(response.status));
+  }
+  throw lastError ?? new Error("Gemini request failed after retries.");
+}
+
 // ── Chat completion interface ───────────────────────────────────────────────
 
 export interface ChatMessage {
@@ -61,41 +102,26 @@ export async function chatCompletion(options: ChatCompletionOptions): Promise<Ch
     generationConfig: { maxOutputTokens: maxTokens, temperature },
   });
 
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** (attempt - 1)));
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body,
-        signal: AbortSignal.timeout(60_000),
-      });
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      continue;
-    }
-    if (!response.ok) {
-      if (response.status === 429 || response.status >= 500) {
-        lastError = new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
-        continue;
-      }
-      throw new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
-    }
-    const result = await response.json() as GeminiResponse;
-    const content = result.candidates?.[0]?.content?.parts
-      ?.map((part) => part.text).filter((text): text is string => typeof text === "string").join("") ?? "";
-    if (!content.trim()) throw new Error("Gemini returned no text.");
-    return {
-      content,
-      stopReason: result.candidates?.[0]?.finishReason,
-      usage: result.usageMetadata
-        ? { inputTokens: result.usageMetadata.promptTokenCount ?? 0, outputTokens: result.usageMetadata.candidatesTokenCount ?? 0 }
-        : undefined,
-    };
+  const response = await fetchGeminiWithRetry(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body,
+  }, fetch, 4, 1_500);
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 500);
+    throw new Error(geminiHttpError(response.status, detail));
   }
-  throw lastError ?? new Error("Gemini request failed after retries.");
+  const result = await response.json() as GeminiResponse;
+  const content = result.candidates?.[0]?.content?.parts
+    ?.map((part) => part.text).filter((text): text is string => typeof text === "string").join("") ?? "";
+  if (!content.trim()) throw new Error("Gemini returned no text.");
+  return {
+    content,
+    stopReason: result.candidates?.[0]?.finishReason,
+    usage: result.usageMetadata
+      ? { inputTokens: result.usageMetadata.promptTokenCount ?? 0, outputTokens: result.usageMetadata.candidatesTokenCount ?? 0 }
+      : undefined,
+  };
 }
 
 // ── Convenience: simple prompt → response ───────────────────────────────────
@@ -134,43 +160,22 @@ export async function generateGeminiText(
     },
   });
 
-  const maxAttempts = 3;
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, 1000 * Math.pow(2, attempt - 1)));
-    }
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body,
-        signal: AbortSignal.timeout(60_000),
-      });
-    } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      continue;
-    }
-    if (response.ok) {
-      const result = await response.json() as GeminiResponse;
-      const text = result.candidates?.[0]?.content?.parts
-        ?.map((part) => part.text)
-        .filter((part): part is string => typeof part === "string")
-        .join("") ?? "";
-      if (!text.trim()) throw new Error("Gemini returned no text for the video edit plan.");
-      return text;
-    }
-    if (response.status === 429 || response.status >= 500) {
-      lastError = new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
-      continue;
-    }
-    throw new Error(`Gemini request failed with HTTP ${response.status}. Check the model and API-key configuration.`);
+  const response = await fetchGeminiWithRetry(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+    body,
+  }, fetch, 4, 1_500);
+  if (response.ok) {
+    const result = await response.json() as GeminiResponse;
+    const text = result.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text)
+      .filter((part): part is string => typeof part === "string")
+      .join("") ?? "";
+    if (!text.trim()) throw new Error("Gemini returned no text for the video edit plan.");
+    return text;
   }
-  throw lastError ?? new Error("Gemini request failed after retries.");
+  const detail = (await response.text()).slice(0, 500);
+  throw new Error(geminiHttpError(response.status, detail));
 }
 
 interface GeminiFile {

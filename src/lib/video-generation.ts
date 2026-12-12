@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
 
 const GeminiVideoInteractionSchema = z.object({
   id: z.string().min(1).max(300),
@@ -196,10 +197,10 @@ function getInteractionUrl(id: string) {
 }
 
 async function requestJson(url: string, init: RequestInit, fetchImpl: typeof fetch) {
-  const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(60_000) });
+  const response = await fetchGeminiWithRetry(url, init, fetchImpl, 5);
   if (!response.ok) {
     const detail = (await response.text()).slice(0, 600);
-    throw new Error(`Gemini video request failed (HTTP ${response.status})${detail ? `: ${detail}` : "."}`);
+    throw new Error(geminiHttpError(response.status, detail));
   }
   return response.json() as Promise<unknown>;
 }

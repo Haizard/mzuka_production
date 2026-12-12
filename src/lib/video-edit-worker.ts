@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -70,6 +70,7 @@ import {
   AiFilmSubtitleCuesSchema,
 } from "@/lib/ai-film-postproduction";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
+import { generateGeminiImage } from "@/lib/ai-image-provider";
 let workerActivity = "not started";
 import {
   copyFileToLocalMedia,
@@ -161,20 +162,29 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   await assertAiFilmJobProcessing(job.id);
-  const referenceAssetIds = z.array(z.string().cuid()).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown }).referenceAssetIds);
-  const referenceAssets = referenceAssetIds.length ? await prisma.mediaAsset.findMany({ where: { id: { in: referenceAssetIds }, kind: "PHOTO" }, select: { id: true, originalKey: true, storageProvider: true, mimeType: true } }) : [];
-  if (referenceAssets.length !== referenceAssetIds.length) throw new Error("One or more AI film reference photos are no longer available.");
+  const referenceAssetIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown }).referenceAssetIds);
+  const imageTokens = referenceAssetIds.filter((id) => id.startsWith("aiimage:"));
+  const mediaIds = referenceAssetIds.filter((id) => !id.startsWith("aiimage:"));
+  const [referenceAssets, generatedReferences] = await Promise.all([
+    mediaIds.length ? prisma.mediaAsset.findMany({ where: { id: { in: mediaIds }, kind: "PHOTO" }, select: { id: true, originalKey: true, storageProvider: true, mimeType: true } }) : [],
+    imageTokens.length ? prisma.aiImageAsset.findMany({ where: { id: { in: imageTokens.map((id) => id.slice(8)) } }, select: { id: true, storageKey: true, mimeType: true } }) : [],
+  ]);
+  if (referenceAssets.length + generatedReferences.length !== referenceAssetIds.length) throw new Error("One or more AI film reference photos are no longer available.");
+  const allReferenceAssets = [
+    ...referenceAssets.map((asset) => ({ id: asset.id, key: asset.originalKey, provider: asset.storageProvider as "LOCAL" | "R2" | "S3", mimeType: asset.mimeType })),
+    ...generatedReferences.map((asset) => ({ id: `aiimage:${asset.id}`, key: asset.storageKey, provider: "R2" as const, mimeType: asset.mimeType })),
+  ];
   const geminiReferenceFiles: UploadedGeminiVideo[] = [];
   let interactionId: string | undefined;
   try {
-    for (let index = 0; index < referenceAssets.length; index += 1) {
-      const asset = referenceAssets[index]!;
+    for (let index = 0; index < allReferenceAssets.length; index += 1) {
+      const asset = allReferenceAssets[index]!;
       const mimeType = asset.mimeType.toLowerCase();
       if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) throw new Error(`Reference photo ${asset.id} must be JPEG, PNG, or WebP.`);
       const imagePath = join(workspace, `reference-${index}.${mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6)}`);
-      if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, imagePath, 30_000_000);
-      else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, imagePath, 30_000_000);
-      else await downloadS3ObjectToFile(asset.originalKey, imagePath, 30_000_000);
+      if (asset.provider === "LOCAL") await copyLocalMediaToFile(asset.key, imagePath, 30_000_000);
+      else if (asset.provider === "R2") await downloadR2ObjectToFile(asset.key, imagePath, 30_000_000);
+      else await downloadS3ObjectToFile(asset.key, imagePath, 30_000_000);
       const uploaded = await uploadGeminiVideoFile(imagePath, mimeType, `ai-film-reference-${asset.id}`);
       geminiReferenceFiles.push(uploaded);
       geminiReferenceFiles[index] = await waitForGeminiVideoFile(uploaded);
@@ -213,6 +223,86 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     if (interactionId) await deleteGeminiVideoInteraction(interactionId).catch((error) => console.warn(`[ai-film] Interaction cleanup failed for ${job.id}:`, error));
     await Promise.all(geminiReferenceFiles.map((file) => deleteGeminiVideoFile(file.name)));
   }
+}
+
+async function processAiImageJob(jobId: string, workspace: string) {
+  const job = await prisma.aiImageJob.findUnique({ where: { id: jobId }, include: { sourceMediaAsset: true, sourceAiImageAsset: true } });
+  if (!job) throw new Error("Queued image job no longer exists.");
+  let source: { bytes: Buffer; mimeType: string } | undefined;
+  const sourcePath = join(workspace, "source-image");
+  if (job.sourceMediaAsset) {
+    const asset = job.sourceMediaAsset;
+    if (asset.uploadedByStaffId !== job.createdById) throw new Error("The source photo is not owned by the person who queued this edit.");
+    if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, sourcePath, 20_000_000);
+    else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, sourcePath, 20_000_000);
+    else await downloadS3ObjectToFile(asset.originalKey, sourcePath, 20_000_000);
+    source = { bytes: await readFile(sourcePath), mimeType: asset.mimeType };
+  } else if (job.sourceAiImageAsset) {
+    if (job.sourceAiImageAsset.createdById !== job.createdById) throw new Error("The source generated image is not available to this user.");
+    await downloadR2ObjectToFile(job.sourceAiImageAsset.storageKey, sourcePath, 20_000_000);
+    source = { bytes: await readFile(sourcePath), mimeType: job.sourceAiImageAsset.mimeType };
+  }
+  const generated = await generateGeminiImage(job.prompt, source);
+  const ext = generated.mimeType === "image/jpeg" ? "jpg" : generated.mimeType === "image/webp" ? "webp" : "png";
+  const filename = `ai-image-${job.id}.${ext}`;
+  const storageKey = `ai-images/${job.createdById}/${filename}`;
+  await uploadBufferToR2(storageKey, generated.bytes, generated.mimeType);
+  await prisma.$transaction(async (tx) => {
+    const output = await tx.aiImageAsset.create({ data: { createdById: job.createdById, jobId: job.id, storageKey, filename, mimeType: generated.mimeType, prompt: job.prompt } });
+    if (job.mode === "EDIT" && job.sourceMediaAsset) {
+      const metadata = await sharp(generated.bytes).metadata();
+      await tx.mediaAsset.create({ data: {
+        galleryId: job.sourceMediaAsset.galleryId,
+        kind: "PHOTO",
+        storageProvider: "R2",
+        originalKey: storageKey,
+        filename,
+        mimeType: generated.mimeType,
+        sizeBytes: BigInt(generated.bytes.length),
+        width: metadata.width ?? null,
+        height: metadata.height ?? null,
+        releaseStatus: "DRAFT",
+        uploadedByStaffId: job.createdById,
+      } });
+    }
+    if (job.characterId && job.filmProjectId) {
+      const character = await tx.aiFilmCharacter.findFirst({ where: { id: job.characterId, projectId: job.filmProjectId, project: { createdById: job.createdById } }, select: { id: true, referenceAssetIds: true } });
+      if (character) {
+        const refs = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.filter((item): item is string => typeof item === "string" && !item.startsWith("aiimage:")) : [];
+        await tx.aiFilmCharacter.update({ where: { id: character.id }, data: { referenceAssetIds: [`aiimage:${output.id}`, ...refs] } });
+      }
+    }
+    await tx.aiImageJob.update({ where: { id: job.id }, data: { status: "COMPLETED", finishedAt: new Date(), modelId: generated.model } });
+  });
+}
+
+export async function processNextAiImageJob(): Promise<boolean> {
+  const candidate = await prisma.aiImageJob.findFirst({ where: { status: "QUEUED" }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  if (!candidate) return false;
+  const claimed = await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), error: null, attempts: { increment: 1 } } });
+  if (claimed.count !== 1) return false;
+  const workspace = await mkdtemp(join(tmpdir(), "mg-ai-image-"));
+  workerActivity = `processing AI image ${candidate.id}`;
+  try {
+    await processAiImageJob(candidate.id, workspace);
+    console.info(`[ai-image] Completed image job ${candidate.id}.`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown AI image worker failure.";
+    const current = await prisma.aiImageJob.findUnique({ where: { id: candidate.id }, select: { attempts: true, maxAttempts: true } });
+    const retryable = /Gemini is temporarily unavailable|Gemini rate limit reached/i.test(message) && current !== null && current.attempts < current.maxAttempts;
+    if (retryable && current) {
+      await delay(Math.min(15_000, 2_000 * 2 ** Math.max(0, current.attempts - 1)));
+      await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "PROCESSING" }, data: { status: "QUEUED", error: `Temporary Gemini failure. Retrying (${current.attempts}/${current.maxAttempts}): ${message}`.slice(0, 5000), finishedAt: null } });
+      console.warn(`[ai-image] Job ${candidate.id} will retry after a temporary Gemini failure (${current.attempts}/${current.maxAttempts}).`);
+    } else {
+      await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "PROCESSING" }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
+      console.error(`[ai-image] Job ${candidate.id} failed: ${message}`);
+    }
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    workerActivity = "polling queues";
+  }
+  return true;
 }
 
 async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
@@ -428,8 +518,16 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     else throw new Error("This queued cinematic task is not supported by the worker.");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown AI film worker failure.";
+    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, attempts: true, maxAttempts: true } });
+    const retryable = /Gemini is temporarily unavailable|Gemini rate limit reached/i.test(message) && job !== null && job.attempts < job.maxAttempts;
+    if (retryable && job) {
+      await delay(Math.min(15_000, 2_000 * 2 ** Math.max(0, job.attempts - 1)));
+      await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { status: "QUEUED", error: `Temporary Gemini failure. Retrying (${job.attempts}/${job.maxAttempts}): ${message}`.slice(0, 5000), finishedAt: null } });
+      if (job.shotId) await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "QUEUED" } });
+      console.warn(`[ai-film] Job ${jobId} will retry after a temporary Gemini failure (${job.attempts}/${job.maxAttempts}).`);
+      return;
+    }
     await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
-    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true } });
     if (job?.shotId) await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
     if (job?.episodeId && job.task === "ASSEMBLE_EPISODE") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "IN_PRODUCTION" }, data: { status: "FAILED" } });
     if (job?.episodeId && job.task === "FINISH_EPISODE_AUDIO") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "SOUND_EDIT" }, data: { status: "SOUND_EDIT" } });
@@ -1816,7 +1914,7 @@ export async function runVideoEditWorker() {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
-  console.info("[video-edit-worker] Started; polling video edits, generated videos, and AI-film jobs every 5 seconds.");
+  console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film jobs, and image-studio jobs every 5 seconds.");
   workerActivity = "polling queues";
   const heartbeat = setInterval(() => console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`), 60_000);
   heartbeat.unref();
@@ -1826,7 +1924,7 @@ export async function runVideoEditWorker() {
     while (!stopping) {
       try {
         workerActivity = "polling queues";
-        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob];
+        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob];
         let processed = false;
         for (let offset = 0; offset < queues.length && !processed; offset += 1) {
           const index = (queueTurn + offset) % queues.length;
