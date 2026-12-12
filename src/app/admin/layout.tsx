@@ -25,6 +25,7 @@ const ALL_NAV: Array<{
   roles: readonly string[] | null;
 }> = [
   { ...ADMIN_NAV_ITEMS[0],  icon: LayoutDashboard },
+  { ...ADMIN_NAV_ITEMS[35], icon: Settings },
   { ...ADMIN_NAV_ITEMS[1],  icon: UserCheck },
   { ...ADMIN_NAV_ITEMS[2],  icon: CalendarDays },
   { ...ADMIN_NAV_ITEMS[3],  icon: Package },
@@ -33,7 +34,6 @@ const ALL_NAV: Array<{
   { ...ADMIN_NAV_ITEMS[31], icon: Clapperboard },
   { ...ADMIN_NAV_ITEMS[32], icon: Megaphone },
   { ...ADMIN_NAV_ITEMS[33], icon: Send },
-  { ...ADMIN_NAV_ITEMS[35], icon: Settings },
   { ...ADMIN_NAV_ITEMS[6],  icon: CalendarRange },
   { ...ADMIN_NAV_ITEMS[7],  icon: Truck },
   { ...ADMIN_NAV_ITEMS[8],  icon: DollarSign },
