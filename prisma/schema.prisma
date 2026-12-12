@@ -151,6 +151,26 @@ enum SocialCampaignStatus {
   FAILED
 }
 
+enum SocialPlatform {
+  TIKTOK
+  INSTAGRAM
+  YOUTUBE
+}
+
+enum SocialConnectionStatus {
+  ACTIVE
+  REAUTH_REQUIRED
+  DISCONNECTED
+}
+
+enum SocialPublishStatus {
+  QUEUED
+  PROCESSING
+  PUBLISHED
+  FAILED
+  CANCELLED
+}
+
 enum AiFilmProductionTask {
   STORY_BIBLE
   EPISODE_BREAKDOWN
@@ -274,6 +294,8 @@ model User {
   longFormEditProjects      LongFormEditProject[]   @relation("LongFormEditProjectCreator")
   longFormUploads           LongFormUpload[]
   socialVideoCampaigns      SocialVideoCampaign[]   @relation("SocialVideoCampaignCreator")
+  socialAccountConnections SocialAccountConnection[]
+  socialPublishJobs        SocialPublishJob[]
   adminConvos               DirectConversation[]    @relation("AdminConvos")
   participantConvos         DirectConversation[]    @relation("ParticipantConvos")
   sentDirectMessages        DirectMessage[]         @relation("SentMessages")
@@ -545,6 +567,62 @@ model SocialVideoCampaign {
 
   @@index([createdById, updatedAt])
   @@index([galleryId, status, updatedAt])
+}
+
+model SocialAccountConnection {
+  id                    String                 @id @default(cuid())
+  userId                String
+  platform              SocialPlatform
+  platformAccountId     String
+  accountName           String
+  username              String?
+  accessTokenEncrypted  String?                @db.Text
+  refreshTokenEncrypted String?                @db.Text
+  tokenExpiresAt        DateTime?
+  refreshExpiresAt      DateTime?
+  scopes                Json                   @default("[]")
+  metadata              Json                   @default("{}")
+  status                SocialConnectionStatus @default(ACTIVE)
+  connectedAt           DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  publishJobs           SocialPublishJob[]
+
+  @@unique([userId, platform, platformAccountId])
+  @@index([userId, platform, status])
+}
+
+model SocialPublishJob {
+  id                   String             @id @default(cuid())
+  createdById          String
+  connectionId         String?
+  platform             SocialPlatform
+  sourceType           String
+  sourceId             String
+  sourceStorageProvider MediaStorageProvider
+  sourceStorageKey     String             @db.Text
+  sourceFilename       String
+  sourceMimeType       String
+  sourceSizeBytes      BigInt?
+  title                String?
+  caption              String             @db.Text
+  settings             Json               @default("{}")
+  status               SocialPublishStatus @default(QUEUED)
+  scheduledAt          DateTime?
+  startedAt            DateTime?
+  publishedAt          DateTime?
+  externalPostId       String?
+  externalPostUrl      String?
+  providerData         Json?
+  error                String?            @db.Text
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  createdBy            User               @relation(fields: [createdById], references: [id], onDelete: Cascade)
+  connection           SocialAccountConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+
+  @@index([status, scheduledAt, createdAt])
+  @@index([createdById, createdAt])
+  @@index([connectionId, status])
 }
 
 model MediaAsset {

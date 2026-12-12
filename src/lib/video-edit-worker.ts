@@ -12,6 +12,7 @@ import { z } from "zod";
 import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
 import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
+import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import {
   generateGeminiText,
   generateGeminiVideoText,
@@ -1914,7 +1915,7 @@ export async function runVideoEditWorker() {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
-  console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film jobs, and image-studio jobs every 5 seconds.");
+  console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film, image-studio, and social-publishing jobs every 5 seconds.");
   workerActivity = "polling queues";
   const heartbeat = setInterval(() => console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`), 60_000);
   heartbeat.unref();
@@ -1924,7 +1925,7 @@ export async function runVideoEditWorker() {
     while (!stopping) {
       try {
         workerActivity = "polling queues";
-        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob];
+        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob, processNextSocialPublishingJob];
         let processed = false;
         for (let offset = 0; offset < queues.length && !processed; offset += 1) {
           const index = (queueTurn + offset) % queues.length;
