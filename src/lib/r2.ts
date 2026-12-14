@@ -13,6 +13,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createReadStream, createWriteStream } from "node:fs";
 import { stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import type { Readable } from "stream";
@@ -73,6 +74,32 @@ export async function generateR2UploadUrl(
   } catch (error) {
     console.error("[r2] generateR2UploadUrl failed:", error);
     return { success: false, error: "Failed to generate Cloudflare upload URL" };
+  }
+}
+
+export async function generateAiImageReferenceUploadUrl(
+  userId: string,
+  mimeType: string,
+  sizeBytes: number,
+) {
+  const extensions: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+  if (!extensions[mimeType]) throw new Error("Choose a JPEG, PNG, or WebP image.");
+  if (!Number.isSafeInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > 20_000_000) {
+    throw new Error("Reference images must be no larger than 20 MB.");
+  }
+  const key = `ai-images/${userId}/references/${randomUUID()}.${extensions[mimeType]}`;
+  const uploadUrl = await getSignedUrl(getR2Client(), new PutObjectCommand({
+    Bucket: getR2BucketName(), Key: key, ContentType: mimeType,
+  }), { expiresIn: 600 });
+  return { uploadUrl, key };
+}
+
+export async function getR2ObjectSize(key: string): Promise<number | null> {
+  try {
+    const head = await getR2Client().send(new HeadObjectCommand({ Bucket: getR2BucketName(), Key: key }));
+    return head.ContentLength ?? null;
+  } catch {
+    return null;
   }
 }
 

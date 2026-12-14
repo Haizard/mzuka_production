@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AI_FILM_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 
 export const AiFilmStoryBibleSchema = z.object({
   logline: z.string().min(10).max(500),
@@ -148,6 +149,7 @@ export function buildAiFilmStoryPrompt(input: {
 }) {
   const episodeCount = Math.ceil(input.targetRuntimeMinutes / input.episodeTargetMinutes);
   return [
+    AI_FILM_PRODUCTION_SKILL,
     "You are a showrunner developing a producible AI-generated cinematic film series.",
     "Return one JSON object only. Do not wrap it in a storyBible, project, or other object. Do not include title, premise, genre, runtime, or any keys outside this exact contract:",
     '{"logline":"string","themes":["string"],"worldRules":["string"],"visualLanguage":"string","audioLanguage":"string","characters":[{"name":"string","role":"string","storyDescription":"string","visualDescription":"string","voiceDescription":"string","arc":["string"],"continuityState":{"age":"string","wardrobe":"string","physicalTraits":["string"],"relationships":["string"],"secrets":["string"]}}],"locations":[{"name":"string","description":"string","visualDescription":"string","continuityState":{"geography":"string","lighting":"string","persistentDetails":["string"]}}],"episodes":[{"episodeNumber":1,"title":"string","synopsis":"string","beginning":"string","middle":"string","ending":"string","continuityStart":"string snapshot of time, place, injuries, costume, props, emotions, knowledge, and open threads","continuityEnd":"string snapshot of the same state categories","characterNames":["exact character name"],"locationNames":["exact location name"]}]}',
@@ -169,6 +171,7 @@ export function buildAiFilmEpisodePrompt(input: {
   targetRuntimeSeconds: number;
 }) {
   return [
+    AI_FILM_PRODUCTION_SKILL,
     "Break this approved episode into a production-ready screenplay and visual shot list.",
     "Return JSON only. Target runtime seconds: " + input.targetRuntimeSeconds + ". Scene coverage must support the full runtime without padding; use plausible dialogue and purposeful visual beats.",
     "Break this episode into 4–12 scenes with estimatedDurationSeconds that add up to the episode target within 15%. Include the screenplay and continuity inputs/outputs for each scene; do not create individual video shots yet. Scene-by-scene shot coverage is planned in a separate review step.",
@@ -184,6 +187,7 @@ export function buildAiFilmSceneShotPrompt(input: {
   targetRuntimeSeconds: number;
 }) {
   return [
+    AI_FILM_PRODUCTION_SKILL,
     "Create production-ready coverage for this one approved scene only.",
     "Return JSON only. Make the listed shot durations sum to approximately " + input.targetRuntimeSeconds + " seconds (within 15%). Each shot is a separate 3–15 second generation unit.",
     "Write prompts that describe visible content, camera/lens/movement, lighting, action, composition, style, and sound. Do not ask the generator to render readable text.",

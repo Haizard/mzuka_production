@@ -73,6 +73,7 @@ import {
 } from "@/lib/ai-film-postproduction";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
+import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
   copyFileToLocalMedia,
@@ -243,8 +244,19 @@ async function processAiImageJob(jobId: string, workspace: string) {
     if (job.sourceAiImageAsset.createdById !== job.createdById) throw new Error("The source generated image is not available to this user.");
     await downloadR2ObjectToFile(job.sourceAiImageAsset.storageKey, sourcePath, 20_000_000);
     source = { bytes: await readFile(sourcePath), mimeType: job.sourceAiImageAsset.mimeType };
+  } else if (job.sourceStorageKey && job.sourceMimeType) {
+    const expectedPrefix = `ai-images/${job.createdById}/references/`;
+    if (!job.sourceStorageKey.startsWith(expectedPrefix)) throw new Error("The uploaded source image does not belong to this account.");
+    await downloadR2ObjectToFile(job.sourceStorageKey, sourcePath, 20_000_000);
+    source = { bytes: await readFile(sourcePath), mimeType: job.sourceMimeType };
   }
   const generated = await generateGeminiImage(job.prompt, source);
+  const generatedMetadata = await sharp(generated.bytes).metadata();
+  if (!generatedMetadata.width || !generatedMetadata.height
+    || generatedMetadata.width > 16_000 || generatedMetadata.height > 16_000
+    || generatedMetadata.width * generatedMetadata.height > 100_000_000) {
+    throw new Error("The generated image failed quality inspection: its dimensions are missing or exceed the supported limits.");
+  }
   const ext = generated.mimeType === "image/jpeg" ? "jpg" : generated.mimeType === "image/webp" ? "webp" : "png";
   const filename = `ai-image-${job.id}.${ext}`;
   const storageKey = `ai-images/${job.createdById}/${filename}`;
@@ -252,7 +264,6 @@ async function processAiImageJob(jobId: string, workspace: string) {
   await prisma.$transaction(async (tx) => {
     const output = await tx.aiImageAsset.create({ data: { createdById: job.createdById, jobId: job.id, storageKey, filename, mimeType: generated.mimeType, prompt: job.prompt } });
     if (job.mode === "EDIT" && job.sourceMediaAsset) {
-      const metadata = await sharp(generated.bytes).metadata();
       await tx.mediaAsset.create({ data: {
         galleryId: job.sourceMediaAsset.galleryId,
         kind: "PHOTO",
@@ -261,8 +272,8 @@ async function processAiImageJob(jobId: string, workspace: string) {
         filename,
         mimeType: generated.mimeType,
         sizeBytes: BigInt(generated.bytes.length),
-        width: metadata.width ?? null,
-        height: metadata.height ?? null,
+        width: generatedMetadata.width,
+        height: generatedMetadata.height,
         releaseStatus: "DRAFT",
         uploadedByStaffId: job.createdById,
       } });
@@ -279,9 +290,31 @@ async function processAiImageJob(jobId: string, workspace: string) {
 }
 
 export async function processNextAiImageJob(): Promise<boolean> {
-  const candidate = await prisma.aiImageJob.findFirst({ where: { status: "QUEUED" }, orderBy: { createdAt: "asc" }, select: { id: true } });
+  const staleBefore = new Date(Date.now() - 10 * 60 * 1000);
+  const candidate = await prisma.aiImageJob.findFirst({
+    where: { OR: [
+      { status: "QUEUED" },
+      { status: "PROCESSING", startedAt: { lt: staleBefore } },
+    ] },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, status: true, attempts: true, maxAttempts: true },
+  });
   if (!candidate) return false;
-  const claimed = await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), error: null, attempts: { increment: 1 } } });
+  if (candidate.attempts >= candidate.maxAttempts) {
+    await prisma.aiImageJob.updateMany({
+      where: { id: candidate.id, status: candidate.status },
+      data: { status: "FAILED", error: "Image generation stopped before finishing and reached its retry limit. Start a new image job.", finishedAt: new Date() },
+    });
+    console.error(`[ai-image] Stale image job ${candidate.id} exhausted its retry limit.`);
+    return true;
+  }
+  const claimed = await prisma.aiImageJob.updateMany({
+    where: { id: candidate.id, OR: [
+      { status: "QUEUED" },
+      { status: "PROCESSING", startedAt: { lt: staleBefore } },
+    ] },
+    data: { status: "PROCESSING", startedAt: new Date(), finishedAt: null, error: null, attempts: { increment: 1 } },
+  });
   if (claimed.count !== 1) return false;
   const workspace = await mkdtemp(join(tmpdir(), "mg-ai-image-"));
   workerActivity = `processing AI image ${candidate.id}`;
@@ -876,6 +909,7 @@ async function generatePlan(
 ) {
   const systemPrompt = [
       "You create a concise, executable video edit plan.",
+      VIDEO_EDIT_PRODUCTION_SKILL,
       "Apply professional editing principles: hook in the first 1-2 seconds for short-form; cut on action; prefer hard cuts; vary shot size on every cut; use dissolves only for real time/place transitions; keep pace consistent; never pad.",
       "For social media vertical video default to 9:16 at 1080x1920, fill framing, subject eyeline in the upper third, and keep text inside the safe zone (avoid top/bottom 15%).",
       "Colour: normalise exposure and white balance, then apply one consistent cinematic look; keep skin tones natural; protect highlights; keep saturation modest (compression punishes over-saturation).",
@@ -905,7 +939,7 @@ async function generatePlan(
       "Do not include arbitrary filters, commands, URLs, or extra fields.",
       "Do not claim to have viewed media beyond the visual analysis supplied to you.",
     ].join(" ");
-  const userPrompt = JSON.stringify({
+  const userContext = {
       editRequest: prompt,
       sourceClips: durations.map((duration, index) => ({
         clipNumber: index + 1,
@@ -915,12 +949,16 @@ async function generatePlan(
       ...(previousPlan ? { currentPlan: previousPlan } : {}),
       ...(visualAnalysis ? { visualAnalysis } : {}),
       ...(transcript ? { wordLevelTranscript: buildPlannerTranscriptContext(transcript, prompt) } : {}),
-    });
+    };
   const maxPlanAttempts = 3;
-  let lastPlanError: unknown;
+  let repairFeedback: string | undefined;
   for (let planAttempt = 0; planAttempt < maxPlanAttempts; planAttempt++) {
     try {
-      const response = await generateGeminiText(systemPrompt, userPrompt, {
+      const response = await generateGeminiText(
+        repairFeedback
+          ? `${systemPrompt} Your previous draft failed validation. Repair the specific reported problem while preserving all valid creative choices. Return a complete corrected JSON edit plan.`
+          : systemPrompt,
+        JSON.stringify({ ...userContext, ...(repairFeedback ? { repairFeedback } : {}) }), {
         maxTokens: 2500,
         temperature: 0.2,
         responseMimeType: "application/json",
@@ -946,7 +984,7 @@ async function generatePlan(
         throw validationError;
       }
     } catch (error) {
-      lastPlanError = error;
+      repairFeedback = error instanceof Error ? error.message.slice(0, 800) : String(error).slice(0, 800);
       console.error("[video-edit-worker] Plan generation attempt %d failed: %s", planAttempt + 1, error instanceof Error ? error.message : String(error));
       if (planAttempt < maxPlanAttempts - 1) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (planAttempt + 1)));
@@ -1036,8 +1074,9 @@ async function reviewRenderedVideo(
 ) {
   await assertJobProcessing(jobId);
   const systemPrompt = [
+    VIDEO_EDIT_PRODUCTION_SKILL,
     "Review this rendered video as a cautious professional editor doing a first-pass quality check.",
-    "Check pacing, continuity, framing, exposure, audio, and caption readability. Report only concrete moments that deserve a human look; do not invent faults.",
+    "Inspect the actual rendered picture and sound for pacing, continuity, framing, exposure, audio, and caption readability. Report only concrete moments that deserve a human look; do not invent faults or treat subjective style choices as defects.",
     "Return only JSON shaped {summary:string,issues:[{startSeconds?:number,endSeconds?:number,category:'PACING'|'CONTINUITY'|'FRAMING'|'AUDIO'|'CAPTIONS'|'EXPOSURE'|'OTHER',severity:'NOTE'|'CHECK',description:string}]}.",
     "Use 'CHECK' only for a likely defect and 'NOTE' for a subjective suggestion. Omit timestamps when the issue applies to the whole video. This is an advisory review, not approval.",
   ].join(" ");
@@ -1408,7 +1447,9 @@ async function processClaimedJob(jobId: string) {
     });
     let editorialReview: VideoEditEditorialReview | undefined;
     let reviewNotice: string | undefined;
-    if (job.visualUnderstanding && job.visualProvider) {
+    // AI-planned edits get a rendered-result inspection by default. This remains
+    // advisory so the editor can make the final creative approval.
+    if (job.planningMode === "AI" && job.aiProvider) {
       try {
         editorialReview = await reviewRenderedVideo(
           outputPath,

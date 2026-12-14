@@ -877,6 +877,8 @@ model AiImageJob {
   modelId              String
   sourceMediaAssetId   String?
   sourceAiImageAssetId String?
+  sourceStorageKey     String?
+  sourceMimeType       String?
   filmProjectId        String?
   characterId          String?
   error                String?         @db.Text
