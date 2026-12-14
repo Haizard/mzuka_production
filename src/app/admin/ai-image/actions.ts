@@ -5,6 +5,7 @@ import { requireAdminAccess, canUploadToGalleries } from "@/lib/admin-permission
 import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateAiImageReferenceUploadUrl, generateR2DownloadUrl, getR2ObjectSize } from "@/lib/r2";
+import { randomUUID } from "node:crypto";
 
 const ImageMimeType = z.enum(["image/jpeg", "image/png", "image/webp"]);
 
@@ -16,6 +17,7 @@ const QueueSchema = z.object({
   sourceStorageKey: z.string().max(500).optional(),
   sourceMimeType: ImageMimeType.optional(),
   batchCount: z.number().int().min(1).max(4).default(1),
+  idempotencyKey: z.string().trim().min(8).max(100).optional(),
 }).superRefine((data, context) => {
   const references = [data.sourceMediaAssetId, data.sourceAiImageAssetId, data.sourceStorageKey].filter(Boolean).length;
   if (data.mode === "EDIT" && references !== 1) context.addIssue({ code: "custom", message: "Choose or upload one source image to edit." });
@@ -38,14 +40,14 @@ export async function createAiImageReferenceUploadUrlAction(input: unknown) {
 export async function listAiImageLibraryAction() {
   const user = await requireAdminAccess("/admin/ai-image");
   const [jobs, photos] = await Promise.all([
-    prisma.aiImageJob.findMany({ where: { createdById: user.id }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, prompt: true, status: true, mode: true, sourceAiImageAssetId: true, error: true, createdAt: true, updatedAt: true, attempts: true, maxAttempts: true, output: { select: { id: true, filename: true, mimeType: true, storageKey: true, reviewStatus: true, reviewNote: true, reviewedAt: true, deliveryMediaAssetId: true } } } }),
+    prisma.aiImageJob.findMany({ where: { createdById: user.id }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, batchId: true, prompt: true, status: true, mode: true, modelId: true, sourceMediaAssetId: true, sourceAiImageAssetId: true, sourceStorageKey: true, sourceMimeType: true, error: true, createdAt: true, updatedAt: true, attempts: true, maxAttempts: true, output: { select: { id: true, filename: true, mimeType: true, storageKey: true, reviewStatus: true, reviewNote: true, reviewedAt: true, deliveryMediaAssetId: true, rightsConfirmed: true, safeForDelivery: true, watermarkPolicy: true } } } }),
     prisma.mediaAsset.findMany({ where: { kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, orderBy: { createdAt: "desc" }, take: 100, select: { id: true, filename: true, mimeType: true } }),
   ]);
   const items = await Promise.all(jobs.map(async (job) => {
     const signed = job.output ? await generateR2DownloadUrl(job.output.storageKey, 1800) : null;
     const sourceJob = job.sourceAiImageAssetId ? jobs.find((candidate) => candidate.output?.id === job.sourceAiImageAssetId) : null;
     const sourceSigned = sourceJob?.output ? await generateR2DownloadUrl(sourceJob.output.storageKey, 1800) : null;
-    return { ...job, previewUrl: signed?.url ?? null, sourcePreviewUrl: sourceSigned?.url ?? null, output: job.output ? { id: job.output.id, filename: job.output.filename, mimeType: job.output.mimeType, reviewStatus: job.output.reviewStatus, reviewNote: job.output.reviewNote, reviewedAt: job.output.reviewedAt, deliveryMediaAssetId: job.output.deliveryMediaAssetId } : null };
+    return { ...job, previewUrl: signed?.url ?? null, sourcePreviewUrl: sourceSigned?.url ?? null, output: job.output ? { ...job.output, storageKey: undefined } : null };
   }));
   return { jobs: items, photos };
 }
@@ -78,6 +80,29 @@ export async function reviewAiImageAssetAction(input: unknown) {
   return { success: true as const };
 }
 
+const DeliverySafetySchema = z.object({
+  assetId: z.string().cuid(),
+  rightsConfirmed: z.boolean(),
+  safeForDelivery: z.boolean(),
+  watermarkPolicy: z.enum(["NONE", "SUBTLE", "REQUIRED"]),
+});
+
+export async function updateAiImageDeliverySafetyAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-image");
+  const parsed = DeliverySafetySchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid delivery-safety checklist state." };
+  const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId, createdById: user.id }, select: { id: true, reviewStatus: true } });
+  if (!asset) return { success: false as const, error: "The image is not available in your library." };
+  if (parsed.data.safeForDelivery && asset.reviewStatus !== "APPROVED") return { success: false as const, error: "Approve the image review before marking it safe for delivery." };
+  const { assetId: _assetId, ...safetyData } = parsed.data;
+  await prisma.$transaction([
+    prisma.aiImageAsset.update({ where: { id: asset.id }, data: safetyData }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_IMAGE_DELIVERY_SAFETY_UPDATED", entity: "AiImageAsset", entityId: asset.id, metadata: parsed.data } }),
+  ]);
+  return { success: true as const };
+}
+
+
 export async function listAiImageDeliveryGalleriesAction() {
   const user = await requireAdminAccess("/admin/ai-image");
   if (!canUploadToGalleries(user)) return [];
@@ -91,9 +116,10 @@ export async function publishApprovedAiImageAction(input: unknown) {
   if (!canUploadToGalleries(user)) return { success: false as const, error: "You do not have permission to deliver gallery media." };
   const parsed = PublishSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose an image and destination gallery." };
-  const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId, createdById: user.id }, select: { id: true, storageKey: true, filename: true, mimeType: true, reviewStatus: true, deliveryMediaAssetId: true } });
+  const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId, createdById: user.id }, select: { id: true, storageKey: true, filename: true, mimeType: true, reviewStatus: true, rightsConfirmed: true, safeForDelivery: true, deliveryMediaAssetId: true } });
   if (!asset) return { success: false as const, error: "The image is not available in your library." };
   if (asset.reviewStatus !== "APPROVED") return { success: false as const, error: "Only approved images can be added to a customer gallery." };
+  if (!asset.rightsConfirmed || !asset.safeForDelivery) return { success: false as const, error: "Complete the rights and safe-for-delivery checklist before publishing this image." };
   if (asset.deliveryMediaAssetId === "pending") return { success: false as const, error: "This image is already being delivered." };
   if (asset.deliveryMediaAssetId && asset.deliveryMediaAssetId !== "pending") return { success: true as const, mediaAssetId: asset.deliveryMediaAssetId };
   const gallery = await prisma.gallery.findUnique({ where: { id: parsed.data.galleryId }, select: { id: true } });
@@ -145,6 +171,10 @@ export async function queueAiImageJobAction(input: unknown) {
   const parsed = QueueSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the image request." };
   if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate or edit images." };
+  if (parsed.data.idempotencyKey) {
+    const existing = await prisma.aiImageJob.findFirst({ where: { createdById: user.id, idempotencyKey: { startsWith: `${parsed.data.idempotencyKey}:` } }, select: { id: true } });
+    if (existing) return { success: true as const, jobIds: [existing.id], deduplicated: true as const };
+  }
   if (parsed.data.sourceMediaAssetId) {
     const asset = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.sourceMediaAssetId, kind: "PHOTO", uploadedByStaffId: user.id }, select: { id: true } });
     if (!asset) return { success: false as const, error: "The source photo is not available in your library." };
@@ -164,6 +194,7 @@ export async function queueAiImageJobAction(input: unknown) {
     }
   }
   const { batchCount, ...jobData } = parsed.data;
-  const jobs = await prisma.$transaction(Array.from({ length: batchCount }, () => prisma.aiImageJob.create({ data: { ...jobData, createdById: user.id, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" }, select: { id: true } })));
+  const batchId = batchCount > 1 ? randomUUID() : null;
+  const jobs = await prisma.$transaction(Array.from({ length: batchCount }, (_, index) => prisma.aiImageJob.create({ data: { ...jobData, idempotencyKey: parsed.data.idempotencyKey ? `${parsed.data.idempotencyKey}:${index + 1}` : null, batchId, createdById: user.id, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" }, select: { id: true } })));
   return { success: true as const, jobIds: jobs.map((job) => job.id) };
 }

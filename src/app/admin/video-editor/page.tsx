@@ -28,8 +28,10 @@ import {
   createVideoGenerationJobAction,
   createVideoEditBatchAction,
   createVideoEditJobAction,
+  createVideoEditorPresetAction,
   createVideoEditRevisionAction,
   controlVideoEditJobAction,
+  deleteVideoEditorPresetAction,
   getVideoEditJobAction,
   getVideoEditWorkspaceAction,
   uploadVideoDirectAction,
@@ -107,7 +109,7 @@ import {
 } from "@/lib/video-edit-multitrack";
 import { parseTimelineFile } from "@/lib/video-edit-import";
 import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
-import { buildWhisperCaptionCues, findSpeechBoundaryIssues, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
+import { buildWhisperCaptionCues, findSpeechBoundaryIssues, findTranscriptReviewSuggestions, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
 import {
   buildEdl,
   buildFcpxml,
@@ -164,6 +166,23 @@ interface VideoEditWorkspace {
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
   generatedShots: VideoGenerationJobSummary[];
+  presets: VideoEditorPresetSummary[];
+}
+
+interface VideoEditorPresetSummary {
+  id: string;
+  name: string;
+  settings: {
+    stylePreset?: VideoStylePresetId;
+    aspectRatio: EditPlan["aspectRatio"];
+    quality: EditPlan["quality"];
+    framing?: EditPlan["framing"];
+    style?: EditPlan["style"];
+    audio?: EditPlan["audio"];
+    captionStyle?: VideoEditCaptionStyle | null;
+    branding?: { overlays: Array<Record<string, unknown>> };
+  };
+  updatedAt: string;
 }
 
 type EditTrackClip = {
@@ -496,6 +515,9 @@ export default function AdminVideoEditorPage() {
   const [generationPrompt, setGenerationPrompt] = useState("");
   const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
+  const [presetName, setPresetName] = useState("");
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [generationDuration, setGenerationDuration] = useState(6);
   const [generationAspectRatio, setGenerationAspectRatio] = useState<"16:9" | "9:16">("16:9");
   const [generationResolution, setGenerationResolution] = useState<"720p" | "1080p" | "4k">("4k");
@@ -727,6 +749,65 @@ export default function AdminVideoEditorPage() {
       setIsLoading(false);
     }
   }, []);
+
+  const saveProductionPreset = async () => {
+    if (!editedPlan || !presetName.trim()) return;
+    setIsSavingPreset(true);
+    setPresetNotice(null);
+    try {
+      const result = await createVideoEditorPresetAction({
+        name: presetName,
+        settings: {
+          stylePreset,
+          aspectRatio: editedPlan.aspectRatio,
+          quality: editedPlan.quality,
+          framing: editedPlan.framing,
+          style: editedPlan.style,
+          audio: editedPlan.audio,
+          captionStyle: editedPlan.captionStyle ?? null,
+          branding: { overlays: editedPlan.overlays ?? [] },
+        },
+      });
+      if (!result.success) {
+        setPresetNotice(result.error);
+        return;
+      }
+      setPresetName("");
+      setPresetNotice(`Saved “${result.preset.name}”.`);
+      await loadWorkspace();
+    } catch (error) {
+      setPresetNotice(error instanceof Error ? error.message : "Could not save the preset.");
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const applyProductionPreset = (preset: VideoEditorPresetSummary) => {
+    if (!editedPlan) return;
+    const settings = preset.settings;
+    if (settings.stylePreset) setStylePreset(settings.stylePreset);
+    updatePlanDraft((current) => current ? {
+      ...current,
+      aspectRatio: settings.aspectRatio,
+      quality: settings.quality,
+      ...(settings.framing ? { framing: settings.framing } : {}),
+      ...(settings.style ? { style: settings.style } : {}),
+      ...(settings.audio ? { audio: settings.audio } : {}),
+      ...(settings.captionStyle ? { captionStyle: settings.captionStyle } : {}),
+      ...(settings.branding ? { overlays: settings.branding.overlays as EditPlan["overlays"] } : {}),
+    } : current);
+    setPresetNotice(`Applied “${preset.name}”. Review the draft before rendering.`);
+  };
+
+  const deleteProductionPreset = async (presetId: string) => {
+    const result = await deleteVideoEditorPresetAction(presetId);
+    if (!result.success) {
+      setPresetNotice(result.error);
+      return;
+    }
+    setPresetNotice("Preset deleted.");
+    await loadWorkspace();
+  };
 
   useEffect(() => {
     void Promise.resolve().then(loadWorkspace);
@@ -3383,6 +3464,7 @@ export default function AdminVideoEditorPage() {
                       `Clip ${clip.clipNumber}: ${clip.words.length.toLocaleString()} words · ${clip.language}`
                     ).join("  ·  ")}
                   </p>
+                  {(() => { const suggestions = findTranscriptReviewSuggestions(jobDetail.transcript); const fillers = suggestions.filter((item) => item.kind === "FILLER").length; const silences = suggestions.filter((item) => item.kind === "SILENCE").length; return <div className="rounded border border-violet-900/40 bg-black/20 p-2 text-[10px] text-zinc-400"><span className="text-violet-200">Review suggestions:</span> {fillers} filler word{fillers === 1 ? "" : "s"} · {silences} long silence gap{silences === 1 ? "" : "s"}. These are advisory only; adjust the timeline manually before rendering.{suggestions.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{suggestions.slice(0, 12).map((suggestion, index) => <span key={`${suggestion.clipNumber}-${suggestion.startSeconds}-${index}`} className={`rounded px-1.5 py-1 ${suggestion.kind === "FILLER" ? "bg-amber-950/50 text-amber-200" : "bg-sky-950/50 text-sky-200"}`}>C{suggestion.clipNumber} · {suggestion.kind.toLowerCase()} · {suggestion.text}</span>)}</div>}</div>; })()}
                   <div className="space-y-2">
                     {jobDetail.transcript.clips.map((clip) => (
                       <details key={clip.clipNumber} className="rounded border border-violet-900/40 bg-black/20 p-2">
@@ -3485,6 +3567,26 @@ export default function AdminVideoEditorPage() {
                         </div>
                       )}
                       <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-3 rounded border border-amber-900/60 bg-amber-950/10 p-3 sm:col-span-2">
+                          <div>
+                            <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-200">Staff production presets</h4>
+                            <p className="mt-1 text-[10px] text-zinc-500">Save a reusable customer-package profile. Presets apply to the internal draft only; customers never receive studio access.</p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {workspace?.presets.map((preset) => (
+                              <div key={preset.id} className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1">
+                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}</button>
+                                <button type="button" onClick={() => void deleteProductionPreset(preset.id)} aria-label={`Delete ${preset.name}`} className="text-zinc-600 hover:text-red-300"><Trash2 className="h-3 w-3" /></button>
+                              </div>
+                            ))}
+                            {!workspace?.presets.length && <span className="text-[10px] text-zinc-600">No saved presets yet.</span>}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <input value={presetName} onChange={(event) => setPresetName(event.target.value)} maxLength={60} placeholder="Preset name, e.g. Wedding social package" className="min-w-56 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" />
+                            <button type="button" onClick={() => void saveProductionPreset()} disabled={isSavingPreset || !presetName.trim()} className="rounded border border-amber-700 px-2.5 py-1.5 text-xs text-amber-200 disabled:opacity-40">{isSavingPreset ? "Saving…" : "Save current profile"}</button>
+                          </div>
+                          {presetNotice && <p role="status" className="text-[10px] text-sky-200">{presetNotice}</p>}
+                        </div>
                         <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3 sm:col-span-2">
                           <label className="block space-y-1 text-xs text-zinc-400">
                             <span>Production treatment preset</span>

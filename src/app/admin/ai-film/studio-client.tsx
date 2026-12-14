@@ -9,11 +9,13 @@ import {
   developAiFilmSceneShotsAction,
   developAiFilmStoryAction,
   listAiFilmProjectsAction,
+  getAiFilmContinuityReportAction,
   listAiFilmReferencePhotosAction,
   queueAiFilmAssemblyAction,
   queueAiFilmEpisodeAssemblyAction,
   queueAiFilmShotGenerationAction,
   reviewAiFilmShotAction,
+  saveAiFilmShotDirectorNoteAction,
   approveAiFilmEpisodeAction,
   finishAiFilmEpisodeAudioAction,
   generateAiFilmEpisodeSubtitlesAction,
@@ -60,11 +62,19 @@ export default function AiFilmStudioClient() {
   const [uploadingSoundtrack, setUploadingSoundtrack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [continuityReport, setContinuityReport] = useState<Awaited<ReturnType<typeof getAiFilmContinuityReportAction>> | null>(null);
   const [pendingPortraitCharacterId, setPendingPortraitCharacterId] = useState<string | null>(null);
   const [catalogSlug, setCatalogSlug] = useState("");
   const [catalogSynopsis, setCatalogSynopsis] = useState("");
   const [catalogStatus, setCatalogStatus] = useState<"PRIVATE" | "UPCOMING" | "PUBLISHED" | "ARCHIVED">("PRIVATE");
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? projects[0] ?? null;
+  const filmReadiness = selectedProject ? {
+    storyApproved: Boolean(selectedProject.approvedStoryAt),
+    scenesPlanned: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.scenes.length > 0),
+    shotsApproved: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.scenes.length > 0 && episode.scenes.every((scene) => scene.shots.length > 0 && scene.shots.every((shot) => shot.status === "APPROVED"))),
+    episodesApproved: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.status === "APPROVED"),
+    deliveryReady: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => Boolean(episode.deliveryReadyAt && episode.deliveryOutputKey)),
+  } : null;
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -153,6 +163,18 @@ export default function AiFilmStudioClient() {
     await run(`catalog:${selectedProject.id}`, () => publishAiFilmCatalogAction({ projectId: selectedProject.id, slug: catalogSlug, synopsis: catalogSynopsis, status: catalogStatus }), "Customer movie catalog settings saved.");
   };
 
+  const runContinuityCheck = async () => {
+    if (!selectedProject) return;
+    setBusy(`continuity:${selectedProject.id}`); setError(null); setContinuityReport(null);
+    try {
+      const result = await getAiFilmContinuityReportAction(selectedProject.id);
+      setContinuityReport(result);
+      if (!result.success) setError(result.error);
+      else setNotice(result.warnings.length ? `Continuity check found ${result.warnings.length} item${result.warnings.length === 1 ? "" : "s"} to review.` : "Continuity check passed with no warnings.");
+    } catch (checkError) { setError(checkError instanceof Error ? checkError.message : "Could not run the continuity check."); }
+    finally { setBusy(null); }
+  };
+
   const createProject = async () => {
     if (form.title.trim().length < 2) {
       setError("Add a working title with at least 2 characters.");
@@ -229,12 +251,23 @@ export default function AiFilmStudioClient() {
                 {!selectedProject.storyBible ? <button type="button" disabled={busy !== null} onClick={() => void run(`story:${selectedProject.id}`, () => developAiFilmStoryAction(selectedProject.id), "Story bible and episode arc are ready for your review.")} className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"><Sparkles className="h-4 w-4" />{busy === `story:${selectedProject.id}` ? "Developing story…" : "Develop story bible"}</button> : null}
               </div>
               {selectedProject.storyBible ? <StoryBible data={selectedProject.storyBible} approved={Boolean(selectedProject.approvedStoryAt)} /> : <p className="rounded-lg border border-zinc-800 p-4 text-sm text-zinc-400">Next, Gemini proposes the story bible and complete episode arc. You review and approve them before any scene planning starts.</p>}
+              <section className="space-y-3 rounded-lg border border-sky-900/60 bg-sky-950/10 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-medium text-sky-100">Continuity review</h3><p className="mt-1 text-xs text-zinc-400">Check character references, continuity handoffs, and shot character links before spending credits on more generation.</p></div><button type="button" disabled={busy !== null} onClick={() => void runContinuityCheck()} className="rounded border border-sky-700 px-3 py-2 text-xs text-sky-200 disabled:opacity-40">{busy === `continuity:${selectedProject.id}` ? "Checking…" : "Run continuity check"}</button></div>
+                {continuityReport?.success && <div className="space-y-2"><div className="flex flex-wrap gap-2 text-[10px]"><span className="rounded-full border border-red-900 bg-red-950/40 px-2 py-1 text-red-200">{continuityReport.summary.high} high</span><span className="rounded-full border border-amber-900 bg-amber-950/40 px-2 py-1 text-amber-200">{continuityReport.summary.medium} medium</span><span className="rounded-full border border-zinc-700 px-2 py-1 text-zinc-300">{continuityReport.summary.low} low</span></div>{continuityReport.warnings.length === 0 ? <p className="text-xs text-emerald-300">No continuity warnings found in the current story and shot plan.</p> : <div className="max-h-64 space-y-2 overflow-y-auto">{continuityReport.warnings.map((warning, index) => <div key={`${warning.location}-${index}`} className="rounded border border-zinc-800 bg-black/20 p-2 text-xs"><p className="text-zinc-300"><span className={warning.severity === "HIGH" ? "text-red-300" : "text-amber-300"}>{warning.severity}</span> · {warning.location}</p><p className="mt-1 text-zinc-500">{warning.message}</p></div>)}</div>}</div>}
+              </section>
               {selectedProject.characters.length > 0 && <div className="space-y-2 rounded-lg border border-zinc-800 bg-black/20 p-4"><div><h3 className="text-sm font-medium text-white">Character reference photos</h3><p className="mt-1 text-xs text-zinc-500">Bind a photo to each recurring character. Their photos are attached to that character’s generated shots for visual continuity. Upload references through Galleries first; JPEG, PNG, and WebP are supported.</p></div>{selectedProject.characters.map((character) => {
                 const boundId = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.find((value): value is string => typeof value === "string") ?? "" : "";
                 return <div key={character.id} className="grid gap-2 text-xs text-zinc-300 sm:grid-cols-[minmax(150px,1fr)_minmax(220px,2fr)_auto] sm:items-center"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><select value={boundId} onChange={(event) => void run(`reference:${character.id}`, () => setAiFilmCharacterReferenceAction({ projectId: selectedProject.id, characterId: character.id, assetId: event.target.value || null }), `${character.name} reference updated.`)} disabled={busy !== null} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"><option value="">No reference photo</option>{referencePhotos.map((photo) => <option key={photo.id} value={photo.id}>{photo.filename}</option>)}</select><button type="button" disabled={busy !== null} onClick={() => { void (async () => { const result = await run(`portrait:${character.id}`, () => queueAiFilmCharacterPortraitAction({ projectId: selectedProject.id, characterId: character.id }), `A portrait for ${character.name} is queued and will attach to the character.`); if (result.success) setPendingPortraitCharacterId(character.id); })(); }} className="rounded border border-amber-800 px-2 py-2 text-amber-200 disabled:opacity-40">Generate portrait</button></div>;
               })}{referencePhotos.length === 0 && <p className="text-[11px] text-amber-200/80">No eligible reference photos found in your uploads.</p>}</div>}
               {selectedProject.storyBible && !selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject.id}`, () => approveAiFilmStoryAction(selectedProject.id), "Story approved. Episode scene breakdowns can now be generated one at a time.")} className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-200 disabled:opacity-40">Approve story bible and episode arc</button>}
             </section>
+
+            {selectedProject.episodes.some((episode) => episode.scenes.some((scene) => scene.shots.length > 0)) && <section className="space-y-3 rounded-xl border border-amber-900/60 bg-amber-950/10 p-5">
+              <div><h2 className="text-lg font-semibold text-amber-100">Director notes</h2><p className="mt-1 text-xs text-zinc-400">Capture performance, camera, continuity, or revision direction next to the exact shot. Notes stay internal and do not appear in customer delivery.</p></div>
+              <div className="grid gap-3 md:grid-cols-2">{selectedProject.episodes.flatMap((episode) => episode.scenes.flatMap((scene) => scene.shots.map((shot) => <label key={shot.id} className="space-y-1 rounded-lg border border-zinc-800 bg-black/20 p-3 text-[11px] text-zinc-400"><span className="block text-zinc-300">E{episode.episodeNumber} · S{scene.sceneNumber} · Shot {shot.shotNumber} <span className="text-zinc-600">· {shot.status.toLowerCase()}</span></span><textarea defaultValue={shot.directorNote ?? ""} maxLength={2000} rows={3} placeholder="What must the next take preserve or change?" onBlur={(event) => { const note = event.currentTarget.value; if (note !== (shot.directorNote ?? "")) void run(`note:${shot.id}`, () => saveAiFilmShotDirectorNoteAction({ shotId: shot.id, note }), `Director note saved for shot ${shot.shotNumber}.`); }} className="w-full resize-y rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" /></label>)))}</div>
+            </section>}
+
+            {filmReadiness && <section className="space-y-3 rounded-xl border border-emerald-900/60 bg-emerald-950/10 p-5"><div><h2 className="text-lg font-semibold text-emerald-100">Film delivery readiness</h2><p className="mt-1 text-xs text-zinc-400">A compact production gate showing what still blocks feature or episode delivery.</p></div><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">{([["Story approved", filmReadiness.storyApproved], ["Scenes planned", filmReadiness.scenesPlanned], ["Shots approved", filmReadiness.shotsApproved], ["Episodes approved", filmReadiness.episodesApproved], ["Delivery masters ready", filmReadiness.deliveryReady]] as const).map(([label, complete]) => <div key={label} className={`rounded-lg border p-3 text-xs ${complete ? "border-emerald-800 bg-emerald-950/30 text-emerald-200" : "border-zinc-800 bg-black/20 text-zinc-500"}`}><span className="mr-1">{complete ? "✓" : "○"}</span>{label}</div>)}</div></section>}
 
             <section className="space-y-3 rounded-xl border border-violet-900/70 bg-violet-950/10 p-5">
               <div><h2 className="text-lg font-semibold text-white">Customer movie catalog</h2><p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-400">This is the public MovieBox-style page for the finished film. Customers can browse the title, see released or upcoming episodes, and download approved releases. They never receive access to this studio.</p></div>

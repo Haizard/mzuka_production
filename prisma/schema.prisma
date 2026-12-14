@@ -269,6 +269,7 @@ enum AuditAction {
   AI_IMAGE_REJECTED
   AI_IMAGE_CANCELLED
   AI_IMAGE_RETRY_REQUESTED
+  AI_IMAGE_DELIVERY_SAFETY_UPDATED
   AI_FILM_JOB_CANCELLED
   AI_FILM_JOB_RETRY_REQUESTED
 }
@@ -320,6 +321,7 @@ model User {
   equipmentReturnsReviewed  EquipmentReturn[]         @relation("ReturnReviewer")
   uploadedAssets            MediaAsset[]              @relation("UploadedByStaff")
   videoEditJobs             VideoEditJob[]            @relation("VideoEditCreatedBy")
+  videoEditorPresets        VideoEditorPreset[]       @relation("VideoEditorPresetCreator")
   videoGenerationJobs       VideoGenerationJob[]      @relation("VideoGenerationCreatedBy")
   aiFilmProjects            AiFilmProject[]           @relation("AiFilmProjectCreator")
   aiFilmProductionJobs      AiFilmProductionJob[]     @relation("AiFilmJobCreator")
@@ -771,6 +773,18 @@ model VideoEditJob {
   @@index([revisionOfJobId])
 }
 
+model VideoEditorPreset {
+  id          String   @id @default(cuid())
+  createdById String
+  name        String
+  settings    Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy   User     @relation("VideoEditorPresetCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([createdById, updatedAt])
+}
+
 model VideoGenerationJob {
   id                 String                @id @default(cuid())
   galleryId          String
@@ -941,6 +955,8 @@ model AiImageJob {
   status               AiImageJobStatus @default(QUEUED)
   prompt               String           @db.Text
   modelId              String
+  batchId              String?
+  idempotencyKey       String?
   sourceMediaAssetId   String?
   sourceAiImageAssetId String?
   sourceStorageKey     String?
@@ -963,6 +979,8 @@ model AiImageJob {
 
   @@index([status, createdAt])
   @@index([createdById, createdAt])
+  @@index([createdById, batchId])
+  @@unique([createdById, idempotencyKey])
   @@index([filmProjectId, characterId])
 }
 
@@ -979,6 +997,9 @@ model AiImageAsset {
   reviewedById         String?
   reviewedAt           DateTime?
   deliveryMediaAssetId String?             @unique
+  rightsConfirmed     Boolean              @default(false)
+  safeForDelivery     Boolean              @default(false)
+  watermarkPolicy     String?              @db.VarChar(40)
   createdAt            DateTime            @default(now())
   createdBy            User                @relation("AiImageAssetCreator", fields: [createdById], references: [id], onDelete: Cascade)
   reviewedBy           User?               @relation("AiImageReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
@@ -1013,6 +1034,7 @@ model AiFilmShot {
   shotNumber                    Int
   durationSeconds               Int                   @default(8)
   prompt                        String                @db.Text
+  directorNote                  String?               @db.Text
   cameraDirection               String?               @db.Text
   action                        String?               @db.Text
   dialogue                      String?               @db.Text

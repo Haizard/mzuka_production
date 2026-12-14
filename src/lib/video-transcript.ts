@@ -35,6 +35,28 @@ export type VideoSpeechBoundaryIssue = {
   word: string;
 };
 
+export type VideoTranscriptReviewSuggestion = {
+  clipNumber: number;
+  startSeconds: number;
+  endSeconds: number;
+  kind: "FILLER" | "SILENCE";
+  text: string;
+};
+
+export function findTranscriptReviewSuggestions(transcript: VideoTranscript): VideoTranscriptReviewSuggestion[] {
+  const fillerWords = new Set(["um", "uh", "erm", "er", "like", "youknow"]);
+  const suggestions: VideoTranscriptReviewSuggestion[] = [];
+  for (const clip of transcript.clips) {
+    for (const [index, word] of clip.words.entries()) {
+      const normalized = word.text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      if (fillerWords.has(normalized)) suggestions.push({ clipNumber: clip.clipNumber, startSeconds: word.startSeconds, endSeconds: word.endSeconds, kind: "FILLER", text: word.text });
+      const next = clip.words[index + 1];
+      if (next && next.startSeconds - word.endSeconds >= 1.5) suggestions.push({ clipNumber: clip.clipNumber, startSeconds: word.endSeconds, endSeconds: next.startSeconds, kind: "SILENCE", text: `${(next.startSeconds - word.endSeconds).toFixed(1)}s gap` });
+    }
+  }
+  return suggestions.slice(0, 500);
+}
+
 export function buildPlannerTranscriptContext(
   transcript: VideoTranscript,
   editRequest: string,

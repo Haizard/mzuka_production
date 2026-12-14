@@ -21,6 +21,7 @@ import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-editor-storage";
 import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
 import { randomUUID } from "node:crypto";
+import type { Prisma } from "@prisma/client";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -104,6 +105,25 @@ const SourceDurationsSchema = z.array(z.number().finite().positive()).min(1).max
 const SourceAssetIdsSchema = z.array(z.string().cuid()).min(1).max(5)
   .refine((ids) => new Set(ids).size === ids.length);
 
+const VideoEditorPresetSettingsSchema = z.object({
+  stylePreset: z.enum(["documentary", "warm_event", "social_energy", "luxury_editorial"]).optional(),
+  aspectRatio: z.enum(["16:9", "9:16", "1:1"]),
+  quality: z.enum(["preview", "high", "4k"]),
+  framing: z.enum(["fit", "fill"]).optional(),
+  style: z.enum(["natural", "warm", "cinematic"]).optional(),
+  audio: z.enum(["original", "mute", "music", "mix"]).optional(),
+  captionStyle: z.record(z.string(), z.unknown()).nullable().optional(),
+  branding: z.object({
+    overlays: z.array(z.record(z.string(), z.unknown())).max(20),
+  }).optional(),
+}).strict();
+type VideoEditorPresetSettings = z.infer<typeof VideoEditorPresetSettingsSchema>;
+
+const CreateVideoEditorPresetSchema = z.object({
+  name: z.string().trim().min(2).max(60),
+  settings: VideoEditorPresetSettingsSchema,
+});
+
 async function isAiProviderConfigured() {
   return Boolean(await getGeminiApiKey());
 }
@@ -111,7 +131,7 @@ async function isAiProviderConfigured() {
 export async function getVideoEditWorkspaceAction() {
   const user = await requireAdminAccess("/admin/video-editor");
 
-  const [galleries, jobs, generatedShots] = await Promise.all([
+  const [galleries, jobs, generatedShots, presets] = await Promise.all([
     prisma.gallery.findMany({
       where: { mediaAssets: { some: { kind: "VIDEO" } } },
       select: {
@@ -155,6 +175,11 @@ export async function getVideoEditWorkspaceAction() {
         gallery: { select: { title: true } },
       },
     }),
+    prisma.videoEditorPreset.findMany({
+      take: 30,
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, name: true, settings: true, updatedAt: true },
+    }),
   ]);
 
   return {
@@ -193,7 +218,34 @@ export async function getVideoEditWorkspaceAction() {
       mediaAssetId: job.outputMediaAssetId,
       createdAt: job.createdAt.toISOString(),
     })),
+    presets: presets.map((preset) => ({
+      id: preset.id,
+      name: preset.name,
+      settings: VideoEditorPresetSettingsSchema.parse(preset.settings),
+      updatedAt: preset.updatedAt.toISOString(),
+    })),
   };
+}
+
+export async function createVideoEditorPresetAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = CreateVideoEditorPresetSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid video editor preset." };
+  }
+  const preset = await prisma.videoEditorPreset.create({
+    data: { createdById: user.id, name: parsed.data.name, settings: parsed.data.settings as Prisma.InputJsonValue },
+    select: { id: true, name: true, settings: true, updatedAt: true },
+  });
+  return { success: true as const, preset: { ...preset, settings: VideoEditorPresetSettingsSchema.parse(preset.settings), updatedAt: preset.updatedAt.toISOString() } };
+}
+
+export async function deleteVideoEditorPresetAction(presetId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.string().cuid().safeParse(presetId);
+  if (!parsed.success) return { success: false as const, error: "Invalid preset." };
+  await prisma.videoEditorPreset.deleteMany({ where: { id: parsed.data, createdById: user.id } });
+  return { success: true as const };
 }
 
 export async function createVideoGenerationJobAction(input: unknown) {

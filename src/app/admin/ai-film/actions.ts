@@ -90,7 +90,7 @@ export async function listAiFilmProjectsAction() {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
             screenplay: true, continuityIn: true, continuityOut: true,
             shots: { orderBy: { shotNumber: "asc" }, select: {
-              id: true, shotNumber: true, durationSeconds: true, prompt: true,
+              id: true, shotNumber: true, durationSeconds: true, prompt: true, directorNote: true,
               status: true, selectedOutputKey: true, selectedOutputStorageProvider: true,
             } },
           } },
@@ -100,6 +100,39 @@ export async function listAiFilmProjectsAction() {
       locations: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true } },
     },
   });
+}
+
+export async function getAiFilmContinuityReportAction(projectId: string) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const project = await prisma.aiFilmProject.findFirst({
+    where: { id: projectId, createdById: user.id },
+    select: {
+      id: true,
+      characters: { select: { id: true, name: true, referenceAssetIds: true, continuityState: true } },
+      episodes: { orderBy: { episodeNumber: "asc" }, select: { episodeNumber: true, title: true, scenes: { orderBy: { sceneNumber: "asc" }, select: { sceneNumber: true, heading: true, continuityIn: true, continuityOut: true, shots: { select: { shotNumber: true, characterIds: true } } } } } },
+    },
+  });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  const warnings: Array<{ severity: "HIGH" | "MEDIUM" | "LOW"; location: string; message: string }> = [];
+  const charactersById = new Map(project.characters.map((character) => [character.id, character]));
+  for (const character of project.characters) {
+    const references = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds : [];
+    if (references.length === 0) warnings.push({ severity: "HIGH", location: `Character · ${character.name}`, message: "No identity reference is attached. Generated shots may drift in face, wardrobe, or age." });
+    if (!character.continuityState) warnings.push({ severity: "MEDIUM", location: `Character · ${character.name}`, message: "The continuity ledger has no established visual or performance facts." });
+  }
+  for (const episode of project.episodes) for (const scene of episode.scenes) {
+    const location = `E${episode.episodeNumber} · S${scene.sceneNumber} · ${scene.heading}`;
+    if (!scene.continuityIn || !scene.continuityOut) warnings.push({ severity: "MEDIUM", location, message: "Continuity in/out is incomplete; review time, wardrobe, props, and emotional state before generating more shots." });
+    for (const shot of scene.shots) {
+      const ids = Array.isArray(shot.characterIds) ? shot.characterIds.filter((value): value is string => typeof value === "string") : [];
+      for (const id of ids) if (!charactersById.has(id)) warnings.push({ severity: "HIGH", location: `${location} · Shot ${shot.shotNumber}`, message: "Shot references a character missing from the project story bible." });
+      for (const id of ids) {
+        const character = charactersById.get(id);
+        if (character && (!Array.isArray(character.referenceAssetIds) || character.referenceAssetIds.length === 0)) warnings.push({ severity: "HIGH", location: `${location} · Shot ${shot.shotNumber}`, message: `${character.name} is used here without an identity reference.` });
+      }
+    }
+  }
+  return { success: true as const, checkedAt: new Date().toISOString(), warnings, summary: { high: warnings.filter((warning) => warning.severity === "HIGH").length, medium: warnings.filter((warning) => warning.severity === "MEDIUM").length, low: warnings.filter((warning) => warning.severity === "LOW").length } };
 }
 
 export async function listAiFilmReferencePhotosAction() {
@@ -512,6 +545,16 @@ export async function reviewAiFilmShotAction(input: unknown) {
   });
   if (!shot || shot.status !== "REVIEW" || !shot.selectedOutputKey) return { success: false as const, error: "Only a completed shot can be reviewed." };
   await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { status: parsed.data.decision === "APPROVE" ? "APPROVED" : "PLANNED" } });
+  return { success: true as const };
+}
+
+export async function saveAiFilmShotDirectorNoteAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ shotId: z.string().cuid(), note: z.string().trim().max(2000) }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Director notes must be 2,000 characters or fewer." };
+  const shot = await prisma.aiFilmShot.findFirst({ where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id } } } }, select: { id: true } });
+  if (!shot) return { success: false as const, error: "Shot not found in this film project." };
+  await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { directorNote: parsed.data.note || null } });
   return { success: true as const };
 }
 
