@@ -55,6 +55,7 @@ import {
   type VideoEditorPanelId,
 } from "@/lib/video-editor-workspaces";
 import { AudioMixer } from "./audio-mixer";
+import { AdvancedAiPanel } from "./advanced-ai-panel";
 import { ColorGrading } from "./color-grading";
 import { LoudnessMeter } from "./loudness-meter";
 import { SourceStoryboard } from "./source-storyboard";
@@ -2669,6 +2670,15 @@ export default function AdminVideoEditorPage() {
         </div>
         <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
       </header>
+
+      <AdvancedAiPanel
+        jobId={activeJobId}
+        galleryId={jobDetail?.galleryId ?? selectedGalleryId}
+        sourceAssetIds={jobDetail?.sourceAssetIds ?? selectedVideoIds}
+        activeSourceAssetId={activeSourceAssetId}
+        providerAvailable={Boolean(workspace?.videoGenerationAvailable)}
+        onRefresh={() => void loadWorkspace()}
+      />
 
       <div className="ve-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 text-[11px] shadow-lg shadow-black/10">
         <span className="text-zinc-500">Workspace</span>

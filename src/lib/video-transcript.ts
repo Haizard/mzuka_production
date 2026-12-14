@@ -39,9 +39,29 @@ export type VideoTranscriptReviewSuggestion = {
   clipNumber: number;
   startSeconds: number;
   endSeconds: number;
-  kind: "FILLER" | "SILENCE";
+  kind: "FILLER" | "SILENCE" | "SPEAKER" | "VOICE";
   text: string;
 };
+
+export type VideoSpeakerVoiceSuggestion = VideoTranscriptReviewSuggestion & {
+  speaker?: string;
+  cleanup: "NOISE_REDUCTION" | "LEVELING" | "SPEAKER_REVIEW";
+};
+
+export function findSpeakerAndVoiceSuggestions(transcript: VideoTranscript): VideoSpeakerVoiceSuggestion[] {
+  const suggestions: VideoSpeakerVoiceSuggestion[] = [];
+  for (const clip of transcript.clips) {
+    const speakerCounts = new Map<string, number>();
+    for (const word of clip.words) {
+      const speaker = (word as typeof word & { speaker?: string }).speaker;
+      if (speaker) speakerCounts.set(speaker, (speakerCounts.get(speaker) ?? 0) + 1);
+    }
+    const dominant = [...speakerCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (speakerCounts.size > 1) suggestions.push({ kind: "SPEAKER", clipNumber: clip.clipNumber, startSeconds: clip.words[0]?.startSeconds ?? 0, endSeconds: clip.words.at(-1)?.endSeconds ?? 0, text: `${speakerCounts.size} speakers detected; review speaker labels`, speaker: dominant, cleanup: "SPEAKER_REVIEW" });
+    if (clip.words.length > 0) suggestions.push({ kind: "VOICE", clipNumber: clip.clipNumber, startSeconds: clip.words[0].startSeconds, endSeconds: clip.words.at(-1)?.endSeconds ?? clip.words[0].endSeconds, text: "Normalize dialogue level and reduce steady background noise", cleanup: "LEVELING" });
+  }
+  return suggestions;
+}
 
 export function findTranscriptReviewSuggestions(transcript: VideoTranscript): VideoTranscriptReviewSuggestion[] {
   const fillerWords = new Set(["um", "uh", "erm", "er", "like", "youknow"]);

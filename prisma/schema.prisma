@@ -270,6 +270,8 @@ enum AuditAction {
   AI_IMAGE_CANCELLED
   AI_IMAGE_RETRY_REQUESTED
   AI_IMAGE_DELIVERY_SAFETY_UPDATED
+  VIDEO_EDITOR_ADVANCED_REQUESTED
+  VIDEO_EDITOR_TEMPLATE_CREATED
   AI_FILM_JOB_CANCELLED
   AI_FILM_JOB_RETRY_REQUESTED
 }
@@ -322,6 +324,7 @@ model User {
   uploadedAssets            MediaAsset[]              @relation("UploadedByStaff")
   videoEditJobs             VideoEditJob[]            @relation("VideoEditCreatedBy")
   videoEditorPresets        VideoEditorPreset[]       @relation("VideoEditorPresetCreator")
+  videoEditorTemplates      VideoEditorTemplate[]     @relation("VideoEditorTemplateCreator")
   videoGenerationJobs       VideoGenerationJob[]      @relation("VideoGenerationCreatedBy")
   aiFilmProjects            AiFilmProject[]           @relation("AiFilmProjectCreator")
   aiFilmProductionJobs      AiFilmProductionJob[]     @relation("AiFilmJobCreator")
@@ -743,6 +746,14 @@ model VideoEditJob {
   revisionContext          Json?
   revisionOfJobId          String?
   planCheckpoints          Json?
+  speakerDetection         Boolean               @default(false)
+  voiceCleanupSuggestions  Json?
+  advancedSearchIndex      Json?
+  referenceAssetIds        Json?
+  motionReferenceAssetIds  Json?
+  providerCapabilities     Json?
+  proxyStorageKey          String?
+  templateId               String?
   sourceDurations          Json?
   sourceWindowStartSeconds Float?
   sourceWindowEndSeconds   Float?
@@ -785,6 +796,19 @@ model VideoEditorPreset {
   @@index([createdById, updatedAt])
 }
 
+model VideoEditorTemplate {
+  id          String   @id @default(cuid())
+  createdById String
+  name        String
+  description String?  @db.Text
+  settings    Json
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  createdBy   User     @relation("VideoEditorTemplateCreator", fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([createdById, updatedAt])
+}
+
 model VideoGenerationJob {
   id                 String                @id @default(cuid())
   galleryId          String
@@ -793,6 +817,9 @@ model VideoGenerationJob {
   sourceMediaAssetId String?
   task               VideoGenerationTask   @default(GENERATE)
   prompt             String                @db.Text
+  transformation     String?
+  referenceAssetIds  Json?
+  motionReferenceAssetIds Json?
   durationSeconds    Int                   @default(6)
   aspectRatio        String                @default("16:9")
   resolution         String                @default("720p")

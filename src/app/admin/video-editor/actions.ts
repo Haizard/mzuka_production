@@ -13,7 +13,7 @@ import {
 import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { VideoEditQualityReportSchema } from "@/lib/video-edit-quality";
 import { isWhisperEnabled } from "@/lib/video-whisper";
-import { VIDEO_TRANSCRIPTION_MODELS, VideoTranscriptSchema } from "@/lib/video-transcript";
+import { VIDEO_TRANSCRIPTION_MODELS, VideoTranscriptSchema, findSpeakerAndVoiceSuggestions } from "@/lib/video-transcript";
 import { applyCaptionTranslations, buildCaptionTranslationPrompt } from "@/lib/video-caption-translation";
 import { generateGeminiText } from "@/lib/ai-client";
 import { isGeminiVideoGenerationConfigured } from "@/lib/video-generation";
@@ -76,6 +76,9 @@ const CreateVideoGenerationSchema = z.object({
   durationSeconds: z.number().int().min(3).max(15),
   aspectRatio: z.enum(["16:9", "9:16"]),
   resolution: z.enum(["720p", "1080p", "4k"]).default("4k"),
+  transformation: z.enum(["GENERATE", "EXTEND", "RELIGHT", "BACKGROUND_REPLACE", "REFRAME"]).default("GENERATE"),
+  referenceAssetIds: z.array(z.string().cuid()).max(5).default([]),
+  motionReferenceAssetIds: z.array(z.string().cuid()).max(3).default([]),
 });
 
 const SaveDraftSchema = z.object({
@@ -299,11 +302,96 @@ export async function createVideoGenerationJobAction(input: unknown) {
       durationSeconds: parsed.data.durationSeconds,
       aspectRatio: parsed.data.aspectRatio,
       resolution: parsed.data.resolution,
+      transformation: parsed.data.transformation,
+      referenceAssetIds: parsed.data.referenceAssetIds,
+      motionReferenceAssetIds: parsed.data.motionReferenceAssetIds,
       status: "QUEUED",
     },
     select: { id: true },
   });
   return { success: true as const, jobId: job.id };
+}
+
+const AdvancedConfigSchema = z.object({
+  jobId: z.string().cuid(),
+  speakerDetection: z.boolean(),
+  referenceAssetIds: z.array(z.string().cuid()).max(5),
+  motionReferenceAssetIds: z.array(z.string().cuid()).max(3),
+  proxyStorageKey: z.string().trim().max(500).nullable().optional(),
+});
+
+export async function saveVideoEditorAdvancedConfigAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = AdvancedConfigSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Invalid advanced editor settings." };
+  const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true } });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const { jobId, ...data } = parsed.data;
+  await prisma.videoEditJob.update({ where: { id: jobId }, data: { speakerDetection: data.speakerDetection, referenceAssetIds: data.referenceAssetIds, motionReferenceAssetIds: data.motionReferenceAssetIds, proxyStorageKey: data.proxyStorageKey ?? null, providerCapabilities: { GEMINI: { visualAnalysis: true, generation: true, speakerDetection: false, relighting: true, backgroundReplacement: true, reframing: true }, checkedAt: new Date().toISOString() } } });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_ADVANCED_REQUESTED", entity: "VideoEditJob", entityId: jobId, metadata: { speakerDetection: data.speakerDetection, referenceCount: data.referenceAssetIds.length, motionReferenceCount: data.motionReferenceAssetIds.length } } });
+  return { success: true as const };
+}
+
+export async function createVideoProxyUploadUrlAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({ jobId: z.string().cuid(), filename: z.string().trim().min(1).max(180), mimeType: z.string().regex(/^video\//), sizeBytes: z.number().int().positive().max(2_000_000_000) }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a video proxy up to 2 GB." };
+  const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, gallery: { select: { bookingId: true } } } });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const upload = getVideoEditStorageProvider() === "S3"
+    ? await generateS3UploadUrl(job.gallery.bookingId, `proxy_${parsed.data.filename}`, parsed.data.mimeType, "raw", parsed.data.sizeBytes)
+    : await generateR2UploadUrl(job.gallery.bookingId, `proxy_${parsed.data.filename}`, parsed.data.mimeType, "raw", parsed.data.sizeBytes);
+  return { success: true as const, uploadUrl: upload.uploadUrl, key: upload.s3Key };
+}
+
+export async function analyzeVideoEditorAudioAction(jobId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const job = await prisma.videoEditJob.findFirst({ where: { id: jobId, createdById: user.id }, select: { id: true, transcript: true, visualAnalysis: true } });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const transcript = VideoTranscriptSchema.safeParse(job.transcript);
+  const suggestions = transcript.success ? findSpeakerAndVoiceSuggestions(transcript.data) : [];
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { speakerDetection: true, voiceCleanupSuggestions: suggestions as Prisma.InputJsonValue } });
+  return { success: true as const, suggestions };
+}
+
+export async function searchVideoEditorSourcesAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({ jobId: z.string().cuid(), query: z.string().trim().min(2).max(100) }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Enter at least two characters to search." };
+  const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, visualAnalysis: true, transcript: true } });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const needle = parsed.data.query.toLowerCase();
+  const hits: Array<{ kind: "VISUAL" | "AUDIO" | "TRANSCRIPT"; clipNumber: number; startSeconds: number; endSeconds?: number; text: string }> = [];
+  const analysis = VideoVisualAnalysisSchema.safeParse(job.visualAnalysis);
+  if (analysis.success) for (const clip of analysis.data.clips) {
+    const visualText = [clip.summary, ...(clip.shots ?? []).map((shot) => `${shot.subjectDescription} ${shot.shotType} ${shot.cameraMovement}`), ...clip.highlights.map((item) => item.description)].join(" ");
+    if (visualText.toLowerCase().includes(needle)) hits.push({ kind: "VISUAL", clipNumber: clip.clipNumber, startSeconds: clip.shots?.[0]?.startSeconds ?? 0, text: visualText.slice(0, 180) });
+    for (const item of clip.audioHighlights ?? []) if (item.description.toLowerCase().includes(needle) || item.kind.toLowerCase().includes(needle)) hits.push({ kind: "AUDIO", clipNumber: clip.clipNumber, startSeconds: item.startSeconds, endSeconds: item.endSeconds, text: `${item.kind}: ${item.description}` });
+  }
+  const transcript = VideoTranscriptSchema.safeParse(job.transcript);
+  if (transcript.success) for (const clip of transcript.data.clips) {
+    const words = clip.words.filter((word) => word.text.toLowerCase().includes(needle));
+    for (const word of words.slice(0, 20)) hits.push({ kind: "TRANSCRIPT", clipNumber: clip.clipNumber, startSeconds: word.startSeconds, endSeconds: word.endSeconds, text: word.text });
+  }
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { advancedSearchIndex: { query: parsed.data.query, hitCount: hits.length, searchedAt: new Date().toISOString() } } });
+  return { success: true as const, hits: hits.slice(0, 50) };
+}
+
+export async function getVideoRevisionComparisonAction(jobId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const job = await prisma.videoEditJob.findFirst({ where: { id: jobId, createdById: user.id }, select: { id: true, prompt: true, status: true, outputMediaAssetId: true, revisionOfJob: { select: { id: true, prompt: true, status: true, outputMediaAssetId: true } } } });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  return { success: true as const, current: { id: job.id, prompt: job.prompt, status: job.status, mediaAssetId: job.outputMediaAssetId }, previous: job.revisionOfJob ? { id: job.revisionOfJob.id, prompt: job.revisionOfJob.prompt, status: job.revisionOfJob.status, mediaAssetId: job.revisionOfJob.outputMediaAssetId } : null };
+}
+
+const TemplateSchema = z.object({ name: z.string().trim().min(2).max(60), description: z.string().trim().max(500).optional(), settings: z.record(z.string(), z.unknown()) });
+export async function createVideoEditorTemplateAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = TemplateSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Enter a template name and valid settings." };
+  const template = await prisma.videoEditorTemplate.create({ data: { createdById: user.id, name: parsed.data.name, description: parsed.data.description || null, settings: parsed.data.settings as Prisma.InputJsonValue }, select: { id: true, name: true, description: true, settings: true, updatedAt: true } });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_TEMPLATE_CREATED", entity: "VideoEditorTemplate", entityId: template.id, metadata: { name: template.name } } });
+  return { success: true as const, template };
 }
 
 export async function createVideoEditJobAction(input: unknown) {
