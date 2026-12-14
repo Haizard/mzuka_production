@@ -2,7 +2,7 @@
 
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
-import { requireAdminAccess } from "@/lib/admin-permissions";
+import { requireAdminAccess, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateGeminiText } from "@/lib/ai-client";
@@ -23,8 +23,16 @@ const CreateProjectSchema = z.object({
   premise: z.string().trim().min(30).max(4000),
   genre: z.string().trim().max(100).default("Drama"),
   creativeBrief: z.string().trim().min(20).max(4000),
+  sourceScript: z.string().trim().max(20000).optional(),
   targetRuntimeMinutes: z.number().int().min(30).max(180),
   episodeTargetMinutes: z.number().int().min(5).max(15),
+});
+
+const PublicCatalogSchema = z.object({
+  projectId: z.string().cuid(),
+  slug: z.string().trim().min(3).max(120).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, numbers and hyphens for the movie URL."),
+  synopsis: z.string().trim().min(20).max(2000),
+  status: z.enum(["UPCOMING", "PUBLISHED", "ARCHIVED"]),
 });
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
@@ -66,6 +74,7 @@ export async function listAiFilmProjectsAction() {
       id: true, title: true, premise: true, genre: true,
       targetRuntimeMinutes: true, episodeTargetMinutes: true,
       status: true, storyBible: true, approvedStoryAt: true, updatedAt: true, finalOutputKey: true,
+      publicSlug: true, publicStatus: true, publicSynopsis: true,
       soundtracks: { orderBy: { createdAt: "desc" }, select: { id: true, name: true, mimeType: true } },
       episodes: {
         orderBy: { episodeNumber: "asc" },
@@ -74,7 +83,8 @@ export async function listAiFilmProjectsAction() {
           targetRuntimeSeconds: true, status: true, outputKey: true, rawOutputKey: true, audioFinishedAt: true,
           audioMixReport: true, audioSettings: true, subtitleSrtKey: true, subtitleVttKey: true,
           subtitleLanguage: true, subtitleCues: true, subtitlesReviewedAt: true, deliveryOutputKey: true,
-          deliveryManifest: true, deliveryReadyAt: true,
+          deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true,
+          publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true,
           productionJobs: { orderBy: { createdAt: "desc" }, take: 8, select: { id: true, task: true, status: true, error: true, createdAt: true } },
           scenes: { orderBy: { sceneNumber: "asc" }, select: {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
@@ -144,6 +154,96 @@ export async function createAiFilmProjectAction(input: unknown) {
   return { success: true as const, projectId: project.id };
 }
 
+export async function publishAiFilmCatalogAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = PublicCatalogSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the movie catalog details." };
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: parsed.data.projectId, createdById: user.id }, select: { id: true, finalOutputKey: true, episodes: { select: { status: true, deliveryOutputKey: true } } } });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  if (parsed.data.status === "PUBLISHED" && !project.finalOutputKey && !project.episodes.some((episode) => episode.status === "APPROVED" && episode.deliveryOutputKey)) return { success: false as const, error: "Publish at least one approved episode or complete the feature master first." };
+  try {
+    await prisma.aiFilmProject.update({ where: { id: project.id }, data: { publicSlug: parsed.data.slug, publicSynopsis: parsed.data.synopsis, publicStatus: parsed.data.status, publicPublishedAt: parsed.data.status === "PUBLISHED" ? new Date() : null } });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { success: false as const, error: "That movie URL is already in use." };
+    throw error;
+  }
+  return { success: true as const };
+}
+
+const PublicEpisodeSchema = z.object({ episodeId: z.string().cuid(), status: z.enum(["PRIVATE", "UPCOMING", "PUBLISHED"]), releaseAt: z.string().datetime().nullable().optional() });
+
+export async function setAiFilmEpisodePublicStatusAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = PublicEpisodeSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Check the episode release settings." };
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, status: true, deliveryOutputKey: true } });
+  if (!episode) return { success: false as const, error: "Episode not found." };
+  if (parsed.data.status === "PUBLISHED" && (episode.status !== "APPROVED" || !episode.deliveryOutputKey)) return { success: false as const, error: "Only an approved episode with a delivery master can be published." };
+  await prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { publicStatus: parsed.data.status, publicReleaseAt: parsed.data.releaseAt ? new Date(parsed.data.releaseAt) : null } });
+  return { success: true as const };
+}
+
+const FilmJobControlSchema = z.object({ jobId: z.string().cuid(), action: z.enum(["CANCEL", "RETRY"]) });
+
+export async function controlAiFilmProductionJobAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = FilmJobControlSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid film job action." };
+  const job = await prisma.aiFilmProductionJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, status: true, attempts: true, maxAttempts: true, shotId: true } });
+  if (!job) return { success: false as const, error: "The film job is not available in your workspace." };
+  if (parsed.data.action === "CANCEL") {
+    if (!["QUEUED", "PROCESSING"].includes(job.status)) return { success: false as const, error: "Only queued or processing film jobs can be cancelled." };
+    await prisma.$transaction([
+      prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Cancelled by staff.", finishedAt: new Date() } }),
+      ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "PLANNED" } })] : []),
+      prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_CANCELLED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status } } }),
+    ]);
+    return { success: true as const };
+  }
+  if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
+  if (job.attempts >= job.maxAttempts) return { success: false as const, error: "This film job has reached its retry limit." };
+  await prisma.$transaction([
+    prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null } }),
+    ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["FAILED", "PLANNED"] } }, data: { status: "QUEUED" } })] : []),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_RETRY_REQUESTED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: job.attempts + 1 } } }),
+  ]);
+  return { success: true as const };
+}
+
+export async function listAiFilmDeliveryGalleriesAction() {
+  const user = await requireAdminAccess("/admin/ai-film");
+  if (!canUploadToGalleries(user)) return [];
+  return prisma.gallery.findMany({ orderBy: { createdAt: "desc" }, take: 100, select: { id: true, title: true, booking: { select: { client: { select: { name: true } } } } } });
+}
+
+const PublishEpisodeSchema = z.object({ episodeId: z.string().cuid(), galleryId: z.string().cuid() });
+
+export async function publishApprovedAiFilmEpisodeAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  if (!canUploadToGalleries(user)) return { success: false as const, error: "You do not have permission to deliver gallery media." };
+  const parsed = PublishEpisodeSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose an episode and destination gallery." };
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, status: true, deliveryOutputKey: true, deliveryStorageProvider: true, deliveryMediaAssetId: true, title: true, episodeNumber: true } });
+  if (!episode) return { success: false as const, error: "The film episode is not available in your workspace." };
+  if (episode.status !== "APPROVED" || !episode.deliveryOutputKey || !episode.deliveryStorageProvider) return { success: false as const, error: "Only an approved episode with a delivery master can enter a customer gallery." };
+  if (episode.deliveryMediaAssetId) return { success: true as const, mediaAssetId: episode.deliveryMediaAssetId };
+  const deliveryOutputKey = episode.deliveryOutputKey;
+  const deliveryStorageProvider = episode.deliveryStorageProvider;
+  const gallery = await prisma.gallery.findUnique({ where: { id: parsed.data.galleryId }, select: { id: true } });
+  if (!gallery) return { success: false as const, error: "The destination gallery was not found." };
+  const mediaAssetId = await prisma.$transaction(async (tx) => {
+    const claim = await tx.aiFilmEpisode.updateMany({ where: { id: episode.id, status: "APPROVED", deliveryMediaAssetId: null }, data: { deliveryMediaAssetId: "pending" } });
+    if (claim.count !== 1) return null;
+    const safeTitle = episode.title.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "master";
+    const mediaAsset = await tx.mediaAsset.create({ data: { galleryId: gallery.id, kind: "VIDEO", storageProvider: deliveryStorageProvider, originalKey: deliveryOutputKey, filename: `episode-${episode.episodeNumber}-${safeTitle}.mp4`, mimeType: "video/mp4", releaseStatus: "DRAFT", uploadedByStaffId: user.id }, select: { id: true } });
+    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { deliveryMediaAssetId: mediaAsset.id } });
+    await tx.auditLog.create({ data: { actorId: user.id, action: "MEDIA_UPLOADED", entity: "AiFilmEpisode", entityId: episode.id, metadata: { mediaAssetId: mediaAsset.id, galleryId: gallery.id, deliveryStatus: "DRAFT" } } });
+    return mediaAsset.id;
+  });
+  if (!mediaAssetId) return { success: false as const, error: "This episode is already being delivered." };
+  return { success: true as const, mediaAssetId };
+}
+
 export async function developAiFilmStoryAction(projectIdInput: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   if (!(await getGeminiApiKey())) return { success: false as const, error: "Film project saved. Configure a Gemini API key in Admin Settings before developing its story bible." };
@@ -157,7 +257,7 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
       title: project.title,
       premise: project.premise,
       genre: project.genre ?? "Drama",
-      creativeBrief: project.creativeBrief,
+      creativeBrief: `${project.creativeBrief}${project.sourceScript ? `\n\nSource script or treatment:\n${project.sourceScript}` : ""}`.slice(0, 24000),
       targetRuntimeMinutes: project.targetRuntimeMinutes,
       episodeTargetMinutes: project.episodeTargetMinutes,
     });

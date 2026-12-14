@@ -483,6 +483,7 @@ export default function AdminVideoEditorPage() {
   const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [sourceSearch, setSourceSearch] = useState("");
+  const [transcriptSearch, setTranscriptSearch] = useState("");
   const [sourceSeekTarget, setSourceSeekTarget] = useState<number | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const aiProvider = "GEMINI" as const;
@@ -3375,6 +3376,7 @@ export default function AdminVideoEditorPage() {
 
               {jobDetail.transcript && (
                 <section className="space-y-2 rounded-lg border border-violet-900/60 bg-violet-950/20 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2"><input value={transcriptSearch} onChange={(event) => setTranscriptSearch(event.target.value)} placeholder="Search transcript…" aria-label="Search transcript" className="rounded border border-violet-800/60 bg-black/30 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" /></div>
                   <h3 className="font-medium text-violet-100">Local Whisper transcript · {jobDetail.transcript.model}</h3>
                   <p className="text-xs text-violet-200/80">
                     {jobDetail.transcript.clips.map((clip) =>
@@ -3386,7 +3388,7 @@ export default function AdminVideoEditorPage() {
                       <details key={clip.clipNumber} className="rounded border border-violet-900/40 bg-black/20 p-2">
                         <summary className="cursor-pointer text-xs text-zinc-300">Review word timings · Clip {clip.clipNumber}</summary>
                         <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1">
-                          {clip.words.slice(0, 400).map((word, index) => (
+                          {clip.words.filter((word) => !transcriptSearch.trim() || word.text.toLowerCase().includes(transcriptSearch.trim().toLowerCase())).slice(0, 400).map((word, index) => (
                             <span
                               key={`${word.startSeconds}-${index}`}
                               title={`${formatTime(word.startSeconds)}–${formatTime(word.endSeconds)}${word.confidence === undefined ? "" : ` · confidence ${Math.round(word.confidence * 100)}%`}`}

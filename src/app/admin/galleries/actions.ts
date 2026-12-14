@@ -1,6 +1,8 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { requireApprovedUser } from "@/lib/auth";
 import { requireAdminAccess, canManageGalleries, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
@@ -689,4 +691,26 @@ export async function getAdminGalleries() {
     console.error("Failed to fetch galleries:", error);
     return { success: false, error: "Failed to load galleries", galleries: [] };
   }
+}
+
+const RevisionUpdateSchema = z.object({
+  requestId: z.string().cuid(),
+  status: z.enum(["OPEN", "IN_PROGRESS", "RESOLVED", "CANCELLED"]),
+  staffResponse: z.string().trim().max(2000).optional(),
+});
+
+export async function updateGalleryRevisionRequestAction(formData: FormData) {
+  const staff = await requireAdminAccess("/admin/galleries");
+  const parsed = RevisionUpdateSchema.safeParse({
+    requestId: String(formData.get("requestId") ?? ""),
+    status: String(formData.get("status") ?? ""),
+    staffResponse: String(formData.get("staffResponse") ?? "") || undefined,
+  });
+  if (!parsed.success) throw new Error("Choose a valid revision status and response.");
+  const request = await prisma.galleryRevisionRequest.findUnique({ where: { id: parsed.data.requestId }, select: { id: true, galleryId: true } });
+  if (!request) throw new Error("Revision request not found.");
+  await prisma.galleryRevisionRequest.update({ where: { id: request.id }, data: { status: parsed.data.status, staffResponse: parsed.data.staffResponse ?? null, resolvedAt: parsed.data.status === "RESOLVED" ? new Date() : null } });
+  await prisma.auditLog.create({ data: { actorId: staff.id, action: "MEDIA_RELEASED", entity: "GalleryRevisionRequest", entityId: request.id, metadata: { status: parsed.data.status } } });
+  revalidatePath(`/admin/galleries/${request.galleryId}`);
+  revalidatePath(`/client/galleries/${request.galleryId}`);
 }

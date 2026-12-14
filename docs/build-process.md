@@ -247,6 +247,8 @@ Goal: expand from photography platform to full media/business OS.
 
 Status: AI Video Editor MVP implemented; the wider command-center roadmap remains in progress.
 
+The AI studios are internal production tools in the current product phase. Customers receive only reviewed and approved deliverables through the protected gallery and delivery flow; they do not receive direct access to studio routes, prompts, providers, raw generations or worker controls. See [`docs/ai-studios-product-roadmap.md`](ai-studios-product-roadmap.md) for the product scope, feature implementation plan and delivery roadmap.
+
 Required work:
 
 - [ ] AI assistant
@@ -261,6 +263,16 @@ Required work:
 - [ ] Legal center
 - [ ] Advanced analytics
 - [ ] Founder command controls
+
+AI Image Studio now keeps generated outputs private until a staff member moves them through `PRIVATE → IN_REVIEW → APPROVED`. An approved image can be added to a selected customer gallery as `DRAFT`; the existing gallery release workflow remains responsible for customer visibility. Migration: `20261214150000_ai_image_delivery_asset`.
+
+Image jobs can also be cancelled while queued/processing and retried from `FAILED` or `CANCELLED` while attempts remain. These controls preserve the original job and write audit events; migration: `20261214160000_ai_image_job_controls`.
+
+The Image Studio supports up to four private variants per brief, and the Film Studio accepts optional source scripts or treatments that are passed to story development as reference material. Both remain behind staff review gates. The film source-material column is added by migration `20261214170000_ai_film_source_script`.
+
+AI Film production jobs now expose staff cancel/retry controls for queued, processing, failed and cancelled jobs, including shot-state repair on cancellation/retry. Audit enum migration: `20261214180000_ai_film_job_controls`.
+
+Approved AI Film episode delivery masters can now be added to a selected customer gallery as `DRAFT` video assets. Gallery Management still controls final release to the customer. Migration: `20261214190000_ai_film_episode_delivery_asset`.
 
 ### AI Video Editor MVP
 
@@ -1311,6 +1323,17 @@ The dedicated `/admin/ai-film` workflow supports AI-authored feature projects fr
 This is a shot-based production workflow, not a one-request feature-film generator. The feature is assembled from many provider-generated clips, so continuity still needs creative review and regeneration; reference images help identity consistency but cannot guarantee identical faces, wardrobe, lip sync, or performances. Generated shot quality is limited by the configured Gemini video model and its per-clip API limits. Selecting 4K for a master scales the assembled image and does not restore detail absent from source shots. Each assembled episode now has its own audio finishing, soundtrack mix, loudness/true-peak QC, Whisper or script-based subtitle draft, editable and reviewable subtitle cues, MP4/SRT/WebVTT delivery package, manifest and hashes, and human approval gate. Feature assembly uses approved delivery masters, one episode at a time.
 
 Migrations: apply `prisma/migrations/20261213100000_ai_film_studio_foundation/migration.sql` first, then `prisma/migrations/20261214120000_ai_film_postproduction/migration.sql` to the configured database before using the complete studio. If the app reports a missing `AiFilmSoundtrack` table, the second migration has not been applied. Start `pnpm video:worker` separately for queued shot generation, audio finishing, subtitle, and delivery jobs. `GEMINI_API_KEY` and video generation model configuration must be available to both the web app and worker.
+
+## Customer AI film movie catalog
+
+AI Film Studio is an internal production tool. Customers do not open the studio or operate the generation workflow. Once staff have a finished feature master or approved episode delivery, they can publish the project into the customer-facing MovieBox-style catalog:
+
+- `/movies` lists published and upcoming AI films, with title, synopsis, runtime and episode count.
+- `/movies/[slug]` is the title page for one film. It shows released episodes with protected download links and upcoming episodes with their release dates, so customers can follow a series while waiting for the next video.
+- `GET /api/movies/[slug]/episodes/[episodeId]/download` checks that the customer is signed in and approved, verifies both movie and episode publication status, then redirects to a short-lived signed storage URL.
+- Staff set the movie slug, customer synopsis and catalog status in `/admin/ai-film`. Each episode also has a private/upcoming/published status and optional release date. A movie cannot be published without a finished feature master or at least one approved delivery episode.
+
+Migration: `prisma/migrations/20261214200000_ai_film_movie_catalog/migration.sql` adds movie and episode publication metadata. The catalog is intentionally separate from Galleries, which remain the private delivery workspace for client projects. Poster art, trailers, streaming playback, subscriptions and recommendations are follow-on enhancements; the current slice establishes the release pipeline and customer browsing/download experience.
 
 ## Creative Studio workflows
 

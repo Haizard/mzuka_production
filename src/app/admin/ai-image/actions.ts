@@ -1,7 +1,7 @@
 "use server";
 
 import { z } from "zod";
-import { requireAdminAccess } from "@/lib/admin-permissions";
+import { requireAdminAccess, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateAiImageReferenceUploadUrl, generateR2DownloadUrl, getR2ObjectSize } from "@/lib/r2";
@@ -15,6 +15,7 @@ const QueueSchema = z.object({
   sourceAiImageAssetId: z.string().cuid().optional(),
   sourceStorageKey: z.string().max(500).optional(),
   sourceMimeType: ImageMimeType.optional(),
+  batchCount: z.number().int().min(1).max(4).default(1),
 }).superRefine((data, context) => {
   const references = [data.sourceMediaAssetId, data.sourceAiImageAssetId, data.sourceStorageKey].filter(Boolean).length;
   if (data.mode === "EDIT" && references !== 1) context.addIssue({ code: "custom", message: "Choose or upload one source image to edit." });
@@ -37,14 +38,106 @@ export async function createAiImageReferenceUploadUrlAction(input: unknown) {
 export async function listAiImageLibraryAction() {
   const user = await requireAdminAccess("/admin/ai-image");
   const [jobs, photos] = await Promise.all([
-    prisma.aiImageJob.findMany({ where: { createdById: user.id }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, prompt: true, status: true, mode: true, error: true, createdAt: true, updatedAt: true, attempts: true, maxAttempts: true, output: { select: { id: true, filename: true, mimeType: true, storageKey: true } } } }),
+    prisma.aiImageJob.findMany({ where: { createdById: user.id }, orderBy: { createdAt: "desc" }, take: 30, select: { id: true, prompt: true, status: true, mode: true, sourceAiImageAssetId: true, error: true, createdAt: true, updatedAt: true, attempts: true, maxAttempts: true, output: { select: { id: true, filename: true, mimeType: true, storageKey: true, reviewStatus: true, reviewNote: true, reviewedAt: true, deliveryMediaAssetId: true } } } }),
     prisma.mediaAsset.findMany({ where: { kind: "PHOTO", uploadedByStaffId: user.id, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, orderBy: { createdAt: "desc" }, take: 100, select: { id: true, filename: true, mimeType: true } }),
   ]);
   const items = await Promise.all(jobs.map(async (job) => {
     const signed = job.output ? await generateR2DownloadUrl(job.output.storageKey, 1800) : null;
-    return { ...job, previewUrl: signed?.url ?? null, output: job.output ? { id: job.output.id, filename: job.output.filename, mimeType: job.output.mimeType } : null };
+    const sourceJob = job.sourceAiImageAssetId ? jobs.find((candidate) => candidate.output?.id === job.sourceAiImageAssetId) : null;
+    const sourceSigned = sourceJob?.output ? await generateR2DownloadUrl(sourceJob.output.storageKey, 1800) : null;
+    return { ...job, previewUrl: signed?.url ?? null, sourcePreviewUrl: sourceSigned?.url ?? null, output: job.output ? { id: job.output.id, filename: job.output.filename, mimeType: job.output.mimeType, reviewStatus: job.output.reviewStatus, reviewNote: job.output.reviewNote, reviewedAt: job.output.reviewedAt, deliveryMediaAssetId: job.output.deliveryMediaAssetId } : null };
   }));
   return { jobs: items, photos };
+}
+
+const ReviewSchema = z.object({
+  assetId: z.string().cuid(),
+  status: z.enum(["IN_REVIEW", "APPROVED", "REJECTED"]),
+  note: z.string().trim().max(2000).optional(),
+});
+
+export async function reviewAiImageAssetAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-image");
+  const parsed = ReviewSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the review update." };
+
+  const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId, createdById: user.id }, select: { id: true, reviewStatus: true } });
+  if (!asset) return { success: false as const, error: "The image is not available in your library." };
+
+  const nextStatus = parsed.data.status;
+  const validTransition =
+    (asset.reviewStatus === "PRIVATE" && nextStatus === "IN_REVIEW") ||
+    (asset.reviewStatus === "IN_REVIEW" && (nextStatus === "APPROVED" || nextStatus === "REJECTED")) ||
+    (asset.reviewStatus === "REJECTED" && nextStatus === "IN_REVIEW");
+  if (!validTransition) return { success: false as const, error: `An image cannot move from ${asset.reviewStatus.toLowerCase().replace("_", " ")} to ${nextStatus.toLowerCase().replace("_", " ")}.` };
+
+  await prisma.$transaction([
+    prisma.aiImageAsset.update({ where: { id: asset.id }, data: { reviewStatus: nextStatus, reviewNote: parsed.data.note || null, reviewedById: user.id, reviewedAt: new Date() } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: nextStatus === "APPROVED" ? "AI_IMAGE_APPROVED" : nextStatus === "REJECTED" ? "AI_IMAGE_REJECTED" : "AI_IMAGE_REVIEW_REQUESTED", entity: "AiImageAsset", entityId: asset.id, metadata: { from: asset.reviewStatus, to: nextStatus, note: parsed.data.note || null } } }),
+  ]);
+  return { success: true as const };
+}
+
+export async function listAiImageDeliveryGalleriesAction() {
+  const user = await requireAdminAccess("/admin/ai-image");
+  if (!canUploadToGalleries(user)) return [];
+  return prisma.gallery.findMany({ orderBy: { createdAt: "desc" }, take: 100, select: { id: true, title: true, booking: { select: { client: { select: { name: true } } } } } });
+}
+
+const PublishSchema = z.object({ assetId: z.string().cuid(), galleryId: z.string().cuid() });
+
+export async function publishApprovedAiImageAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-image");
+  if (!canUploadToGalleries(user)) return { success: false as const, error: "You do not have permission to deliver gallery media." };
+  const parsed = PublishSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose an image and destination gallery." };
+  const asset = await prisma.aiImageAsset.findFirst({ where: { id: parsed.data.assetId, createdById: user.id }, select: { id: true, storageKey: true, filename: true, mimeType: true, reviewStatus: true, deliveryMediaAssetId: true } });
+  if (!asset) return { success: false as const, error: "The image is not available in your library." };
+  if (asset.reviewStatus !== "APPROVED") return { success: false as const, error: "Only approved images can be added to a customer gallery." };
+  if (asset.deliveryMediaAssetId === "pending") return { success: false as const, error: "This image is already being delivered." };
+  if (asset.deliveryMediaAssetId && asset.deliveryMediaAssetId !== "pending") return { success: true as const, mediaAssetId: asset.deliveryMediaAssetId };
+  const gallery = await prisma.gallery.findUnique({ where: { id: parsed.data.galleryId }, select: { id: true } });
+  if (!gallery) return { success: false as const, error: "The destination gallery was not found." };
+  const mediaAssetId = await prisma.$transaction(async (tx) => {
+    const claim = await tx.aiImageAsset.updateMany({ where: { id: asset.id, reviewStatus: "APPROVED", deliveryMediaAssetId: null }, data: { deliveryMediaAssetId: "pending" } });
+    if (claim.count !== 1) return null;
+    const mediaAsset = await tx.mediaAsset.create({ data: { galleryId: gallery.id, kind: "PHOTO", storageProvider: "R2", originalKey: asset.storageKey, filename: asset.filename, mimeType: asset.mimeType, releaseStatus: "DRAFT", uploadedByStaffId: user.id }, select: { id: true } });
+    await tx.aiImageAsset.update({ where: { id: asset.id }, data: { deliveryMediaAssetId: mediaAsset.id } });
+    await tx.auditLog.create({ data: { actorId: user.id, action: "MEDIA_UPLOADED", entity: "AiImageAsset", entityId: asset.id, metadata: { mediaAssetId: mediaAsset.id, galleryId: gallery.id, deliveryStatus: "DRAFT" } } });
+    return mediaAsset.id;
+  });
+  if (!mediaAssetId) return { success: false as const, error: "This image is already being delivered." };
+  return { success: true as const, mediaAssetId };
+}
+
+const ControlSchema = z.object({
+  jobId: z.string().cuid(),
+  action: z.enum(["CANCEL", "RETRY"]),
+});
+
+export async function controlAiImageJobAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-image");
+  const parsed = ControlSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid image job action." };
+  const job = await prisma.aiImageJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, status: true, attempts: true, maxAttempts: true } });
+  if (!job) return { success: false as const, error: "The image job is not available in your workspace." };
+
+  if (parsed.data.action === "CANCEL") {
+    if (!["QUEUED", "PROCESSING"].includes(job.status)) return { success: false as const, error: "Only queued or processing image jobs can be cancelled." };
+    await prisma.$transaction([
+      prisma.aiImageJob.updateMany({ where: { id: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Cancelled by staff." } }),
+      prisma.auditLog.create({ data: { actorId: user.id, action: "AI_IMAGE_CANCELLED", entity: "AiImageJob", entityId: job.id, metadata: { previousStatus: job.status } } }),
+    ]);
+    return { success: true as const };
+  }
+
+  if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled image jobs can be retried." };
+  if (job.attempts >= job.maxAttempts) return { success: false as const, error: "This image job has reached its retry limit." };
+  await prisma.$transaction([
+    prisma.aiImageJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_IMAGE_RETRY_REQUESTED", entity: "AiImageJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: job.attempts + 1 } } }),
+  ]);
+  return { success: true as const };
 }
 
 export async function queueAiImageJobAction(input: unknown) {
@@ -70,6 +163,7 @@ export async function queueAiImageJobAction(input: unknown) {
       return { success: false as const, error: "The uploaded reference image could not be found or exceeds 20 MB. Upload it again." };
     }
   }
-  const job = await prisma.aiImageJob.create({ data: { ...parsed.data, createdById: user.id, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" }, select: { id: true } });
-  return { success: true as const, jobId: job.id };
+  const { batchCount, ...jobData } = parsed.data;
+  const jobs = await prisma.$transaction(Array.from({ length: batchCount }, () => prisma.aiImageJob.create({ data: { ...jobData, createdById: user.id, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" }, select: { id: true } })));
+  return { success: true as const, jobIds: jobs.map((job) => job.id) };
 }
