@@ -6,6 +6,7 @@ import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generateAiImageReferenceUploadUrl, generateR2DownloadUrl, getR2ObjectSize } from "@/lib/r2";
 import { randomUUID } from "node:crypto";
+import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 
 const ImageMimeType = z.enum(["image/jpeg", "image/png", "image/webp"]);
 
@@ -196,5 +197,6 @@ export async function queueAiImageJobAction(input: unknown) {
   const { batchCount, ...jobData } = parsed.data;
   const batchId = batchCount > 1 ? randomUUID() : null;
   const jobs = await prisma.$transaction(Array.from({ length: batchCount }, (_, index) => prisma.aiImageJob.create({ data: { ...jobData, idempotencyKey: parsed.data.idempotencyKey ? `${parsed.data.idempotencyKey}:${index + 1}` : null, batchId, createdById: user.id, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" }, select: { id: true } })));
+  await Promise.all(jobs.map((job) => createAiStudioJobContract({ createdById: user.id, studio: "AI_IMAGE", jobType: parsed.data.mode === "EDIT" ? "IMAGE_EDIT" : "IMAGE_GENERATION", sourceJobId: job.id, provider: "GEMINI", modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3" })));
   return { success: true as const, jobIds: jobs.map((job) => job.id) };
 }

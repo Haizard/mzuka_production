@@ -22,6 +22,7 @@ import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-ed
 import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -481,6 +482,7 @@ export async function createVideoEditJobAction(input: unknown) {
 
     return created;
   });
+  await createAiStudioJobContract({ createdById: user.id, studio: "VIDEO_EDITOR", jobType: "VIDEO_EDIT", sourceJobId: job.id, provider: aiProvider ?? "MANUAL", projectId: parsed.data.galleryId, metadata: { planningMode: parsed.data.planningMode } });
 
   return { success: true as const, jobId: job.id };
 }

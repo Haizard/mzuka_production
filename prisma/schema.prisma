@@ -272,6 +272,15 @@ enum AuditAction {
   AI_IMAGE_DELIVERY_SAFETY_UPDATED
   VIDEO_EDITOR_ADVANCED_REQUESTED
   VIDEO_EDITOR_TEMPLATE_CREATED
+  AI_FILM_SCRIPT_IMPORTED
+  AI_FILM_COMMENT_CREATED
+  AI_FILM_VOICE_RECORD_UPDATED
+  AI_FILM_QC_UPDATED
+  AI_FILM_PACKAGE_CREATED
+  AI_STUDIO_JOB_RECOVERED
+  AI_STUDIO_BUDGET_UPDATED
+  AI_STUDIO_PROVIDER_RECORDED
+  AI_STUDIO_WORKER_HEARTBEAT
   AI_FILM_JOB_CANCELLED
   AI_FILM_JOB_RETRY_REQUESTED
 }
@@ -330,8 +339,11 @@ model User {
   aiFilmProductionJobs      AiFilmProductionJob[]     @relation("AiFilmJobCreator")
   aiImageReviews            AiImageAsset[]            @relation("AiImageReviewedBy")
   aiFilmSoundtracks         AiFilmSoundtrack[]        @relation("AiFilmSoundtrackCreator")
+  aiFilmComments            AiFilmComment[]           @relation("AiFilmCommentAuthor")
+  aiFilmVoiceRecords        AiFilmVoiceRecord[]       @relation("AiFilmVoiceRecordCreator")
   aiImageJobs               AiImageJob[]              @relation("AiImageJobCreator")
   aiImageAssets             AiImageAsset[]            @relation("AiImageAssetCreator")
+  aiStudioJobs              AiStudioJob[]             @relation("AiStudioJobCreator")
   longFormEditProjects      LongFormEditProject[]     @relation("LongFormEditProjectCreator")
   longFormUploads           LongFormUpload[]
   socialVideoCampaigns      SocialVideoCampaign[]     @relation("SocialVideoCampaignCreator")
@@ -858,6 +870,9 @@ model AiFilmProject {
   storyBible                 Json?
   episodeOutline             Json?
   continuityLedger           Json?
+  scriptImportReport        Json?
+  finalQc                   Json?
+  finalQcAt                 DateTime?
   finalOutputKey             String?
   finalOutputStorageProvider MediaStorageProvider?
   approvedStoryAt            DateTime?
@@ -873,6 +888,9 @@ model AiFilmProject {
   locations                  AiFilmLocation[]
   soundtracks                AiFilmSoundtrack[]
   productionJobs             AiFilmProductionJob[]
+  comments                   AiFilmComment[]
+  voiceRecords               AiFilmVoiceRecord[]
+  deliveryPackages           AiFilmDeliveryPackage[]
   aiImageJobs                AiImageJob[]
 
   @@index([createdById, createdAt])
@@ -912,11 +930,15 @@ model AiFilmEpisode {
   publicDownloadEnabled    Boolean                   @default(true)
   deliveryManifest         Json?
   deliveryReadyAt          DateTime?
+  continuityGraph          Json?
   createdAt                DateTime                  @default(now())
   updatedAt                DateTime                  @updatedAt
   project                  AiFilmProject             @relation(fields: [projectId], references: [id], onDelete: Cascade)
   scenes                   AiFilmScene[]
   productionJobs           AiFilmProductionJob[]
+  comments                 AiFilmComment[]
+  voiceRecords             AiFilmVoiceRecord[]
+  deliveryPackages         AiFilmDeliveryPackage[]
 
   @@unique([projectId, episodeNumber])
   @@index([projectId, status])
@@ -1048,8 +1070,12 @@ model AiFilmScene {
   continuityOut         Json?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
+  scriptLineStart       Int?
+  scriptLineEnd         Int?
+  continuityGraph       Json?
   episode               AiFilmEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
   shots                 AiFilmShot[]
+  comments              AiFilmComment[]
 
   @@unique([episodeId, sceneNumber])
   @@index([episodeId])
@@ -1074,11 +1100,77 @@ model AiFilmShot {
   selectedOutputStorageProvider MediaStorageProvider?
   createdAt                     DateTime              @default(now())
   updatedAt                     DateTime              @updatedAt
+  timecodeStartSeconds          Float?
+  timecodeEndSeconds            Float?
+  assignment                    Json?
   scene                         AiFilmScene           @relation(fields: [sceneId], references: [id], onDelete: Cascade)
   productionJobs                AiFilmProductionJob[]
+  comments                      AiFilmComment[]
+  voiceRecords                  AiFilmVoiceRecord[]
 
   @@unique([sceneId, shotNumber])
   @@index([sceneId, status])
+}
+
+model AiFilmComment {
+  id              String        @id @default(cuid())
+  projectId       String
+  episodeId       String?
+  sceneId         String?
+  shotId          String?
+  authorId        String
+  timecodeSeconds Float?
+  body            String        @db.Text
+  resolved        Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  project         AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode         AiFilmEpisode? @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  scene           AiFilmScene?  @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  shot            AiFilmShot?   @relation(fields: [shotId], references: [id], onDelete: Cascade)
+  author          User          @relation("AiFilmCommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  @@index([projectId, createdAt])
+  @@index([shotId, timecodeSeconds])
+}
+
+model AiFilmVoiceRecord {
+  id                 String        @id @default(cuid())
+  projectId          String
+  episodeId          String?
+  shotId             String?
+  createdById        String
+  voiceProvider      String?
+  voiceId            String?
+  pronunciationNotes String?       @db.Text
+  dialogueText       String?       @db.Text
+  lipSyncStatus      String        @default("NOT_STARTED")
+  consentStatus      String        @default("PENDING")
+  consentEvidence    String?       @db.Text
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  project            AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode            AiFilmEpisode? @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  shot               AiFilmShot?   @relation(fields: [shotId], references: [id], onDelete: SetNull)
+  createdBy          User          @relation("AiFilmVoiceRecordCreator", fields: [createdById], references: [id], onDelete: Cascade)
+  @@index([projectId, shotId])
+}
+
+model AiFilmDeliveryPackage {
+  id               String        @id @default(cuid())
+  projectId        String
+  episodeId        String?
+  packageType      String
+  status           String        @default("DRAFT")
+  outputKey        String?
+  captionsIncluded Boolean       @default(false)
+  aspectRatio      String?
+  manifest         Json?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  project          AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode          AiFilmEpisode? @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  @@unique([projectId, episodeId, packageType])
+  @@index([projectId, status])
 }
 
 model AiFilmProductionJob {
@@ -1185,9 +1277,79 @@ model AuditLog {
   entity    String?
   entityId  String?
   metadata  Json?
+  category  String?
+  severity  String?
+  requestId String?
+  before    Json?
+  after     Json?
   ipAddress String?
   createdAt DateTime    @default(now())
   actor     User?       @relation(fields: [actorId], references: [id])
+}
+
+model AiStudioJob {
+  id                String    @id @default(cuid())
+  createdById       String?
+  studio            String
+  jobType           String
+  status            String    @default("QUEUED")
+  contractVersion   Int       @default(1)
+  provider          String?
+  modelId           String?
+  providerRequestId String?
+  queueKey          String?
+  sourceJobId       String?
+  bookingId         String?
+  projectId         String?
+  heartbeatAt       DateTime?
+  startedAt         DateTime?
+  finishedAt        DateTime?
+  attempts          Int       @default(0)
+  maxAttempts       Int       @default(3)
+  usage             Json?
+  latencyMs         Int?
+  estimatedCostUsd  Decimal?  @db.Decimal(10, 4)
+  actualCostUsd     Decimal?  @db.Decimal(10, 4)
+  error             String?   @db.Text
+  metadata          Json?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  createdBy         User?     @relation("AiStudioJobCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  @@index([status, createdAt])
+  @@index([studio, status])
+  @@index([heartbeatAt])
+  @@index([bookingId, projectId])
+}
+
+model AiWorkerHeartbeat {
+  id           String   @id @default(cuid())
+  workerId     String   @unique
+  workerType   String
+  status       String   @default("ONLINE")
+  queues       Json?
+  currentJobId String?
+  version      String?
+  lastSeenAt   DateTime @default(now())
+  metadata     Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  @@index([status, lastSeenAt])
+}
+
+model AiUsageBudget {
+  id                String   @id @default(cuid())
+  scopeType         String
+  scopeId           String
+  currency          String   @default("USD")
+  budgetUsd         Decimal  @db.Decimal(10, 4)
+  usedUsd           Decimal  @default(0) @db.Decimal(10, 4)
+  alertThresholdPct Int      @default(80)
+  periodStart       DateTime
+  periodEnd         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  @@unique([scopeType, scopeId, periodStart])
+  @@index([scopeType, scopeId, periodEnd])
 }
 
 // ── Phase 5: MG AI Command Center ────────────────────────────────────────────

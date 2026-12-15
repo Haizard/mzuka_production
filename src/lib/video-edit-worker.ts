@@ -73,6 +73,7 @@ import {
 } from "@/lib/ai-film-postproduction";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
+import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
@@ -1959,7 +1960,16 @@ export async function runVideoEditWorker() {
 
   console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film, image-studio, and social-publishing jobs every 5 seconds.");
   workerActivity = "polling queues";
-  const heartbeat = setInterval(() => console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`), 60_000);
+  const publishHeartbeat = () => {
+    console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`);
+    void touchAiWorkerHeartbeat({
+      workerType: "VIDEO",
+      status: "ONLINE",
+      queues: ["VIDEO_EDIT", "VIDEO_GENERATION", "AI_FILM", "AI_IMAGE", "SOCIAL_PUBLISH"],
+    }).catch((error) => console.warn("[video-edit-worker] Could not publish reliability heartbeat.", error));
+  };
+  publishHeartbeat();
+  const heartbeat = setInterval(publishHeartbeat, 60_000);
   heartbeat.unref();
   try {
     let queueTurn = 0;
@@ -1992,6 +2002,7 @@ export async function runVideoEditWorker() {
     }
   } finally {
     clearInterval(heartbeat);
+    void touchAiWorkerHeartbeat({ workerType: "VIDEO", status: "OFFLINE", queues: [] }).catch(() => undefined);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     await prisma.$disconnect();
