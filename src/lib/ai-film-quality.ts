@@ -1,0 +1,96 @@
+export type AiFilmProvider = "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA";
+export type AiFilmProviderTask = "SHOT_VIDEO" | "MOTION_REFERENCE" | "LIP_SYNC" | "TRAILER" | "ASSEMBLY";
+
+type Env = Record<string, string | undefined>;
+
+const providerKeys: Record<AiFilmProvider, string[]> = {
+  GEMINI: ["GEMINI_API_KEY"],
+  RUNWAY: ["RUNWAY_API_KEY"],
+  VEO: ["VEO_API_KEY", "GOOGLE_CLOUD_PROJECT"],
+  KLING: ["KLING_API_KEY"],
+  LUMA: ["LUMA_API_KEY", "LUMA_AGENTS_API_KEY"],
+};
+
+const taskOrder: Record<AiFilmProviderTask, AiFilmProvider[]> = {
+  SHOT_VIDEO: ["GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  MOTION_REFERENCE: ["RUNWAY", "KLING", "LUMA", "GEMINI"],
+  LIP_SYNC: ["RUNWAY", "VEO", "KLING", "GEMINI"],
+  TRAILER: ["GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  ASSEMBLY: ["GEMINI"],
+};
+
+export function getConfiguredAiFilmProviders(env: Env = process.env) {
+  return Object.fromEntries(Object.entries(providerKeys).map(([provider, keys]) => [provider, keys.some((key) => Boolean(env[key]?.trim()))])) as Record<AiFilmProvider, boolean>;
+}
+
+export function selectAiFilmProvider(task: AiFilmProviderTask, env: Env = process.env) {
+  const configured = getConfiguredAiFilmProviders(env);
+  const preferred = env.AI_FILM_PROVIDER?.trim().toUpperCase() as AiFilmProvider | undefined;
+  const order = preferred && taskOrder[task].includes(preferred) ? [preferred, ...taskOrder[task].filter((provider) => provider !== preferred)] : taskOrder[task];
+  const requestedProvider = order.find((candidate) => configured[candidate]) ?? null;
+  const provider = order.find((candidate) => configured[candidate] && candidate === "GEMINI") ?? null;
+  return {
+    configured,
+    provider: requestedProvider ?? provider,
+    activeProvider: provider,
+    requestedProvider,
+    task,
+    adapterReady: provider === "GEMINI",
+    reason: requestedProvider && requestedProvider !== provider ? `${requestedProvider} is configured, but the active worker adapter is not installed; Gemini is used only when configured.` : provider ? "Gemini worker adapter is active." : "No configured provider with an active worker adapter is available for this task.",
+  };
+}
+
+export type AiFilmContinuityInput = {
+  characters: Array<{ id: string; name: string; referenceAssetIds: unknown; continuityState: unknown }>;
+  locations: Array<{ id: string; name: string; referenceAssetIds?: unknown; continuityState: unknown }>;
+  scenes: Array<{ sceneNumber: number; heading: string; continuityIn: unknown; continuityOut: unknown; continuityGraph: unknown; shots: Array<{ id: string; shotNumber: number; characterIds: unknown; continuityIn: unknown; continuityOut: unknown; durationSeconds: number; status: string }> }>;
+  voiceRecords: Array<{ shotId: string | null; episodeId: string | null; consentStatus: string; lipSyncStatus: string }>;
+};
+
+export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
+  const warnings: Array<{ severity: "HIGH" | "MEDIUM"; location: string; message: string }> = [];
+  const characters = new Map(input.characters.map((character) => [character.id, character]));
+  for (const character of input.characters) {
+    if (!Array.isArray(character.referenceAssetIds) || character.referenceAssetIds.length === 0) warnings.push({ severity: "HIGH", location: `Character · ${character.name}`, message: "Attach a canonical identity reference before generating more shots." });
+    if (!character.continuityState) warnings.push({ severity: "MEDIUM", location: `Character · ${character.name}`, message: "Wardrobe, props, injuries, and performance state are not recorded." });
+  }
+  for (const scene of input.scenes) {
+    const location = `Scene ${scene.sceneNumber} · ${scene.heading}`;
+    if (!scene.continuityIn || !scene.continuityOut || !scene.continuityGraph) warnings.push({ severity: "MEDIUM", location, message: "Scene continuity graph is incomplete; validate time, location, wardrobe, props, blocking, and emotional state." });
+    for (const shot of scene.shots) {
+      const shotLocation = `${location} · Shot ${shot.shotNumber}`;
+      if (shot.durationSeconds < 3 || shot.durationSeconds > 15) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot duration is outside the provider-safe 3–15 second range." });
+      if (!shot.continuityIn || !shot.continuityOut) warnings.push({ severity: "MEDIUM", location: shotLocation, message: "Shot has no continuity handoff." });
+      const ids = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
+      for (const id of ids) if (!characters.has(id)) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot references a character outside the canonical story bible." });
+      if (ids.length && shot.status === "APPROVED") {
+        const voice = input.voiceRecords.find((record) => record.shotId === shot.id);
+        if (voice && (!["GRANTED", "NOT_REQUIRED"].includes(voice.consentStatus) || voice.lipSyncStatus !== "APPROVED")) warnings.push({ severity: "HIGH", location: shotLocation, message: "Voice consent and lip-sync approval must be complete before final approval." });
+      }
+    }
+  }
+  return { warnings, pass: !warnings.some((warning) => warning.severity === "HIGH") };
+}
+
+export function buildShotContinuityPrompt(input: { basePrompt: string; characterStates: string[]; locationState?: string; continuityIn?: unknown; continuityOut?: unknown; cameraDirection?: string | null }) {
+  return [input.basePrompt, `CANONICAL CHARACTER STATES: ${input.characterStates.join(" | ") || "none"}`, `LOCATION STATE: ${input.locationState ?? "preserve the established location"}`, `CONTINUITY IN: ${JSON.stringify(input.continuityIn)}`, `CONTINUITY OUT: ${JSON.stringify(input.continuityOut)}`, `CAMERA/BLOCKING: ${input.cameraDirection ?? "preserve screen direction and eyelines"}`, "Do not change face, age, wardrobe, props, location geography, lighting direction, or screen direction unless explicitly stated."] .join("\n");
+}
+
+export function compareAiFilmShotRevisions(revisions: Array<{ id: string; status: string; outputKey: string | null; createdAt: Date | string; result: unknown; error: string | null }>) {
+  return revisions.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).map((revision, index) => ({ ...revision, revisionNumber: revisions.length - index, hasOutput: Boolean(revision.outputKey), resultSummary: revision.result && typeof revision.result === "object" ? revision.result : null }));
+}
+
+export function buildAiFilmPackageRecipe(input: { packageType: "TRAILER" | "TEASER" | "VERTICAL" | "CAPTIONS"; aspectRatio?: string | null; captionsIncluded: boolean; shots: Array<{ id: string; shotNumber: number; prompt: string; durationSeconds: number; selectedOutputKey: string | null }> }) {
+  const limit = input.packageType === "TRAILER" ? 12 : input.packageType === "TEASER" ? 6 : input.packageType === "VERTICAL" ? 8 : input.shots.length;
+  const selected = input.shots.filter((shot) => shot.selectedOutputKey).slice(0, limit);
+  return {
+    version: 1,
+    packageType: input.packageType,
+    aspectRatio: input.aspectRatio ?? (input.packageType === "VERTICAL" ? "9:16" : "16:9"),
+    captionsIncluded: input.captionsIncluded || input.packageType === "CAPTIONS",
+    shotIds: selected.map((shot) => shot.id),
+    totalSourceSeconds: selected.reduce((total, shot) => total + shot.durationSeconds, 0),
+    editDirection: input.packageType === "CAPTIONS" ? "Preserve the approved edit and burn in the reviewed caption track." : "Open on the strongest approved image, build escalating emotional beats, and end on a clean title-safe moment.",
+    generated: false,
+  };
+}
