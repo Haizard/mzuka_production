@@ -87,7 +87,9 @@ export default function AiFilmStudioClient() {
       setSelectedProjectId((current) => current && result.some((project) => project.id === current) ? current : result[0]?.id ?? null);
     } catch (loadError) {
       const message = loadError instanceof Error ? loadError.message : "";
-      setError(/AiFilmSoundtrack|AiFilmEpisode|AiFilmProject|unknown field `soundtracks`/i.test(message)
+      setError(/DatabaseNotReachable|Can't reach database server|P1001|P2010/i.test(message)
+        ? "The AI Film Studio cannot reach the project database. Check that Supabase is running and that DATABASE_URL is reachable, then refresh."
+        : /AiFilmSoundtrack|AiFilmEpisode|AiFilmProject|unknown field `soundtracks`|column .* does not exist/i.test(message)
         ? "The AI Film Studio database update is missing. In Supabase SQL Editor, run the post-production migration 20261214120000_ai_film_postproduction after the AI Film Studio foundation migration, then refresh this page."
         : "Could not load the AI Film Studio. Refresh the page and try again.");
     } finally {
