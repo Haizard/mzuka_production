@@ -76,7 +76,7 @@ import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
-import { generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
+import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
@@ -1683,20 +1683,28 @@ async function advanceSocialCampaignAfterShot(generationJobId: string) {
         : {};
       const narration = typeof creative.narration === "string" ? creative.narration.trim() : typeof creative.script === "string" ? creative.script.trim() : "";
       if (!narration) throw new Error("The campaign plan has no narration script.");
-      const apiKey = await getGeminiApiKey();
-      if (!apiKey) throw new Error("GEMINI_API_KEY is required for campaign narration.");
-      const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-tts";
-      const speechResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent`, {
-        method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: `Read in a natural, confident, friendly promotional voice: ${narration}` }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.SOCIAL_TTS_VOICE?.trim() || "Kore" } } } } }),
-        signal: AbortSignal.timeout(120_000),
-      });
-      const speechPayload = await speechResponse.json() as { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }> };
-      const generatedAudio = speechPayload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
-      const encodedAudio = generatedAudio?.data;
-      if (!speechResponse.ok || !encodedAudio) throw new Error(speechPayload.error?.message ?? "Gemini did not return campaign narration audio.");
-      const generatedAudioPath = join(voiceoverWorkspace, generatedAudio?.mimeType?.includes("wav") ? "narration-response.wav" : "narration-response.pcm");
-      await writeFile(generatedAudioPath, Buffer.from(encodedAudio, "base64"), { flag: "wx" });
+      let generatedAudioPath: string;
+      if (isOpenRouterConfigured()) {
+        const generatedAudio = await generateOpenRouterSpeech({ text: `Read in a natural, confident, friendly promotional voice: ${narration}` });
+        const extension = generatedAudio.mimeType.includes("wav") ? "wav" : generatedAudio.mimeType.includes("mpeg") || generatedAudio.mimeType.includes("mp3") ? "mp3" : "pcm";
+        generatedAudioPath = join(voiceoverWorkspace, `narration-response.${extension}`);
+        await writeFile(generatedAudioPath, generatedAudio.bytes, { flag: "wx" });
+      } else {
+        const apiKey = await getGeminiApiKey();
+        if (!apiKey) throw new Error("Configure OPENROUTER_API_KEY or GEMINI_API_KEY for campaign narration.");
+        const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || "gemini-3.8-flash-tts";
+        const speechResponse = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(ttsModel)}:generateContent`, {
+          method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: `Read in a natural, confident, friendly promotional voice: ${narration}` }] }], generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: process.env.SOCIAL_TTS_VOICE?.trim() || "Kore" } } } } }),
+          signal: AbortSignal.timeout(120_000),
+        });
+        const speechPayload = await speechResponse.json() as { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }> } }> };
+        const generatedAudio = speechPayload.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
+        const encodedAudio = generatedAudio?.data;
+        if (!speechResponse.ok || !encodedAudio) throw new Error(speechPayload.error?.message ?? "Gemini did not return campaign narration audio.");
+        generatedAudioPath = join(voiceoverWorkspace, generatedAudio?.mimeType?.includes("wav") ? "narration-response.wav" : "narration-response.pcm");
+        await writeFile(generatedAudioPath, Buffer.from(encodedAudio, "base64"), { flag: "wx" });
+      }
       const audioInputArgs = generatedAudioPath.endsWith(".wav")
         ? ["-i", generatedAudioPath]
         : ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", generatedAudioPath];

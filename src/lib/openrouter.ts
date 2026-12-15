@@ -21,7 +21,7 @@ function headers() {
 }
 
 export async function generateOpenRouterText(systemPrompt: string, userPrompt: string, options?: { maxTokens?: number; temperature?: number; responseMimeType?: string }, fetcher: typeof fetch = fetch) {
-  const payload = await json(await fetcher(`${BASE_URL}/chat/completions`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "openai/gpt-4o-mini", messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }], max_tokens: options?.maxTokens ?? 2048, temperature: options?.temperature ?? 0.2, ...(options?.responseMimeType === "application/json" ? { response_format: { type: "json_object" } } : {}) }) }));
+  const payload = await json(await fetcher(`${BASE_URL}/chat/completions`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "deepseek/deepseek-v4.1-flash", messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }], max_tokens: options?.maxTokens ?? 2048, temperature: options?.temperature ?? 0.2, ...(options?.responseMimeType === "application/json" ? { response_format: { type: "json_object" } } : {}) }) }));
   const choice = Array.isArray(payload.choices) ? payload.choices[0] as { message?: { content?: unknown } } | undefined : undefined;
   const content = typeof choice?.message?.content === "string" ? choice.message.content : "";
   if (!content.trim()) throw new Error("OpenRouter returned no text.");
@@ -52,19 +52,36 @@ export async function generateOpenRouterVideo(input: { prompt: string; durationS
 }
 
 export async function generateOpenRouterImage(prompt: string, fetcher: typeof fetch = fetch) {
-  const payload = await json(await fetcher(`${BASE_URL}/images/generations`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "black-forest-labs/flux.1-schnell", prompt, response_format: "b64_json" }) }));
+  const payload = await json(await fetcher(`${BASE_URL}/images/generations`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2", prompt, response_format: "b64_json", quality: process.env.OPENROUTER_IMAGE_QUALITY?.trim() || "low" }) }));
   const item = Array.isArray(payload.data) ? payload.data[0] as { b64_json?: unknown; url?: unknown } | undefined : undefined;
   if (typeof item?.b64_json === "string") {
     const bytes = Buffer.from(item.b64_json, "base64");
-    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "black-forest-labs/flux.1-schnell" };
+    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2" };
   }
   if (typeof item?.url === "string") {
     const image = await fetcher(item.url);
     if (!image.ok) throw new Error(`OpenRouter image download failed (HTTP ${image.status}).`);
     const bytes = Buffer.from(await image.arrayBuffer());
-    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: image.headers.get("content-type") || "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "black-forest-labs/flux.1-schnell" };
+    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: image.headers.get("content-type") || "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2" };
   }
   throw new Error("OpenRouter returned no supported image.");
+}
+
+export async function generateOpenRouterSpeech(input: { text: string; voice?: string; responseFormat?: string }, fetcher: typeof fetch = fetch) {
+  const response = await fetcher(`${BASE_URL}/audio/speech`, {
+    method: "POST",
+    headers: headers(),
+    body: JSON.stringify({
+      model: process.env.OPENROUTER_TTS_MODEL_ID?.trim() || "google/gemini-3.8-flash-lite-tts",
+      input: input.text,
+      voice: input.voice?.trim() || process.env.OPENROUTER_TTS_VOICE?.trim() || "Kore",
+      response_format: input.responseFormat?.trim() || process.env.OPENROUTER_TTS_FORMAT?.trim() || "wav",
+    }),
+  });
+  if (!response.ok) throw new Error(`OpenRouter speech generation failed (HTTP ${response.status}): ${(await response.text()).slice(0, 1000)}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length === 0 || bytes.length > 100_000_000) throw new Error("OpenRouter returned empty or oversized speech audio.");
+  return { bytes, mimeType: response.headers.get("content-type") || "audio/wav", model: process.env.OPENROUTER_TTS_MODEL_ID?.trim() || "google/gemini-3.8-flash-lite-tts" };
 }
 
 export function isOpenRouterConfigured() {
