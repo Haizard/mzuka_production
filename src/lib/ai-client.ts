@@ -182,27 +182,27 @@ export async function generateGeminiText(
 }
 
 /**
- * Gemini remains the primary planner. When it is rate-limited or unavailable,
- * an explicitly configured OpenAI key can keep text-only planning and caption
- * workflows available. Video generation still remains provider-specific.
+ * OpenRouter is preferred for text planning when configured so temporary Gemini
+ * outages do not stop agent workflows. Gemini remains the next fallback, with
+ * OpenAI as a final text-only fallback. Video generation remains provider-specific.
  */
 export async function generatePlannerTextWithFallback(
   systemPrompt: string,
   userPrompt: string,
   options?: { maxTokens?: number; temperature?: number; responseMimeType?: string },
 ) {
+  if (isOpenRouterConfigured()) {
+    try {
+      const content = await generateOpenRouterText(systemPrompt, userPrompt, options);
+      console.info("[ai] Completed text planning with the configured OpenRouter planner.");
+      return content;
+    } catch (openRouterError) {
+      console.warn("[ai] OpenRouter planner failed; trying Gemini:", openRouterError);
+    }
+  }
   try {
     return await generateGeminiText(systemPrompt, userPrompt, options);
   } catch (primaryError) {
-    if (isOpenRouterConfigured()) {
-      try {
-        const content = await generateOpenRouterText(systemPrompt, userPrompt, options);
-        console.warn("[ai] Gemini planner unavailable; completed text planning with the configured OpenRouter fallback.");
-        return content;
-      } catch (openRouterError) {
-        console.warn("[ai] OpenRouter planner fallback failed:", openRouterError);
-      }
-    }
     const fallbackKey = process.env.OPENAI_API_KEY?.trim();
     if (!fallbackKey || /^replace[-_]?me$/i.test(fallbackKey)) throw primaryError;
     const client = new OpenAI({ apiKey: fallbackKey });
