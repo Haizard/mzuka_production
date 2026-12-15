@@ -27,6 +27,8 @@ import { buildAudioCleanupPlan, buildShortFormRepurposeRequests, findTranscriptP
 import { publishVideoEditEvent } from "@/lib/realtime";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
 import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
+import { decidePlatformBrain } from "@/lib/platform-brain";
+import { isOpenRouterConfigured } from "@/lib/openrouter";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -133,7 +135,7 @@ const CreateVideoEditorPresetSchema = z.object({
 });
 
 async function isAiProviderConfigured() {
-  return Boolean(await getGeminiApiKey());
+  return Boolean(await getGeminiApiKey()) || isOpenRouterConfigured();
 }
 
 export async function getVideoEditWorkspaceAction() {
@@ -468,6 +470,7 @@ export async function createVideoEditJobAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid edit request." };
   }
   const aiProvider = parsed.data.planningMode === "AI" ? parsed.data.aiProvider : null;
+  const platformBrain = decidePlatformBrain({ studio: "VIDEO_EDITOR", task: "EDIT", prompt: parsed.data.prompt });
   if (parsed.data.planningMode === "AI" && !aiProvider) {
     return { success: false as const, error: "Choose an AI planner." };
   }
@@ -548,7 +551,7 @@ export async function createVideoEditJobAction(input: unknown) {
 
     return created;
   });
-  await createAiStudioJobContract({ createdById: user.id, studio: "VIDEO_EDITOR", jobType: "VIDEO_EDIT", sourceJobId: job.id, provider: aiProvider ?? "MANUAL", projectId: parsed.data.galleryId, metadata: { planningMode: parsed.data.planningMode } });
+  await createAiStudioJobContract({ createdById: user.id, studio: "VIDEO_EDITOR", jobType: "VIDEO_EDIT", sourceJobId: job.id, provider: aiProvider ?? "MANUAL", projectId: parsed.data.galleryId, metadata: { planningMode: parsed.data.planningMode, platformBrain } });
 
   return { success: true as const, jobId: job.id };
 }

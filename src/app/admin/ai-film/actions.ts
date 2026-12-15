@@ -19,6 +19,7 @@ import {
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, selectAiFilmProvider, validateAiFilmContinuity } from "@/lib/ai-film-quality";
+import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -503,13 +504,15 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = z.object({ shotId: z.string().cuid(), resolution: z.enum(["720p", "1080p", "4k"]).default("720p") }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot and output resolution." };
-  const providerRoute = selectAiFilmProvider("SHOT_VIDEO");
-  if (!providerRoute.adapterReady) return { success: false as const, error: providerRoute.reason };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id, approvedStoryAt: { not: null } } } } },
     include: { scene: { include: { episode: { include: { project: true } } } } },
   });
   if (!shot) return { success: false as const, error: "Shot not found in an approved film project." };
+  const platformBrain = decidePlatformBrain({ studio: "AI_FILM", task: "SHOT_VIDEO", prompt: shot.prompt });
+  const providerRoute = platformBrain.providerRoute;
+  const blockers = platformBrainBlockers(platformBrain);
+  if (!providerRoute || blockers.length > 0) return { success: false as const, error: blockers[0] ?? "The platform brain could not select an executable film provider." };
   if (shot.status !== "PLANNED" && shot.status !== "FAILED") return { success: false as const, error: "This shot is already queued or waiting for review." };
   const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
   const characters = characterIds.length ? await prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds }, projectId: shot.scene.episode.projectId }, select: { name: true, visualDescription: true, voiceDescription: true, continuityState: true, referenceAssetIds: true } }) : [];
@@ -539,7 +542,7 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
         status: "QUEUED",
         provider: providerRoute.provider,
         modelId: providerRoute.provider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
-        request: { prompt: buildShotContinuityPrompt({ basePrompt: shot.prompt, characterStates: characters.map((character) => `${character.name}: ${character.visualDescription}; ${JSON.stringify(character.continuityState)}`), continuityIn: shot.continuityIn, continuityOut: shot.continuityOut, cameraDirection: shot.cameraDirection }), durationSeconds: shot.durationSeconds, resolution: parsed.data.resolution, aspectRatio: "16:9", referenceAssetIds, providerRoute },
+        request: { prompt: buildShotContinuityPrompt({ basePrompt: shot.prompt, characterStates: characters.map((character) => `${character.name}: ${character.visualDescription}; ${JSON.stringify(character.continuityState)}`), continuityIn: shot.continuityIn, continuityOut: shot.continuityOut, cameraDirection: shot.cameraDirection }), durationSeconds: shot.durationSeconds, resolution: parsed.data.resolution, aspectRatio: "16:9", referenceAssetIds, providerRoute, platformBrain },
         estimatedCostUsd: null,
       },
       select: { id: true },

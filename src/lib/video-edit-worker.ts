@@ -77,6 +77,7 @@ import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
+import { decidePlatformBrain } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
@@ -1302,6 +1303,7 @@ async function processClaimedJob(jobId: string) {
       return;
     } else {
       if (!job.aiProvider) throw new Error("This AI edit has no configured planner.");
+      const brain = decidePlatformBrain({ studio: "VIDEO_EDITOR", task: "EDIT", prompt: job.prompt, socialShortForm: Boolean(job.socialCampaignId) });
       const previousPlan = job.revisionContext
         ? validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack })
         : undefined;
@@ -1312,7 +1314,7 @@ async function processClaimedJob(jobId: string) {
         previousPlan,
         visualAnalysis,
         transcript,
-        !job.socialCampaignId && process.env.VIDEO_EDITOR_PRESERVE_SOURCE_DURATION?.trim().toLowerCase() !== "false",
+        brain.preserveSourceDuration,
       );
       await updateProcessingJob(job.id, {
         progress: 45,
