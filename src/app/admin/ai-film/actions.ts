@@ -538,7 +538,7 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
         task: "SHOT_VIDEO",
         status: "QUEUED",
         provider: providerRoute.provider,
-        modelId: providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
+        modelId: providerRoute.provider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
         request: { prompt: buildShotContinuityPrompt({ basePrompt: shot.prompt, characterStates: characters.map((character) => `${character.name}: ${character.visualDescription}; ${JSON.stringify(character.continuityState)}`), continuityIn: shot.continuityIn, continuityOut: shot.continuityOut, cameraDirection: shot.cameraDirection }), durationSeconds: shot.durationSeconds, resolution: parsed.data.resolution, aspectRatio: "16:9", referenceAssetIds, providerRoute },
         estimatedCostUsd: null,
       },

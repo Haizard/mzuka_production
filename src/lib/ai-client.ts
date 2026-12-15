@@ -7,6 +7,7 @@ import { stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import OpenAI from "openai";
+import { generateOpenRouterText, isOpenRouterConfigured } from "@/lib/openrouter";
 
 function retryDelay(response: Response, attempt: number, maxWaitMs: number) {
   const retryAfter = response.headers.get("retry-after");
@@ -193,6 +194,15 @@ export async function generatePlannerTextWithFallback(
   try {
     return await generateGeminiText(systemPrompt, userPrompt, options);
   } catch (primaryError) {
+    if (isOpenRouterConfigured()) {
+      try {
+        const content = await generateOpenRouterText(systemPrompt, userPrompt, options);
+        console.warn("[ai] Gemini planner unavailable; completed text planning with the configured OpenRouter fallback.");
+        return content;
+      } catch (openRouterError) {
+        console.warn("[ai] OpenRouter planner fallback failed:", openRouterError);
+      }
+    }
     const fallbackKey = process.env.OPENAI_API_KEY?.trim();
     if (!fallbackKey || /^replace[-_]?me$/i.test(fallbackKey)) throw primaryError;
     const client = new OpenAI({ apiKey: fallbackKey });

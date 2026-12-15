@@ -8,6 +8,12 @@ describe("AI film quality gates", () => {
     expect(result.adapterReady).toBe(true);
   });
 
+  it("selects OpenRouter as the unified media provider when configured", () => {
+    const result = selectAiFilmProvider("SHOT_VIDEO", { OPENROUTER_API_KEY: "configured" });
+    expect(result.provider).toBe("OPENROUTER");
+    expect(result.adapterReady).toBe(true);
+  });
+
   it("blocks missing continuity references and out-of-range shots", () => {
     const result = validateAiFilmContinuity({ characters: [{ id: "c1", name: "A", referenceAssetIds: [], continuityState: null }], locations: [], scenes: [{ sceneNumber: 1, heading: "INT", continuityIn: null, continuityOut: null, continuityGraph: null, shots: [{ id: "s1", shotNumber: 1, characterIds: ["c1"], continuityIn: null, continuityOut: null, durationSeconds: 20, status: "PLANNED" }] }], voiceRecords: [] });
     expect(result.pass).toBe(false);

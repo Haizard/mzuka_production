@@ -1,9 +1,10 @@
-export type AiFilmProvider = "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA";
+export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA";
 export type AiFilmProviderTask = "SHOT_VIDEO" | "MOTION_REFERENCE" | "LIP_SYNC" | "TRAILER" | "ASSEMBLY";
 
 type Env = Record<string, string | undefined>;
 
 const providerKeys: Record<AiFilmProvider, string[]> = {
+  OPENROUTER: ["OPENROUTER_API_KEY"],
   GEMINI: ["GEMINI_API_KEY"],
   RUNWAY: ["RUNWAY_API_KEY"],
   VEO: ["VEO_API_KEY", "GOOGLE_CLOUD_PROJECT"],
@@ -12,10 +13,10 @@ const providerKeys: Record<AiFilmProvider, string[]> = {
 };
 
 const taskOrder: Record<AiFilmProviderTask, AiFilmProvider[]> = {
-  SHOT_VIDEO: ["GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  SHOT_VIDEO: ["OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
   MOTION_REFERENCE: ["RUNWAY", "KLING", "LUMA", "GEMINI"],
   LIP_SYNC: ["RUNWAY", "VEO", "KLING", "GEMINI"],
-  TRAILER: ["GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  TRAILER: ["OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
   ASSEMBLY: ["GEMINI"],
 };
 
@@ -28,7 +29,7 @@ export function selectAiFilmProvider(task: AiFilmProviderTask, env: Env = proces
   const preferred = env.AI_FILM_PROVIDER?.trim().toUpperCase() as AiFilmProvider | undefined;
   const order = preferred && taskOrder[task].includes(preferred) ? [preferred, ...taskOrder[task].filter((provider) => provider !== preferred)] : taskOrder[task];
   const requestedProvider = order.find((candidate) => configured[candidate]) ?? null;
-  const provider = order.find((candidate) => configured[candidate] && ["GEMINI", "RUNWAY", "LUMA"].includes(candidate)) ?? null;
+  const provider = order.find((candidate) => configured[candidate] && ["OPENROUTER", "GEMINI", "RUNWAY", "LUMA"].includes(candidate)) ?? null;
   return {
     configured,
     provider: requestedProvider ?? provider,

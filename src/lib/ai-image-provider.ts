@@ -1,6 +1,7 @@
 import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { PHOTO_STUDIO_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
+import { generateOpenRouterImage, isOpenRouterConfigured } from "@/lib/openrouter";
 
 const GeminiImageResponse = {
   parse(value: unknown): { bytes: Buffer; mimeType: string } {
@@ -16,7 +17,8 @@ const GeminiImageResponse = {
 
 export async function generateGeminiImage(prompt: string, source?: { bytes: Buffer; mimeType: string }) {
   const apiKey = await getGeminiApiKey();
-  if (!apiKey) throw new Error("Configure Gemini in Admin > Settings or set GEMINI_API_KEY on the worker to generate images.");
+  if (!apiKey && isOpenRouterConfigured()) return generateOpenRouterImage(prompt);
+  if (!apiKey) throw new Error("Configure Gemini or OpenRouter to generate images.");
   const model = process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3";
   const taskPrompt = [
     PHOTO_STUDIO_PRODUCTION_SKILL,
@@ -36,7 +38,11 @@ export async function generateGeminiImage(prompt: string, source?: { bytes: Buff
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey, "Api-Revision": "2026-05-20" },
     body: JSON.stringify({ model, input }),
   });
-  if (!response.ok) throw new Error(geminiHttpError(response.status, (await response.text()).slice(0, 500)));
+  if (!response.ok) {
+    const error = new Error(geminiHttpError(response.status, (await response.text()).slice(0, 500)));
+    if (isOpenRouterConfigured() && !source) return generateOpenRouterImage(prompt);
+    throw error;
+  }
   const image = GeminiImageResponse.parse(await response.json());
   return { ...image, model };
 }
