@@ -11,8 +11,8 @@ export const VideoTranscriptionModelSchema = z.enum(VIDEO_TRANSCRIPTION_MODELS);
 export type VideoTranscriptionModel = (typeof VIDEO_TRANSCRIPTION_MODELS)[number];
 
 export const VideoTranscriptSchema = z.object({
-  engine: z.literal("WHISPER"),
-  model: VideoTranscriptionModelSchema,
+  engine: z.enum(["WHISPER", "ELEVENLABS"]),
+  model: z.union([VideoTranscriptionModelSchema, z.literal("scribe_v2"), z.literal("scribe_v3")]),
   clips: z.array(z.object({
     clipNumber: z.number().int().min(1).max(5),
     language: z.string().trim().min(1).max(32),
@@ -21,6 +21,7 @@ export const VideoTranscriptSchema = z.object({
       endSeconds: z.number().finite().positive(),
       text: z.string().trim().min(1).max(100),
       confidence: z.number().finite().min(0).max(1).optional(),
+      speaker_id: z.string().trim().min(1).max(80).optional(),
     }).strict().refine((word) => word.endSeconds > word.startSeconds, "Word end must follow its start."))
       .max(50_000),
   }).strict()).min(1).max(5),
@@ -53,7 +54,8 @@ export function findSpeakerAndVoiceSuggestions(transcript: VideoTranscript): Vid
   for (const clip of transcript.clips) {
     const speakerCounts = new Map<string, number>();
     for (const word of clip.words) {
-      const speaker = (word as typeof word & { speaker?: string }).speaker;
+      const speaker = (word as typeof word & { speaker?: string; speaker_id?: string }).speaker
+        ?? (word as typeof word & { speaker_id?: string }).speaker_id;
       if (speaker) speakerCounts.set(speaker, (speakerCounts.get(speaker) ?? 0) + 1);
     }
     const dominant = [...speakerCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];

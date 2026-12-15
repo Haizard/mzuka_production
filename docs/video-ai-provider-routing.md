@@ -21,7 +21,12 @@ RUNWAY_API_KEY=
 LUMA_API_KEY=
 LUMA_AGENTS_API_KEY=
 ELEVENLABS_API_KEY=
+ELEVENLABS_STT_MODEL=scribe_v3
+VIDEO_EDITOR_TRANSCRIPTION_PROVIDER=ELEVENLABS
+VIDEO_EDITOR_AUDIO_PROVIDER=ELEVENLABS
 FAL_KEY=
 ```
 
-Do not expose these keys to the browser. The worker should upload a private source, submit the provider job, poll it, download the result into the configured R2/S3 storage, and leave the original take untouched for comparison and approval.
+`VIDEO_EDITOR_TRANSCRIPTION_PROVIDER=ELEVENLABS` enables word timestamps and speaker IDs through the ElevenLabs Speech-to-Text endpoint. `VIDEO_EDITOR_AUDIO_PROVIDER=ELEVENLABS` extracts each source soundtrack, sends it to Audio Isolation, and remuxes the isolated dialogue into the worker’s temporary working copy. The original asset remains untouched.
+
+Do not expose these keys to the browser. Video provider adapters should upload a private source, submit the provider job, poll it, download the result into the configured R2/S3 storage, and leave the original take untouched for comparison and approval.

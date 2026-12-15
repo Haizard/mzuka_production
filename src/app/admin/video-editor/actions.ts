@@ -26,6 +26,7 @@ import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAudioCleanupPlan, buildShortFormRepurposeRequests, findTranscriptPhraseMatches, removeTranscriptMatchesFromPlan } from "@/lib/video-editor-automation";
 import { publishVideoEditEvent } from "@/lib/realtime";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
+import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -489,7 +490,7 @@ export async function createVideoEditJobAction(input: unknown) {
       error: "Gemini is not configured for video understanding.",
     };
   }
-  if (parsed.data.whisperTranscription && !isWhisperEnabled()) {
+  if (parsed.data.whisperTranscription && !isWhisperEnabled() && !(process.env.VIDEO_EDITOR_TRANSCRIPTION_PROVIDER?.trim().toUpperCase() === "ELEVENLABS" && isElevenLabsConfigured())) {
     return {
       success: false as const,
       error: "Local Whisper is disabled. Set VIDEO_EDITOR_WHISPER_ENABLED=true after configuring the video worker.",

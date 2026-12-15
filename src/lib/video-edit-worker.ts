@@ -74,6 +74,7 @@ import {
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
+import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
@@ -1186,6 +1187,23 @@ async function processClaimedJob(jobId: string) {
       inputPaths[0] = sectionPath;
     }
 
+    if (process.env.VIDEO_EDITOR_AUDIO_PROVIDER?.trim().toUpperCase() === "ELEVENLABS" && isElevenLabsConfigured()) {
+      for (let index = 0; index < inputPaths.length; index += 1) {
+        const inputPath = inputPaths[index]!;
+        const sourceProbe = await probeVideo(inputPath, job.id);
+        if (!sourceProbe.hasAudio) continue;
+        const audioPath = join(workspace, `voice-source-${index}.wav`);
+        const isolatedPath = join(workspace, `voice-isolated-${index}.mp3`);
+        const cleanedVideoPath = join(workspace, `source-clean-${index}.mp4`);
+        const extracted = await runFfmpeg(["-y", "-i", inputPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", audioPath], { timeoutMs: 120_000, jobId: job.id });
+        if (extracted.exitCode !== 0) throw new Error(extracted.stderr.slice(-600) || "Could not extract source dialogue for voice isolation.");
+        await isolateVoiceWithElevenLabs(audioPath, isolatedPath, () => assertJobProcessing(job.id));
+        const remuxed = await runFfmpeg(["-y", "-i", inputPath, "-i", isolatedPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", cleanedVideoPath], { timeoutMs: 120_000, jobId: job.id });
+        if (remuxed.exitCode !== 0) throw new Error(remuxed.stderr.slice(-600) || "Could not replace source audio with isolated dialogue.");
+        inputPaths[index] = cleanedVideoPath;
+      }
+    }
+
     await updateProcessingJob(job.id, { progress: 35 });
 
     const mediaInfo = await Promise.all(inputPaths.map((path) => probeVideo(path, job.id)));
@@ -1196,13 +1214,9 @@ async function processClaimedJob(jobId: string) {
       : VideoTranscriptSchema.parse(job.transcript);
     if (job.whisperTranscription && !transcript) {
       await updateProcessingJob(job.id, { progress: 37 });
-      transcript = await transcribeVideoSourcesWithWhisper(
-        inputPaths,
-        clipDurations,
-        workspace,
-        VideoTranscriptionModelSchema.parse(job.whisperModel),
-        () => assertJobProcessing(job.id),
-      );
+      transcript = process.env.VIDEO_EDITOR_TRANSCRIPTION_PROVIDER?.trim().toUpperCase() === "ELEVENLABS"
+        ? await transcribeVideoSourcesWithElevenLabs(inputPaths, clipDurations, () => assertJobProcessing(job.id))
+        : await transcribeVideoSourcesWithWhisper(inputPaths, clipDurations, workspace, VideoTranscriptionModelSchema.parse(job.whisperModel), () => assertJobProcessing(job.id));
       await updateProcessingJob(job.id, { transcript, progress: 39 });
     }
     let visualAnalysis = job.visualAnalysis
