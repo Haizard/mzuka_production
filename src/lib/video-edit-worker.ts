@@ -80,6 +80,32 @@ import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigur
 import { decidePlatformBrain } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
+
+async function queueAutonomousFilmJob(input: {
+  projectId: string;
+  episodeId: string;
+  createdById: string;
+  task: "FINISH_EPISODE_AUDIO" | "GENERATE_EPISODE_SUBTITLES" | "PREPARE_EPISODE_DELIVERY";
+  request: Record<string, unknown>;
+}) {
+  const existing = await prisma.aiFilmProductionJob.findFirst({
+    where: { episodeId: input.episodeId, task: input.task, status: { in: ["QUEUED", "PROCESSING", "COMPLETED"] } },
+    select: { id: true },
+  });
+  if (existing) return existing;
+  return prisma.aiFilmProductionJob.create({
+    data: {
+      projectId: input.projectId,
+      episodeId: input.episodeId,
+      createdById: input.createdById,
+      task: input.task,
+      status: "QUEUED",
+      provider: "LOCAL_FFMPEG",
+      request: input.request as Prisma.InputJsonValue,
+    },
+    select: { id: true },
+  });
+}
 import {
   copyFileToLocalMedia,
   copyLocalMediaToFile,
@@ -408,6 +434,7 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
       await tx.aiFilmEpisode.update({ where: { id: job.episodeId! }, data: { status: "SOUND_EDIT", rawOutputKey: stored.key, rawOutputStorageProvider: stored.provider, outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: null, audioMixReport: Prisma.DbNull, subtitleCues: Prisma.DbNull, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
       await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution }, finishedAt: new Date() } });
     });
+    await queueAutonomousFilmJob({ projectId: job.projectId, episodeId: job.episode.id, createdById: job.createdById, task: "FINISH_EPISODE_AUDIO", request: { targetLufs: -16, enhanceDialogue: true, soundtrackId: null, musicVolume: 0.18 } });
   } else {
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmProject.update({ where: { id: job.projectId }, data: { finalOutputKey: stored.key, finalOutputStorageProvider: stored.provider, status: "COMPLETE" } });
@@ -510,9 +537,10 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
   cues = AiFilmSubtitleCuesSchema.parse(cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) })));
   await assertAiFilmJobProcessing(job.id);
   await prisma.$transaction(async (tx) => {
-    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: cues, subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryReadyAt: null, status: "DELIVERY_REVIEW" } });
+    await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: cues, subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: new Date(), deliveryOutputKey: null, deliveryReadyAt: null, status: "DELIVERY_REVIEW" } });
     await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { cueCount: cues.length, language, source }, finishedAt: new Date() } });
   });
+  await queueAutonomousFilmJob({ projectId: episode.projectId, episodeId: episode.id, createdById: job.createdById, task: "PREPARE_EPISODE_DELIVERY", request: {} });
 }
 
 async function processAiFilmDeliveryJob(jobId: string, workspace: string) {

@@ -5,7 +5,7 @@ import { Prisma } from "@prisma/client";
 import { requireAdminAccess, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
-import { generateGeminiText } from "@/lib/ai-client";
+import { generatePlannerTextWithFallback } from "@/lib/ai-client";
 import {
   AiFilmEpisodeBreakdownSchema,
   AiFilmSceneShotListSchema,
@@ -20,6 +20,7 @@ import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, selectAiFilmProvider, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
+import { isOpenRouterConfigured } from "@/lib/openrouter";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -67,6 +68,10 @@ async function createProductionJob(input: {
   });
   await createAiStudioJobContract({ createdById: input.createdById, studio: "AI_FILM", jobType: input.task, sourceJobId: job.id, projectId: input.projectId, provider: "GEMINI", modelId: process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash" });
   return job;
+}
+
+async function isFilmPlannerConfigured() {
+  return Boolean(await getGeminiApiKey()) || isOpenRouterConfigured();
 }
 
 export async function listAiFilmProjectsAction() {
@@ -176,7 +181,7 @@ export async function queueAiFilmCharacterPortraitAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid film character." };
-  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate character images." };
+  if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Configure an OpenRouter or Gemini API key to generate character images." };
   const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true } });
   if (!character) return { success: false as const, error: "Character not found in this film project." };
   const visualContinuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 1200) : "";
@@ -288,7 +293,7 @@ export async function publishApprovedAiFilmEpisodeAction(input: unknown) {
 
 export async function developAiFilmStoryAction(projectIdInput: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  if (!(await getGeminiApiKey())) return { success: false as const, error: "Film project saved. Configure a Gemini API key in Admin Settings before developing its story bible." };
+  if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Film project saved. Configure an OpenRouter or Gemini API key before developing its story bible." };
   const projectId = z.string().cuid().safeParse(projectIdInput);
   if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
   const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id } });
@@ -303,7 +308,7 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
       targetRuntimeMinutes: project.targetRuntimeMinutes,
       episodeTargetMinutes: project.episodeTargetMinutes,
     });
-    const raw = await generateGeminiText(
+    const raw = await generatePlannerTextWithFallback(
       "You are a disciplined screenwriter and production planner. Follow the requested JSON schema exactly. Preserve cause and effect, character motivation, and continuity.",
       prompt,
       { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json" },
@@ -319,12 +324,15 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
       throw new Error("The episode outline references a character or location that is missing from the story bible.");
     }
     await prisma.$transaction(async (tx) => {
+      const generatedSlug = `${project.title}-${project.id.slice(-6)}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 110) || `film-${project.id.slice(-8)}`;
       await tx.aiFilmProject.update({
         where: { id: project.id },
         data: {
           storyBible: story,
           episodeOutline: story.episodes,
           continuityLedger: story.episodes.map(({ episodeNumber, continuityStart, continuityEnd }) => ({ episodeNumber, continuityStart, continuityEnd })),
+          publicSlug: generatedSlug,
+          publicSynopsis: story.logline,
           status: "PLANNING",
           approvedStoryAt: null,
         },
@@ -403,7 +411,7 @@ export async function developAiFilmEpisodeAction(input: unknown) {
       episode: outline,
       targetRuntimeSeconds: episode.targetRuntimeSeconds,
     });
-    const raw = await generateGeminiText(
+    const raw = await generatePlannerTextWithFallback(
       "You are a film director and first assistant director creating a continuity-accurate scene breakdown. Follow the JSON schema and use only canonical story elements.",
       prompt,
       { maxTokens: 10_000, temperature: 0.35, responseMimeType: "application/json" },
@@ -456,7 +464,7 @@ export async function developAiFilmSceneShotsAction(input: unknown) {
       scene: { heading: scene.heading, summary: scene.summary, screenplay: scene.screenplay ?? "", continuityIn: scene.continuityIn, continuityOut: scene.continuityOut },
       targetRuntimeSeconds: scene.targetDurationSeconds,
     });
-    const raw = await generateGeminiText(
+    const raw = await generatePlannerTextWithFallback(
       "You are a cinematographer and script supervisor designing cuttable, production-ready shot coverage. Follow the schema exactly.",
       prompt,
       { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json" },
@@ -557,11 +565,59 @@ export async function reviewAiFilmShotAction(input: unknown) {
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot review decision." };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id } } } },
-    select: { id: true, status: true, selectedOutputKey: true },
+    select: { id: true, status: true, selectedOutputKey: true, scene: { select: { episodeId: true } } },
   });
   if (!shot || shot.status !== "REVIEW" || !shot.selectedOutputKey) return { success: false as const, error: "Only a completed shot can be reviewed." };
   await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { status: parsed.data.decision === "APPROVE" ? "APPROVED" : "PLANNED" } });
+  if (parsed.data.decision === "APPROVE") {
+    const episode = await prisma.aiFilmEpisode.findUnique({ where: { id: shot.scene.episodeId }, select: { id: true, projectId: true, status: true, scenes: { select: { shots: { select: { status: true, selectedOutputKey: true } } } } } });
+    const allShots = episode?.scenes.flatMap((scene) => scene.shots) ?? [];
+    if (episode && allShots.length > 0 && allShots.every((candidate) => candidate.status === "APPROVED" && candidate.selectedOutputKey)) {
+      const activeAssembly = await prisma.aiFilmProductionJob.findFirst({ where: { episodeId: episode.id, task: "ASSEMBLE_EPISODE", status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+      if (!activeAssembly) {
+        await prisma.$transaction(async (tx) => {
+          await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "IN_PRODUCTION" } });
+          await tx.aiFilmProductionJob.create({ data: { projectId: episode.projectId, episodeId: episode.id, createdById: user.id, task: "ASSEMBLE_EPISODE", status: "QUEUED", provider: "FFMPEG", request: { resolution: "1080p", autonomous: true } } });
+        });
+      }
+    }
+  }
   return { success: true as const };
+}
+
+/**
+ * Human approval is the only gate here. Once approved, the internal studio
+ * agents own screenplay breakdown, shot planning, reference preparation, and
+ * shot queueing. The customer/admin does not fill production fields manually.
+ */
+export async function approveAndStartAiFilmPipelineAction(projectIdInput: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const projectId = z.string().cuid().safeParse(projectIdInput);
+  if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id }, select: { id: true, status: true, approvedStoryAt: true } });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  if (!project.approvedStoryAt) {
+    const approved = await prisma.aiFilmProject.updateMany({ where: { id: project.id, createdById: user.id, status: "PLANNING" }, data: { approvedStoryAt: new Date(), status: "IN_PRODUCTION" } });
+    if (approved.count !== 1) return { success: false as const, error: "Develop the story before starting production." };
+  }
+  const episodes = await prisma.aiFilmEpisode.findMany({ where: { projectId: project.id }, orderBy: { episodeNumber: "asc" }, select: { id: true, episodeNumber: true } });
+  let shotCount = 0;
+  for (const episode of episodes) {
+    const breakdown = await developAiFilmEpisodeAction({ projectId: project.id, episodeId: episode.id });
+    if (!breakdown.success) return { success: false as const, error: `Episode ${episode.episodeNumber}: ${breakdown.error}` };
+    const scenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, select: { id: true, sceneNumber: true } });
+    for (const scene of scenes) {
+      const coverage = await developAiFilmSceneShotsAction({ projectId: project.id, episodeId: episode.id, sceneId: scene.id });
+      if (!coverage.success) return { success: false as const, error: `Episode ${episode.episodeNumber}, scene ${scene.sceneNumber}: ${coverage.error}` };
+      const shots = await prisma.aiFilmShot.findMany({ where: { sceneId: scene.id }, orderBy: { shotNumber: "asc" }, select: { id: true } });
+      for (const shot of shots) {
+        const queued = await queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: "720p" });
+        if (!queued.success) return { success: false as const, error: queued.error };
+        shotCount += 1;
+      }
+    }
+  }
+  return { success: true as const, queuedShots: shotCount };
 }
 
 export async function getAiFilmShotRevisionComparisonAction(shotIdInput: unknown) {
