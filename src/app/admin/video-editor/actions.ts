@@ -25,6 +25,7 @@ import type { Prisma } from "@prisma/client";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAudioCleanupPlan, buildShortFormRepurposeRequests, findTranscriptPhraseMatches, removeTranscriptMatchesFromPlan } from "@/lib/video-editor-automation";
 import { publishVideoEditEvent } from "@/lib/realtime";
+import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -330,9 +331,14 @@ export async function saveVideoEditorAdvancedConfigAction(input: unknown) {
   const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true } });
   if (!job) return { success: false as const, error: "Edit job not found." };
   const { jobId, ...data } = parsed.data;
-  await prisma.videoEditJob.update({ where: { id: jobId }, data: { speakerDetection: data.speakerDetection, referenceAssetIds: data.referenceAssetIds, motionReferenceAssetIds: data.motionReferenceAssetIds, proxyStorageKey: data.proxyStorageKey ?? null, providerCapabilities: { GEMINI: { visualAnalysis: true, generation: true, speakerDetection: false, relighting: true, backgroundReplacement: true, reframing: true }, checkedAt: new Date().toISOString() } } });
+  await prisma.videoEditJob.update({ where: { id: jobId }, data: { speakerDetection: data.speakerDetection, referenceAssetIds: data.referenceAssetIds, motionReferenceAssetIds: data.motionReferenceAssetIds, proxyStorageKey: data.proxyStorageKey ?? null, providerCapabilities: buildVideoProviderCapabilityReport() } });
   await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_ADVANCED_REQUESTED", entity: "VideoEditJob", entityId: jobId, metadata: { speakerDetection: data.speakerDetection, referenceCount: data.referenceAssetIds.length, motionReferenceCount: data.motionReferenceAssetIds.length } } });
   return { success: true as const };
+}
+
+export async function getVideoAiCapabilityReportAction() {
+  await requireAdminAccess("/admin/video-editor");
+  return { success: true as const, report: buildVideoProviderCapabilityReport() };
 }
 
 const TranscriptEditSchema = z.object({
