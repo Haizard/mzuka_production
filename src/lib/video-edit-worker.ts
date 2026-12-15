@@ -75,6 +75,7 @@ import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-
 import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
+import { generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 import {
@@ -167,6 +168,21 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   await assertAiFilmJobProcessing(job.id);
+  if (job.provider === "RUNWAY" || job.provider === "LUMA") {
+    const generated = job.provider === "RUNWAY" ? await generateRunwayVideo(request) : await generateLumaVideo(request);
+    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider: job.provider } } });
+    const outputPath = join(workspace, "ai-film-shot.mp4");
+    await writeFile(outputPath, generated.bytes, { flag: "wx" });
+    const info = await probeVideo(outputPath);
+    if (info.duration < request.durationSeconds - 1 || info.duration > request.durationSeconds + 3) throw new Error(`${job.provider} returned a clip with an unexpected duration.`);
+    const filename = `episode-${shot.scene.episode.episodeNumber}-scene-${shot.scene.sceneNumber}-shot-${shot.shotNumber}-${shot.id}.mp4`;
+    const stored = await storeAiFilmOutput(shot.scene.episode.projectId, filename, outputPath);
+    await prisma.$transaction(async (tx) => {
+      await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider: job.provider, usage: generated.usage ?? null }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
+    });
+    return;
+  }
   const referenceAssetIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown }).referenceAssetIds);
   const imageTokens = referenceAssetIds.filter((id) => id.startsWith("aiimage:"));
   const mediaIds = referenceAssetIds.filter((id) => !id.startsWith("aiimage:"));
@@ -555,7 +571,13 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     else throw new Error("This queued cinematic task is not supported by the worker.");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown AI film worker failure.";
-    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, attempts: true, maxAttempts: true } });
+    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, provider: true, attempts: true, maxAttempts: true } });
+    if (job?.shotId && job.provider && job.provider !== "GEMINI" && await getGeminiApiKey()) {
+      await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { provider: "GEMINI", modelId: process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash", status: "QUEUED", error: `Provider ${job.provider} failed; queued Gemini fallback: ${message}`.slice(0, 5000), finishedAt: null } });
+      await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "QUEUED" } });
+      console.warn(`[ai-film] Job ${jobId} fell back from ${job.provider} to Gemini.`);
+      return;
+    }
     const retryable = /Gemini is temporarily unavailable|Gemini rate limit reached/i.test(message) && job !== null && job.attempts < job.maxAttempts;
     if (retryable && job) {
       await delay(Math.min(15_000, 2_000 * 2 ** Math.max(0, job.attempts - 1)));

@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildShotContinuityPrompt, compareAiFilmShotRevisions, selectAiFilmProvider, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 
 describe("AI film quality gates", () => {
-  it("routes motion work to a configured specialist but marks the adapter state honestly", () => {
+  it("routes motion work to a configured specialist with an executable adapter", () => {
     const result = selectAiFilmProvider("MOTION_REFERENCE", { RUNWAY_API_KEY: "configured" });
     expect(result.provider).toBe("RUNWAY");
-    expect(result.adapterReady).toBe(false);
+    expect(result.adapterReady).toBe(true);
   });
 
   it("blocks missing continuity references and out-of-range shots", () => {

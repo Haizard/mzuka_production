@@ -28,15 +28,15 @@ export function selectAiFilmProvider(task: AiFilmProviderTask, env: Env = proces
   const preferred = env.AI_FILM_PROVIDER?.trim().toUpperCase() as AiFilmProvider | undefined;
   const order = preferred && taskOrder[task].includes(preferred) ? [preferred, ...taskOrder[task].filter((provider) => provider !== preferred)] : taskOrder[task];
   const requestedProvider = order.find((candidate) => configured[candidate]) ?? null;
-  const provider = order.find((candidate) => configured[candidate] && candidate === "GEMINI") ?? null;
+  const provider = order.find((candidate) => configured[candidate] && ["GEMINI", "RUNWAY", "LUMA"].includes(candidate)) ?? null;
   return {
     configured,
     provider: requestedProvider ?? provider,
     activeProvider: provider,
     requestedProvider,
     task,
-    adapterReady: provider === "GEMINI",
-    reason: requestedProvider && requestedProvider !== provider ? `${requestedProvider} is configured, but the active worker adapter is not installed; Gemini is used only when configured.` : provider ? "Gemini worker adapter is active." : "No configured provider with an active worker adapter is available for this task.",
+    adapterReady: Boolean(provider),
+    reason: requestedProvider && requestedProvider !== provider ? `${requestedProvider} is configured, but no executable adapter is available for it; ${provider} is the active fallback.` : provider ? `${provider} worker adapter is active.` : "No configured provider with an active worker adapter is available for this task.",
   };
 }
 
