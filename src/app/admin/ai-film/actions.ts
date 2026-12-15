@@ -758,13 +758,20 @@ export async function approveAiFilmEpisodeAction(episodeIdInput: unknown) {
     data: { status: "APPROVED", approvedAt: new Date() },
   });
   if (updated.count !== 1) return { success: false as const, error: "Only an assembled episode can be approved." };
-  const project = await prisma.aiFilmProject.findFirst({ where: { episodes: { some: { id: episodeId.data } }, createdById: user.id }, select: { id: true, episodes: { select: { id: true, status: true, deliveryOutputKey: true } } } });
+  const project = await prisma.aiFilmProject.findFirst({ where: { episodes: { some: { id: episodeId.data } }, createdById: user.id }, select: { id: true, title: true, publicSlug: true, publicSynopsis: true, episodes: { select: { id: true, status: true, deliveryOutputKey: true } } } });
   if (project && project.episodes.length > 0 && project.episodes.every((item) => item.status === "APPROVED" && item.deliveryOutputKey)) {
     const activeFeature = await prisma.aiFilmProductionJob.findFirst({ where: { projectId: project.id, task: "ASSEMBLE_FILM", status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
     if (!activeFeature) await prisma.$transaction(async (tx) => {
       await tx.aiFilmProject.update({ where: { id: project.id }, data: { status: "POST_PRODUCTION" } });
       await tx.aiFilmProductionJob.create({ data: { projectId: project.id, createdById: user.id, task: "ASSEMBLE_FILM", status: "QUEUED", provider: "FFMPEG", request: { resolution: "1080p", autonomous: true } } });
     });
+  }
+  if (project) {
+    const publicSlug = project.publicSlug ?? `${project.title}-${project.id.slice(-6)}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 110);
+    await prisma.$transaction([
+      prisma.aiFilmEpisode.update({ where: { id: episodeId.data }, data: { publicStatus: "PUBLISHED", publicReleaseAt: new Date(), publicDownloadEnabled: true } }),
+      prisma.aiFilmProject.update({ where: { id: project.id }, data: { publicSlug, publicSynopsis: project.publicSynopsis ?? `An original Muzuka production: ${project.title}.`, publicStatus: "PUBLISHED", publicPublishedAt: new Date() } }),
+    ]);
   }
   return { success: true as const };
 }
