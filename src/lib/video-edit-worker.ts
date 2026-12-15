@@ -15,7 +15,7 @@ import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import {
-  generateGeminiText,
+  generatePlannerTextWithFallback,
   generateGeminiVideoText,
 } from "@/lib/ai-client";
 import {
@@ -955,7 +955,7 @@ async function generatePlan(
   let repairFeedback: string | undefined;
   for (let planAttempt = 0; planAttempt < maxPlanAttempts; planAttempt++) {
     try {
-      const response = await generateGeminiText(
+      const response = await generatePlannerTextWithFallback(
         repairFeedback
           ? `${systemPrompt} Your previous draft failed validation. Repair the specific reported problem while preserving all valid creative choices. Return a complete corrected JSON edit plan.`
           : systemPrompt,

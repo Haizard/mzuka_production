@@ -230,7 +230,10 @@ export async function streamLocalMedia(
   const safeFilename = filename.replace(/[^A-Za-z0-9._-]/g, "_");
   const headers = new Headers({
     "Accept-Ranges": "bytes",
-    "Cache-Control": "private, no-store",
+    // Video bytes are immutable for a given storage key. A short browser cache
+    // makes repeated timeline scrubbing and comparison previews much faster
+    // without making the media public or allowing a stale URL to live forever.
+    "Cache-Control": "private, max-age=60, stale-while-revalidate=300",
     "Content-Disposition": `inline; filename="${safeFilename}"`,
     "Content-Type": contentType,
     "X-Content-Type-Options": "nosniff",

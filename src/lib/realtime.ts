@@ -22,8 +22,18 @@ export function conversationChannel(conversationId: string) {
   return `private-conversation-${conversationId}`;
 }
 
+export function videoEditChannel(jobId: string) {
+  return `private-video-edit-${jobId}`;
+}
+
 export async function publishDirectMessage(conversationId: string, message: unknown) {
   const client = getPusher();
   if (!client) return;
   await client.trigger(conversationChannel(conversationId), "message:created", { message });
+}
+
+export async function publishVideoEditEvent(jobId: string, event: string, payload: unknown) {
+  const client = getPusher();
+  if (!client) return;
+  await client.trigger(videoEditChannel(jobId), event, payload);
 }
