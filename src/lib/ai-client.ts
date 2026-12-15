@@ -257,7 +257,7 @@ async function uploadGeminiVideo(input: GeminiVideoInput): Promise<GeminiFile> {
     body: JSON.stringify({ file: { display_name: input.displayName } }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!start.ok) throw new Error(`Gemini video upload could not be started (HTTP ${start.status}).`);
+  if (!start.ok) throw new Error(`Gemini video upload could not be started (HTTP ${start.status}): ${(await start.text()).slice(0, 800)}`);
 
   const uploadUrl = start.headers.get("x-goog-upload-url");
   if (!uploadUrl) throw new Error("Gemini did not return a resumable upload URL.");

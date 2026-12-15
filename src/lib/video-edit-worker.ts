@@ -932,18 +932,36 @@ function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
   }
 }
 
+function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
+  if (!parsed || typeof parsed !== "object") return;
+  const plan = parsed as Record<string, unknown>;
+  plan.segments = clipDurations.map((duration, index) => ({
+    clipNumber: index + 1,
+    startSeconds: 0,
+    endSeconds: Number(duration.toFixed(3)),
+    speed: 1,
+    volume: 1,
+  }));
+  plan.transition = "cut";
+  plan.transitionDurationSeconds = 0;
+  plan.summary = `${typeof plan.summary === "string" ? plan.summary.trim() : "AI styling and audio adjustments applied."} Full source duration preserved; no source footage was removed.`.trim();
+}
+
 async function generatePlan(
   prompt: string,
   durations: number[],
   hasMusicTrack: boolean,
   previousPlan?: VideoEditPlan,
   visualAnalysis?: unknown,
-  transcript?: import("@/lib/video-transcript").VideoTranscript
+  transcript?: import("@/lib/video-transcript").VideoTranscript,
+  preserveFullSource = false,
 ) {
   const systemPrompt = [
       "You create a concise, executable video edit plan.",
       VIDEO_EDIT_PRODUCTION_SKILL,
-      "Apply professional editing principles: hook in the first 1-2 seconds for short-form; cut on action; prefer hard cuts; vary shot size on every cut; use dissolves only for real time/place transitions; keep pace consistent; never pad.",
+      preserveFullSource
+        ? "Preserve every frame of every supplied source clip in order. Do not trim, shorten, skip, speed up, or remove any source footage; only apply requested visual, audio, caption, or overlay changes."
+        : "Apply professional editing principles: hook in the first 1-2 seconds for short-form; cut on action; prefer hard cuts; vary shot size on every cut; use dissolves only for real time/place transitions; keep pace consistent; never pad.",
       "For social media vertical video default to 9:16 at 1080x1920, fill framing, subject eyeline in the upper third, and keep text inside the safe zone (avoid top/bottom 15%).",
       "Colour: normalise exposure and white balance, then apply one consistent cinematic look; keep skin tones natural; protect highlights; keep saturation modest (compression punishes over-saturation).",
       "Audio: keep original audio by default; normalise loudness; duck music under speech by about -15 to -20 dB; combine music plus voice-over plus sound effects when possible.",
@@ -965,7 +983,9 @@ async function generatePlan(
       "captions may be an array of {startSeconds, endSeconds, text} cues of at most 200 characters each; omit it unless the request asks for subtitles.",
       ...(transcript ? ["Use the supplied word-level transcript and source timestamps for semantic edits: keep requested names or phrases, remove pauses only between words, and never place a cut inside a word. Do not paraphrase quoted dialogue or infer missing speech. The transcript may contain excerpts; use only its supplied words and say nothing about unseen transcript sections."] : []),
       'codec may be "h264", "hevc", "prores", "dnxhr", "mjpeg", "vp9", "h264_vt" (macOS hardware), or "hevc_vt" (macOS hardware); masterVolume (0 to 2) and normalizeLoudness (boolean) control the final program mix. Omit them unless the request asks for an export format or audio treatment.',
-      `Choose only ranges inside the supplied clip durations, align all segment and overlay times to frameRate boundaries, keep the final edit at or below ${MAX_VIDEO_EDIT_DURATION_SECONDS} seconds, make each source range at least 0.5 seconds, and keep overlays inside the finished edit.`,
+      preserveFullSource
+        ? `Use one full-length segment for each supplied clip, in source order, from 0 to the exact supplied duration. Keep the final edit at or below ${MAX_VIDEO_EDIT_DURATION_SECONDS} seconds and keep overlays inside the finished edit.`
+        : `Choose only ranges inside the supplied clip durations, align all segment and overlay times to frameRate boundaries, keep the final edit at or below ${MAX_VIDEO_EDIT_DURATION_SECONDS} seconds, make each source range at least 0.5 seconds, and keep overlays inside the finished edit.`,
       ...(previousPlan ? ["Revise the supplied existing plan according to the new instruction; preserve valid choices that the instruction does not ask to change."] : []),
       ...(visualAnalysis ? ["Use the supplied visual analysis to choose strong moments and keep suggested timestamps within the corresponding source clip."] : []),
       ...(visualAnalysis ? ["Respect dialogue boundaries when trimming. Preserve complete phrases where possible and avoid cutting between words. Use audible beat cues for cut timing only when the request calls for music-led pacing. When subtitles are requested, use the verified dialogue cues rather than inventing captions."] : []),
@@ -1004,6 +1024,7 @@ async function generatePlan(
       }
 
       sanitizeAiPlan(extracted, durations);
+      if (preserveFullSource) preserveFullSourcePlan(extracted, durations);
 
       try {
         const plan = validateVideoEditPlan(extracted, durations, { hasMusicTrack });
@@ -1290,7 +1311,8 @@ async function processClaimedJob(jobId: string) {
         hasMusicTrack,
         previousPlan,
         visualAnalysis,
-        transcript
+        transcript,
+        !job.socialCampaignId && process.env.VIDEO_EDITOR_PRESERVE_SOURCE_DURATION?.trim().toLowerCase() !== "false",
       );
       await updateProcessingJob(job.id, {
         progress: 45,
@@ -1495,7 +1517,7 @@ async function processClaimedJob(jobId: string) {
     let reviewNotice: string | undefined;
     // AI-planned edits get a rendered-result inspection by default. This remains
     // advisory so the editor can make the final creative approval.
-    if (job.planningMode === "AI" && job.aiProvider) {
+    if (job.planningMode === "AI" && job.aiProvider && !isOpenRouterConfigured()) {
       try {
         editorialReview = await reviewRenderedVideo(
           outputPath,
