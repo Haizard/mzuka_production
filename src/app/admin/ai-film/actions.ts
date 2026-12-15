@@ -757,7 +757,16 @@ export async function approveAiFilmEpisodeAction(episodeIdInput: unknown) {
     where: { id: episodeId.data, status: "DELIVERY_REVIEW", deliveryOutputKey: { not: null }, audioFinishedAt: { not: null }, subtitlesReviewedAt: { not: null }, deliveryReadyAt: { not: null }, project: { createdById: user.id } },
     data: { status: "APPROVED", approvedAt: new Date() },
   });
-  return updated.count === 1 ? { success: true as const } : { success: false as const, error: "Only an assembled episode can be approved." };
+  if (updated.count !== 1) return { success: false as const, error: "Only an assembled episode can be approved." };
+  const project = await prisma.aiFilmProject.findFirst({ where: { episodes: { some: { id: episodeId.data } }, createdById: user.id }, select: { id: true, episodes: { select: { id: true, status: true, deliveryOutputKey: true } } } });
+  if (project && project.episodes.length > 0 && project.episodes.every((item) => item.status === "APPROVED" && item.deliveryOutputKey)) {
+    const activeFeature = await prisma.aiFilmProductionJob.findFirst({ where: { projectId: project.id, task: "ASSEMBLE_FILM", status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+    if (!activeFeature) await prisma.$transaction(async (tx) => {
+      await tx.aiFilmProject.update({ where: { id: project.id }, data: { status: "POST_PRODUCTION" } });
+      await tx.aiFilmProductionJob.create({ data: { projectId: project.id, createdById: user.id, task: "ASSEMBLE_FILM", status: "QUEUED", provider: "FFMPEG", request: { resolution: "1080p", autonomous: true } } });
+    });
+  }
+  return { success: true as const };
 }
 
 export async function queueAiFilmAssemblyAction(input: unknown) {
