@@ -206,7 +206,7 @@ export default function AiFilmStudioClient() {
     } finally { setBusy(null); }
   };
 
-  return <FilmStudioWorkspace projects={projects} selectedProject={selectedProject} form={form} setForm={setForm} loading={loading} busy={busy} error={error} notice={notice} onRefresh={() => void refresh()} onCreate={() => void createProject()} onSelectProject={setSelectedProjectId} run={run} />;
+  return <FilmStudioWorkspace projects={projects} selectedProject={selectedProject} form={form} setForm={setForm} loading={loading} busy={busy} error={error} notice={notice} onRefresh={() => void refresh()} onNewProject={() => { setSelectedProjectId(null); setForm(initialForm); setError(null); setNotice(null); }} onCreate={() => void createProject()} onSelectProject={setSelectedProjectId} run={run} />;
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-4 text-zinc-100 md:p-8">
@@ -327,12 +327,13 @@ type FilmStudioWorkspaceProps = {
   error: string | null;
   notice: string | null;
   onRefresh: () => void;
+  onNewProject: () => void;
   onCreate: () => void;
   onSelectProject: (projectId: string) => void;
   run: (key: string, operation: () => Promise<StudioActionResult>, successNotice: string) => Promise<StudioActionResult | undefined>;
 };
 
-function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading, busy, error, notice, onRefresh, onCreate, onSelectProject, run }: FilmStudioWorkspaceProps) {
+function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading, busy, error, notice, onRefresh, onNewProject, onCreate, onSelectProject, run }: FilmStudioWorkspaceProps) {
   const episodes = selectedProject?.episodes ?? [];
   const shots = episodes.flatMap((episode) => episode.scenes.flatMap((scene) => scene.shots.map((shot) => ({ shot, episode, scene }))));
   const reviewShots = shots.filter(({ shot }) => shot.status === "REVIEW");
@@ -340,10 +341,12 @@ function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading
   const approvedEpisodes = episodes.filter((episode) => episode.status === "APPROVED").length;
   const readyEpisodes = episodes.filter((episode) => episode.deliveryReadyAt && episode.deliveryOutputKey).length;
   const generatedEpisodes = episodes.filter((episode) => Boolean(episode.outputKey || episode.rawOutputKey || episode.deliveryOutputKey));
+  const failedJobs = episodes.flatMap((episode) => episode.productionJobs).filter((job) => job.status === "FAILED");
   const step = !selectedProject ? 1 : !selectedProject.storyBible ? 1 : !selectedProject.approvedStoryAt ? 2 : reviewShots.length > 0 ? 3 : selectedProject.finalOutputKey ? 4 : 3;
   const update = (values: Partial<typeof initialForm>) => setForm({ ...form, ...values });
 
   return <main className="mx-auto min-h-dvh max-w-5xl space-y-6 px-4 py-6 text-zinc-100 md:py-10">
+    <div className="flex flex-wrap justify-end gap-2"><button type="button" onClick={onNewProject} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-black">New movie</button>{failedJobs[0] && <button type="button" disabled={busy !== null} onClick={() => void run(`retry-job:${failedJobs[0]!.id}`, () => controlAiFilmProductionJobAction({ jobId: failedJobs[0]!.id, action: "RETRY" }), "The failed agent job was queued again.")} className="rounded-lg border border-red-700 px-4 py-2 text-xs font-semibold text-red-200">Retry failed agent</button>}</div>
     <header className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.22em] text-amber-300">AI Film Studio</p><h1 className="mt-2 text-3xl font-semibold text-white">Create a movie with your studio agents</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">Give the studio a story. The agents plan, generate, assemble, subtitle, and publish the film. You only review the story and approve the finished scenes.</p></div><button type="button" onClick={onRefresh} disabled={loading} className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300">{loading ? "Refreshing…" : "Refresh"}</button></header>
     {(error || notice) && <div className={`rounded-lg border p-3 text-sm ${error ? "border-red-900 bg-red-950/40 text-red-200" : "border-emerald-900 bg-emerald-950/30 text-emerald-200"}`}>{error ?? notice}</div>}
     <nav className="grid grid-cols-4 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2">{[[1, "Story"], [2, "Approve"], [3, "Review"], [4, "Publish"]].map(([number, label]) => <div key={number} className={`rounded-lg px-3 py-2 text-center text-xs ${step >= Number(number) ? "bg-amber-500 font-semibold text-black" : "text-zinc-500"}`}><span className="mr-1">{number}.</span>{label}</div>)}</nav>
