@@ -95,7 +95,7 @@ export async function listAiFilmProjectsAction() {
           subtitleLanguage: true, subtitleCues: true, subtitlesReviewedAt: true, deliveryOutputKey: true,
           deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true, continuityGraph: true,
           publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true,
-          productionJobs: { orderBy: { createdAt: "desc" }, take: 8, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true } },
+          productionJobs: { orderBy: { createdAt: "desc" }, take: 100, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, provider: true, modelId: true, providerJobId: true, attempts: true, maxAttempts: true, result: true, outputKey: true } },
           scenes: { orderBy: { sceneNumber: "asc" }, select: {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
             screenplay: true, continuityIn: true, continuityOut: true, scriptLineStart: true, scriptLineEnd: true, continuityGraph: true,
