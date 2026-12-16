@@ -75,19 +75,39 @@ export async function generateOpenRouterVideo(input: { prompt: string; durationS
 }
 
 export async function generateOpenRouterImage(prompt: string, fetcher: typeof fetch = fetch) {
-  const payload = await json(await fetcher(`${BASE_URL}/images/generations`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2", prompt, response_format: "b64_json", quality: process.env.OPENROUTER_IMAGE_QUALITY?.trim() || "low" }) }));
-  const item = Array.isArray(payload.data) ? payload.data[0] as { b64_json?: unknown; url?: unknown } | undefined : undefined;
-  if (typeof item?.b64_json === "string") {
-    const bytes = Buffer.from(item.b64_json, "base64");
-    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2" };
+  const csv = (value: string | undefined) => value?.split(",").map((model) => model.trim()).filter(Boolean) ?? [];
+  const freeModels = [
+    ...csv(process.env.OPENROUTER_IMAGE_FREE_MODEL_IDS),
+    "openrouter/free",
+  ];
+  const paidModels = [
+    ...csv(process.env.OPENROUTER_IMAGE_PAID_MODEL_IDS),
+    process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2",
+  ];
+  const models = process.env.OPENROUTER_FREE_FIRST?.trim().toLowerCase() === "false"
+    ? [...paidModels, ...freeModels]
+    : [...freeModels, ...paidModels];
+  let lastError = "OpenRouter returned no supported image.";
+  for (const model of [...new Set(models)]) {
+    try {
+      const payload = await json(await fetcher(`${BASE_URL}/images/generations`, { method: "POST", headers: headers(), body: JSON.stringify({ model, prompt, response_format: "b64_json", quality: process.env.OPENROUTER_IMAGE_QUALITY?.trim() || "low" }) }));
+      const item = Array.isArray(payload.data) ? payload.data[0] as { b64_json?: unknown; url?: unknown } | undefined : undefined;
+      if (typeof item?.b64_json === "string") {
+        const bytes = Buffer.from(item.b64_json, "base64");
+        if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: "image/png", model };
+      }
+      if (typeof item?.url === "string") {
+        const image = await fetcher(item.url);
+        if (!image.ok) throw new Error(`OpenRouter image download failed (HTTP ${image.status}).`);
+        const bytes = Buffer.from(await image.arrayBuffer());
+        if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: image.headers.get("content-type") || "image/png", model };
+      }
+      lastError = `${model} returned no supported image.`;
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+    }
   }
-  if (typeof item?.url === "string") {
-    const image = await fetcher(item.url);
-    if (!image.ok) throw new Error(`OpenRouter image download failed (HTTP ${image.status}).`);
-    const bytes = Buffer.from(await image.arrayBuffer());
-    if (bytes.length > 0 && bytes.length <= 20_000_000) return { bytes, mimeType: image.headers.get("content-type") || "image/png", model: process.env.OPENROUTER_IMAGE_MODEL_ID?.trim() || "openai/gpt-image-2" };
-  }
-  throw new Error("OpenRouter returned no supported image.");
+  throw new Error(lastError);
 }
 
 export async function generateOpenRouterSpeech(input: { text: string; voice?: string; responseFormat?: string }, fetcher: typeof fetch = fetch) {
