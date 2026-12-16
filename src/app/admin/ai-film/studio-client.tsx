@@ -26,6 +26,7 @@ import {
   setAiFilmCharacterReferenceAction,
   queueAiFilmCharacterPortraitAction,
   controlAiFilmProductionJobAction,
+  cancelAiFilmEpisodeAction,
   listAiFilmDeliveryGalleriesAction,
   publishApprovedAiFilmEpisodeAction,
   publishAiFilmCatalogAction,
@@ -346,6 +347,7 @@ function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading
   const update = (values: Partial<typeof initialForm>) => setForm({ ...form, ...values });
 
   return <main className="mx-auto min-h-dvh max-w-5xl space-y-6 px-4 py-6 text-zinc-100 md:py-10">
+    {selectedProject && episodes.some((episode) => episode.productionJobs.some((job) => job.status === "QUEUED" || job.status === "PROCESSING")) && <section className="rounded-xl border border-red-900/60 bg-red-950/15 p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-sm font-semibold text-red-100">Episode controls</h2><p className="mt-1 text-xs text-red-200/70">Stop an episode that has been creating too long. You can start it again from its progress card.</p></div><div className="flex flex-wrap gap-2">{episodes.filter((episode) => episode.productionJobs.some((job) => job.status === "QUEUED" || job.status === "PROCESSING")).map((episode) => <button key={episode.id} type="button" disabled={busy !== null} onClick={() => void run(`cancel-episode:${episode.id}`, () => cancelAiFilmEpisodeAction({ episodeId: episode.id }), `Episode ${episode.episodeNumber} stopped. You can create it again.`)} className="rounded-lg border border-red-700 px-3 py-2 text-xs font-semibold text-red-200">Stop episode {episode.episodeNumber}</button>)}</div></div></section>}
     <div className="flex flex-wrap justify-end gap-2"><button type="button" onClick={onNewProject} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-black">New movie</button>{failedJobs[0] && <button type="button" disabled={busy !== null} onClick={() => void run(`retry-job:${failedJobs[0]!.id}`, () => controlAiFilmProductionJobAction({ jobId: failedJobs[0]!.id, action: "RETRY" }), "The failed agent job was queued again.")} className="rounded-lg border border-red-700 px-4 py-2 text-xs font-semibold text-red-200">Retry failed agent</button>}</div>
     <header className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.22em] text-amber-300">AI Film Studio</p><h1 className="mt-2 text-3xl font-semibold text-white">Create a movie with your studio agents</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">Give the studio a story. The agents plan, generate, assemble, subtitle, and publish the film. You only review the story and approve the finished scenes.</p></div><button type="button" onClick={onRefresh} disabled={loading} className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300">{loading ? "Refreshing…" : "Refresh"}</button></header>
     {(error || notice) && <div className={`rounded-lg border p-3 text-sm ${error ? "border-red-900 bg-red-950/40 text-red-200" : "border-emerald-900 bg-emerald-950/30 text-emerald-200"}`}>{error ?? notice}</div>}

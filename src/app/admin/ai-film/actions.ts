@@ -232,6 +232,23 @@ export async function setAiFilmEpisodePublicStatusAction(input: unknown) {
 
 const FilmJobControlSchema = z.object({ jobId: z.string().cuid(), action: z.enum(["CANCEL", "RETRY"]) });
 
+export async function cancelAiFilmEpisodeAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ episodeId: z.string().cuid() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid episode." };
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, status: true } });
+  if (!episode) return { success: false as const, error: "Episode not found." };
+  const activeJobs = await prisma.aiFilmProductionJob.findMany({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true, shotId: true } });
+  if (activeJobs.length === 0) return { success: false as const, error: "This episode has no active agent job to stop." };
+  await prisma.$transaction([
+    prisma.aiFilmProductionJob.updateMany({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Stopped by staff. Start the episode again for a fresh attempt.", finishedAt: new Date() } }),
+    prisma.aiFilmShot.updateMany({ where: { id: { in: activeJobs.flatMap((job) => job.shotId ? [job.shotId] : []) }, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "PLANNED" } }),
+    prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "FAILED" } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_CANCELLED", entity: "AiFilmEpisode", entityId: episode.id, metadata: { cancelledJobIds: activeJobs.map((job) => job.id), episodeCancelled: true } } }),
+  ]);
+  return { success: true as const };
+}
+
 export async function controlAiFilmProductionJobAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = FilmJobControlSchema.safeParse(input);
