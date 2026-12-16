@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { AiFilmEpisodeBreakdownSchema } from "@/lib/ai-film-studio";
+import { normalizeAiFilmEpisodeBreakdownCandidate } from "@/lib/ai-film-episode-planner";
+
+describe("AI film episode planner normalization", () => {
+  it("converts an outline-shaped model response into scene-breakdown fields", () => {
+    const candidate = normalizeAiFilmEpisodeBreakdownCandidate({
+      scenes: [1, 2, 3, 4].map((number) => ({
+        sceneNumber: number,
+        title: `Scene ${number}`,
+        synopsis: `The story advances in scene ${number}.`,
+        continuityStart: "Night, same location, coat and phone remain consistent.",
+        continuityEnd: "The characters leave with the same emotional state and prop.",
+      })),
+    }, 300);
+    const parsed = AiFilmEpisodeBreakdownSchema.parse(candidate);
+    expect(parsed.scenes).toHaveLength(4);
+    expect(parsed.scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0)).toBe(300);
+    expect(parsed.scenes[0]?.heading).toBe("Scene 1");
+    expect(parsed.scenes[0]?.continuityIn).toContain("Night");
+  });
+});

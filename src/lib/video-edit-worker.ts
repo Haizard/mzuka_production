@@ -772,18 +772,32 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
 }
 
 export async function processNextAiFilmProductionJob(): Promise<boolean> {
+  const plannerStaleBefore = new Date(Date.now() - 10 * 60 * 1000);
   const staleBefore = new Date(Date.now() - 60 * 60 * 1000);
   const staleJobs = await prisma.aiFilmProductionJob.findMany({
-    where: { status: "PROCESSING", startedAt: { lt: staleBefore } },
+    where: {
+      status: "PROCESSING",
+      OR: [
+        { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
+        { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
+      ],
+    },
     select: { id: true, task: true, episodeId: true, shotId: true, attempts: true, maxAttempts: true },
     take: 20,
   });
   for (const stale of staleJobs) {
     const exhausted = stale.attempts >= stale.maxAttempts;
     const recovered = await prisma.aiFilmProductionJob.updateMany({
-      where: { id: stale.id, status: "PROCESSING", startedAt: { lt: staleBefore } },
+      where: {
+        id: stale.id,
+        status: "PROCESSING",
+        OR: [
+          { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
+          { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
+        ],
+      },
       data: exhausted
-        ? { status: "FAILED", error: "This agent job stopped responding after 60 minutes. Retry it to start a fresh attempt.", finishedAt: new Date() }
+        ? { status: "FAILED", error: stale.task === "EPISODE_BREAKDOWN" || stale.task === "STORYBOARD_FRAME" ? "This planning agent stopped responding after 10 minutes. Retry it to start a fresh attempt." : "This agent job stopped responding after 60 minutes. Retry it to start a fresh attempt.", finishedAt: new Date() }
         : { status: "QUEUED", startedAt: null, finishedAt: null, error: "The previous worker or provider attempt went stale. The job was re-queued automatically." },
     });
     if (recovered.count !== 1) continue;

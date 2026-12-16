@@ -9,6 +9,41 @@ import {
   type AiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function textValue(value: unknown, fallback: string, minimumLength: number) {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (text.length >= minimumLength) return text;
+  return `${text || fallback}. The scene advances the story through purposeful action while preserving the approved time, location, wardrobe, props, and emotional continuity.`.slice(0, 5000);
+}
+
+export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, targetRuntimeSeconds: number) {
+  if (!isRecord(candidate) || !Array.isArray(candidate.scenes)) return candidate;
+  const sceneCount = candidate.scenes.length;
+  const baseDuration = Math.max(30, Math.floor(targetRuntimeSeconds / Math.max(1, sceneCount)));
+  let remainder = Math.max(0, targetRuntimeSeconds - baseDuration * sceneCount);
+  const scenes = candidate.scenes.map((value, index) => {
+    const scene = isRecord(value) ? value : {};
+    const fallbackHeading = `Scene ${index + 1}`;
+    const heading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3);
+    const summary = textValue(scene.summary ?? scene.synopsis ?? scene.description ?? scene.action, heading, 10);
+    const screenplay = textValue(scene.screenplay ?? scene.script ?? scene.dialogue ?? summary, summary, 20);
+    const rawDuration = typeof scene.targetDurationSeconds === "number" && Number.isInteger(scene.targetDurationSeconds) ? scene.targetDurationSeconds : baseDuration + (remainder-- > 0 ? 1 : 0);
+    return {
+      sceneNumber: typeof scene.sceneNumber === "number" && Number.isInteger(scene.sceneNumber) ? scene.sceneNumber : index + 1,
+      heading,
+      summary,
+      screenplay,
+      targetDurationSeconds: Math.min(300, Math.max(30, rawDuration)),
+      continuityIn: textValue(scene.continuityIn ?? scene.continuityStart, "Continue from the previous scene's established continuity", 3),
+      continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3),
+    };
+  });
+  return { scenes };
+}
+
 export async function generateAiFilmEpisodeBreakdown(input: {
   title: string;
   storyBible: AiFilmStoryBible;
@@ -23,15 +58,15 @@ export async function generateAiFilmEpisodeBreakdown(input: {
   );
   let breakdown: z.infer<typeof AiFilmEpisodeBreakdownSchema>;
   try {
-    breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(raw));
+    breakdown = AiFilmEpisodeBreakdownSchema.parse(normalizeAiFilmEpisodeBreakdownCandidate(extractAiFilmJson(raw), input.targetRuntimeSeconds));
   } catch (firstError) {
     console.warn("[ai-film] Episode plan was invalid; requesting one strict JSON repair pass.", firstError);
     const repaired = await generatePlannerTextWithFallback(
-      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. The JSON must have a scenes array; every scene must contain sceneNumber, heading, summary, screenplay, targetDurationSeconds, continuityIn, and continuityOut.",
-      `${prompt}\n\nYour previous response was invalid. Produce a new response that follows the required JSON contract exactly.`,
+      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. The JSON must have a scenes array; every scene must contain only sceneNumber, heading, summary, screenplay, targetDurationSeconds, continuityIn, and continuityOut. Do not return episode-outline fields such as title, synopsis, continuityStart, continuityEnd, characterNames, or locationNames.",
+      `${prompt}\n\nYour previous response was invalid. Convert the response below into the required scene-breakdown contract. Do not copy its episode-outline field names.\n\nINVALID RESPONSE:\n${raw}`,
       { maxTokens: 10_000, temperature: 0.1, responseMimeType: "application/json" },
     );
-    breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(repaired));
+    breakdown = AiFilmEpisodeBreakdownSchema.parse(normalizeAiFilmEpisodeBreakdownCandidate(extractAiFilmJson(repaired), input.targetRuntimeSeconds));
   }
   if (breakdown.scenes.some((scene, index) => scene.sceneNumber !== index + 1)) throw new Error("Scene numbers must be sequential from 1.");
   const sceneTotals = breakdown.scenes.reduce((sum, scene) => sum + scene.targetDurationSeconds, 0);
