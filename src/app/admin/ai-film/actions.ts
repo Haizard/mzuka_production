@@ -273,11 +273,13 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
     return developAiFilmEpisodeAction({ projectId: job.projectId, episodeId: job.episodeId });
   }
   if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
-  if (job.attempts >= job.maxAttempts) return { success: false as const, error: "This film job has reached its retry limit." };
+  const freshShotRetry = Boolean(job.shotId && job.attempts >= job.maxAttempts);
+  const retryProvider = freshShotRetry && isOpenRouterConfigured() ? "OPENROUTER" : undefined;
+  const retryModel = retryProvider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : undefined;
   await prisma.$transaction([
-    prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null } }),
+    prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null, ...(freshShotRetry ? { attempts: 0, result: Prisma.DbNull, providerJobId: null, ...(retryProvider ? { provider: retryProvider, modelId: retryModel } : {}) } : {}) } }),
     ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["FAILED", "PLANNED"] } }, data: { status: "QUEUED" } })] : []),
-    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_RETRY_REQUESTED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: job.attempts + 1 } } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_RETRY_REQUESTED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: freshShotRetry ? 1 : job.attempts + 1, freshAttempt: freshShotRetry } } }),
   ]);
   return { success: true as const };
 }
