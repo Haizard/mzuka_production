@@ -22,28 +22,37 @@ function textValue(value: unknown, fallback: string, minimumLength: number) {
 export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, targetRuntimeSeconds: number) {
   if (!isRecord(candidate)) return candidate;
   const nestedEpisode = isRecord(candidate.episode) ? candidate.episode : Array.isArray(candidate.episode) ? { scenes: candidate.episode } : null;
-  const scenesValue = Array.isArray(candidate.scenes) ? candidate.scenes : nestedEpisode && Array.isArray(nestedEpisode.scenes) ? nestedEpisode.scenes : null;
+  const directScene = candidate.title || candidate.heading || candidate.screenplay || candidate.sceneNumber ? [candidate] : null;
+  const scenesValue = Array.isArray(candidate.scenes) ? candidate.scenes : nestedEpisode && Array.isArray(nestedEpisode.scenes) ? nestedEpisode.scenes : directScene;
   if (!scenesValue) return candidate;
-  const sceneCount = scenesValue.length;
-  const baseDuration = Math.max(30, Math.floor(targetRuntimeSeconds / Math.max(1, sceneCount)));
-  let remainder = Math.max(0, targetRuntimeSeconds - baseDuration * sceneCount);
-  const scenes = scenesValue.map((value, index) => {
-    const scene = isRecord(value) ? value : {};
+  const desiredSceneCount = Math.max(4, scenesValue.length);
+  const baseDuration = Math.max(30, Math.floor(targetRuntimeSeconds / desiredSceneCount));
+  let remainder = Math.max(0, targetRuntimeSeconds - baseDuration * desiredSceneCount);
+  const scenes = Array.from({ length: desiredSceneCount }, (_, index) => {
+    const source = scenesValue[Math.min(scenesValue.length - 1, Math.floor(index * scenesValue.length / desiredSceneCount))];
+    const scene = isRecord(source) ? source : {};
     const fallbackHeading = `Scene ${index + 1}`;
-    const heading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3);
-    const summary = textValue(scene.summary ?? scene.synopsis ?? scene.description ?? scene.action, heading, 10);
+    const sourceHeading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3);
+    const heading = scenesValue.length < desiredSceneCount ? `${sourceHeading} - Part ${index + 1}` : sourceHeading;
+    const summary = textValue(scene.summary ?? scene.synopsis ?? scene.description ?? scene.action ?? scene.cameraIntention, heading, 10);
     const screenplay = textValue(scene.screenplay ?? scene.script ?? scene.dialogue ?? summary, summary, 20);
     const rawDuration = typeof scene.targetDurationSeconds === "number" && Number.isInteger(scene.targetDurationSeconds) ? scene.targetDurationSeconds : baseDuration + (remainder-- > 0 ? 1 : 0);
     return {
-      sceneNumber: typeof scene.sceneNumber === "number" && Number.isInteger(scene.sceneNumber) ? scene.sceneNumber : index + 1,
+      sceneNumber: scenesValue.length < desiredSceneCount ? index + 1 : typeof scene.sceneNumber === "number" && Number.isInteger(scene.sceneNumber) ? scene.sceneNumber : index + 1,
       heading,
       summary,
       screenplay,
       targetDurationSeconds: Math.min(300, Math.max(30, rawDuration)),
-      continuityIn: textValue(scene.continuityIn ?? scene.continuityStart, "Continue from the previous scene's established continuity", 3),
-      continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3),
+      continuityIn: textValue(scene.continuityIn ?? scene.continuityStart ?? scene.continuityInput, "Continue from the previous scene's established continuity", 3),
+      continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd ?? scene.continuityOutput, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3),
     };
   });
+  const totalDuration = scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0);
+  if (Math.abs(totalDuration - targetRuntimeSeconds) > targetRuntimeSeconds * 0.15 && targetRuntimeSeconds / scenes.length <= 300) {
+    const balancedBase = Math.max(30, Math.floor(targetRuntimeSeconds / scenes.length));
+    let balancedRemainder = Math.max(0, targetRuntimeSeconds - balancedBase * scenes.length);
+    return { scenes: scenes.map((scene) => ({ ...scene, targetDurationSeconds: balancedBase + (balancedRemainder-- > 0 ? 1 : 0) })) };
+  }
   return { scenes };
 }
 

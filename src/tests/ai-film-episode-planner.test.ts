@@ -53,4 +53,20 @@ describe("AI film episode planner normalization", () => {
     });
     expect(candidate && typeof candidate === "object" && "shots" in candidate ? candidate.shots.reduce((total, shot) => total + shot.durationSeconds, 0) : 0).toBe(30);
   });
+
+  it("wraps and expands a direct single-scene response", () => {
+    const candidate = normalizeAiFilmEpisodeBreakdownCandidate({
+      sceneNumber: 1,
+      title: "The arrival",
+      targetDurationSeconds: 60,
+      screenplay: "A train arrives and the lead notices a signal in the window.",
+      continuityInput: "Night at the station.",
+      continuityOutput: "The lead follows the signal.",
+      cameraIntention: "Slow dolly toward the platform.",
+    }, 600);
+    const parsed = AiFilmEpisodeBreakdownSchema.parse(candidate);
+    expect(parsed.scenes).toHaveLength(4);
+    expect(parsed.scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0)).toBe(600);
+    expect(parsed.scenes[0]?.continuityIn).toContain("Night");
+  });
 });
