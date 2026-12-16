@@ -56,6 +56,69 @@ export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown) {
   return candidate;
 }
 
+function numberValue(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string") {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function stringArrayValue(value: unknown) {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean);
+  if (typeof value === "string") return value.split(/,|\band\b/i).map((item) => item.trim()).filter(Boolean);
+  return [];
+}
+
+function canonicalName(value: string, names: string[]) {
+  return names.find((name) => name.toLowerCase() === value.toLowerCase()) ?? null;
+}
+
+export function normalizeAiFilmSceneShots(candidate: unknown, input: {
+  targetRuntimeSeconds: number;
+  characterNames: string[];
+  locationNames: string[];
+  continuityIn: string;
+  continuityOut: string;
+}) {
+  const unwrapped = normalizeAiFilmSceneCoverageCandidate(candidate);
+  if (!isRecord(unwrapped) || !Array.isArray(unwrapped.shots)) return unwrapped;
+  const fallbackDuration = Math.max(3, Math.min(15, Math.round(input.targetRuntimeSeconds / Math.max(1, unwrapped.shots.length))));
+  const fallbackLocation = input.locationNames[0] ?? "Primary story location";
+  const shots = unwrapped.shots.map((value, index) => {
+      const shot = isRecord(value) ? value : {};
+      const shotType = textValue(shot.shotType ?? shot.type, "Cinematic coverage", 3);
+      const cameraDirection = textValue(shot.cameraDirection ?? shot.camera ?? shot.lens, shotType, 3);
+      const action = textValue(shot.action ?? shot.description ?? shot.subject, shotType, 5);
+      const prompt = textValue(shot.prompt ?? shot.visualPrompt ?? shot.description ?? `${shotType}. ${action}`, `${shotType}. ${action}`, 20);
+      const requestedCharacters = stringArrayValue(shot.characterNames ?? shot.characters ?? shot.cast);
+      const characterNames = requestedCharacters.map((name) => canonicalName(name, input.characterNames)).filter((name): name is string => Boolean(name));
+      const requestedLocation = typeof (shot.locationName ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location ?? shot.setting) : "";
+      const locationName = canonicalName(requestedLocation, input.locationNames) ?? fallbackLocation;
+      const duration = Math.min(15, Math.max(3, Math.round(numberValue(shot.durationSeconds ?? shot.duration ?? shot.length) ?? fallbackDuration)));
+      return {
+        shotNumber: Math.round(numberValue(shot.shotNumber ?? shot.number) ?? index + 1),
+        durationSeconds: duration,
+        prompt,
+        cameraDirection,
+        action,
+        ...(typeof shot.dialogue === "string" ? { dialogue: shot.dialogue } : {}),
+        characterNames,
+        locationName,
+        continuityIn: textValue(shot.continuityIn ?? shot.startContinuity, input.continuityIn, 3),
+        continuityOut: textValue(shot.continuityOut ?? shot.endContinuity, input.continuityOut, 3),
+      };
+    });
+  const totalDuration = shots.reduce((total, shot) => total + shot.durationSeconds, 0);
+  if (Math.abs(totalDuration - input.targetRuntimeSeconds) > input.targetRuntimeSeconds * 0.15 && input.targetRuntimeSeconds / shots.length <= 15) {
+    const baseDuration = Math.max(3, Math.floor(input.targetRuntimeSeconds / shots.length));
+    let remainder = Math.max(0, input.targetRuntimeSeconds - baseDuration * shots.length);
+    return { shots: shots.map((shot) => ({ ...shot, durationSeconds: baseDuration + (remainder-- > 0 ? 1 : 0) })) };
+  }
+  return { shots };
+}
+
 export async function generateAiFilmEpisodeBreakdown(input: {
   title: string;
   storyBible: AiFilmStoryBible;
@@ -98,17 +161,30 @@ export async function generateAiFilmSceneCoverage(input: {
     prompt,
     { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json" },
   );
+  const continuityIn = typeof input.scene.continuityIn === "string" ? input.scene.continuityIn : JSON.stringify(input.scene.continuityIn ?? "Continue from the prior scene");
+  const continuityOut = typeof input.scene.continuityOut === "string" ? input.scene.continuityOut : JSON.stringify(input.scene.continuityOut ?? "Carry continuity into the next scene");
+  const storyCharacterNames = input.storyBible.characters.map((character) => character.name);
+  const storyLocationNames = input.storyBible.locations.map((location) => location.name);
+  const episodeCharacterNames = input.episode.characterNames.length > 0 ? input.episode.characterNames.filter((name) => storyCharacterNames.includes(name)) : storyCharacterNames;
+  const episodeLocationNames = input.episode.locationNames.length > 0 ? input.episode.locationNames.filter((name) => storyLocationNames.includes(name)) : storyLocationNames;
+  const shotNormalizationInput = {
+    targetRuntimeSeconds: input.scene.targetRuntimeSeconds,
+    characterNames: episodeCharacterNames,
+    locationNames: episodeLocationNames,
+    continuityIn,
+    continuityOut,
+  };
   let coverage: z.infer<typeof AiFilmSceneShotListSchema>;
   try {
-    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneCoverageCandidate(extractAiFilmJson(raw)));
+    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(raw), shotNormalizationInput));
   } catch (firstError) {
     console.warn("[ai-film] Scene coverage was invalid; requesting one strict JSON repair pass.", firstError);
     const repaired = await generatePlannerTextWithFallback(
-      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, continuityIn, and continuityOut; dialogue is optional.",
+      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings.",
       `${prompt}\n\nYour previous response was invalid. Convert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
       { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json" },
     );
-    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneCoverageCandidate(extractAiFilmJson(repaired)));
+    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(repaired), shotNormalizationInput));
   }
   const shotTotalSeconds = coverage.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
   if (Math.abs(shotTotalSeconds - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");

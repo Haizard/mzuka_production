@@ -7,13 +7,12 @@ import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generatePlannerTextWithFallback } from "@/lib/ai-client";
 import {
-  AiFilmSceneShotListSchema,
   AiFilmStoryBibleSchema,
-  buildAiFilmSceneShotPrompt,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
+import { generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, validateAiFilmContinuity } from "@/lib/ai-film-quality";
@@ -52,6 +51,10 @@ async function createProductionJob(input: {
   task: "STORY_BIBLE" | "EPISODE_BREAKDOWN" | "CHARACTER_REFERENCE" | "LOCATION_REFERENCE" | "STORYBOARD_FRAME" | "SHOT_VIDEO" | "ASSEMBLE_EPISODE";
   status?: "QUEUED" | "PROCESSING";
 }) {
+  const provider = isOpenRouterConfigured() ? "OPENROUTER" : "GEMINI";
+  const modelId = provider === "OPENROUTER"
+    ? process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || process.env.OPENROUTER_TEXT_FREE_MODEL_ID?.trim() || "openrouter/free"
+    : process.env.GEMINI_MODEL_ID?.trim() || "gemini-3.5-flash-lite";
   const job = await prisma.aiFilmProductionJob.create({
     data: {
       projectId: input.projectId,
@@ -61,11 +64,12 @@ async function createProductionJob(input: {
       task: input.task,
       status: input.status ?? "PROCESSING",
       startedAt: input.status === "QUEUED" ? null : new Date(),
-      provider: "GEMINI",
+      provider,
+      modelId,
     },
     select: { id: true },
   });
-  await createAiStudioJobContract({ createdById: input.createdById, studio: "AI_FILM", jobType: input.task, sourceJobId: job.id, projectId: input.projectId, provider: "GEMINI", modelId: process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash" });
+  await createAiStudioJobContract({ createdById: input.createdById, studio: "AI_FILM", jobType: input.task, sourceJobId: job.id, projectId: input.projectId, provider, modelId });
   return job;
 }
 
@@ -94,7 +98,7 @@ export async function listAiFilmProjectsAction() {
           subtitleLanguage: true, subtitleCues: true, subtitlesReviewedAt: true, deliveryOutputKey: true,
           deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true, continuityGraph: true,
           publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true,
-          productionJobs: { orderBy: { createdAt: "desc" }, take: 100, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, provider: true, modelId: true, providerJobId: true, attempts: true, maxAttempts: true, result: true, outputKey: true } },
+          productionJobs: { orderBy: { createdAt: "desc" }, take: 500, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, provider: true, modelId: true, providerJobId: true, attempts: true, maxAttempts: true, result: true, outputKey: true } },
           scenes: { orderBy: { sceneNumber: "asc" }, select: {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
             screenplay: true, continuityIn: true, continuityOut: true, scriptLineStart: true, scriptLineEnd: true, continuityGraph: true,
@@ -334,7 +338,18 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
       prompt,
       { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json" },
     );
-    const story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(raw)));
+    let story: z.infer<typeof AiFilmStoryBibleSchema>;
+    try {
+      story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(raw)));
+    } catch (firstError) {
+      console.warn("[ai-film] Story bible was invalid; requesting one strict JSON repair pass.", firstError);
+      const repaired = await generatePlannerTextWithFallback(
+        "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly the story-bible contract requested by the user prompt. Do not wrap it in storyBible, story, plan, film, title, or project keys.",
+        `${prompt}\n\nYour previous response was invalid. Convert it into the exact story-bible contract requested above.\n\nINVALID RESPONSE:\n${raw}`,
+        { maxTokens: 12_000, temperature: 0.1, responseMimeType: "application/json" },
+      );
+      story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(repaired)));
+    }
     const expectedEpisodes = Math.ceil(project.targetRuntimeMinutes / project.episodeTargetMinutes);
     if (story.episodes.length !== expectedEpisodes || story.episodes.some((episode, index) => episode.episodeNumber !== index + 1)) {
       throw new Error(`The story plan must contain exactly ${expectedEpisodes} episodes numbered from 1.`);
@@ -444,30 +459,12 @@ export async function developAiFilmSceneShotsAction(input: unknown) {
   if (!story.success || !outline) return { success: false as const, error: "The project story bible is invalid." };
   const projectJob = await createProductionJob({ projectId: scene.episode.projectId, episodeId: scene.episodeId, createdById: user.id, task: "STORYBOARD_FRAME" });
   try {
-    const prompt = buildAiFilmSceneShotPrompt({
+    const { coverage, shotTotalSeconds } = await generateAiFilmSceneCoverage({
       title: scene.episode.project.title,
       storyBible: story.data,
       episode: outline,
-      scene: { heading: scene.heading, summary: scene.summary, screenplay: scene.screenplay ?? "", continuityIn: scene.continuityIn, continuityOut: scene.continuityOut },
-      targetRuntimeSeconds: scene.targetDurationSeconds,
+      scene: { heading: scene.heading, summary: scene.summary, screenplay: scene.screenplay ?? "", continuityIn: scene.continuityIn, continuityOut: scene.continuityOut, targetRuntimeSeconds: scene.targetDurationSeconds },
     });
-    const raw = await generatePlannerTextWithFallback(
-      "You are a cinematographer and script supervisor designing cuttable, production-ready shot coverage. Follow the schema exactly.",
-      prompt,
-      { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json" },
-    );
-    const coverage = AiFilmSceneShotListSchema.parse(extractAiFilmJson(raw));
-    const shotTotalSeconds = coverage.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
-    if (Math.abs(shotTotalSeconds - scene.targetDurationSeconds) > scene.targetDurationSeconds * 0.15) {
-      throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
-    }
-    const characterNames = new Set(story.data.characters.map((character) => character.name));
-    const episodeCharacters = new Set(outline.characterNames);
-    const locationNames = new Set(story.data.locations.map((location) => location.name));
-    if (coverage.shots.some((shot, index) => shot.shotNumber !== index + 1)) throw new Error("Shot numbers must be sequential from 1 within each scene.");
-    if (coverage.shots.some((shot) => shot.characterNames.some((name) => !characterNames.has(name) || !episodeCharacters.has(name)) || !locationNames.has(shot.locationName))) {
-      throw new Error("A shot refers to a character or location outside this episode's approved story bible.");
-    }
     const characterMap = await prisma.aiFilmCharacter.findMany({ where: { projectId: scene.episode.projectId }, select: { id: true, name: true } });
     const idByName = new Map(characterMap.map((character) => [character.name, character.id]));
     await prisma.$transaction(async (tx) => {

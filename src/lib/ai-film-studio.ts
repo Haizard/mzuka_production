@@ -120,11 +120,12 @@ function asString(value: unknown, fallback = "") {
 export function normalizeAiFilmStoryBible(value: unknown): unknown {
   const outer = asRecord(value);
   if (!outer) return value;
-  const nested = asRecord(outer.storyBible);
+  const nested = asRecord(outer.storyBible) ?? asRecord(outer.story) ?? asRecord(outer.plan) ?? asRecord(outer.film);
   const source = nested ?? outer;
-  const episodes = Array.isArray(outer.episodes)
-    ? outer.episodes
-    : Array.isArray(source.episodes) ? source.episodes : [];
+  const episodeValue = source.episodes ?? outer.episodes ?? source.episode ?? outer.episode;
+  const episodes = Array.isArray(episodeValue)
+    ? episodeValue
+    : asRecord(episodeValue) ? [episodeValue] : [];
 
   return {
     logline: source.logline ?? outer.logline,

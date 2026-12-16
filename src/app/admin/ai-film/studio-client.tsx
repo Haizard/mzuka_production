@@ -336,8 +336,6 @@ type FilmStudioWorkspaceProps = {
 
 const episodeProgressSteps = [
   ["EPISODE_BREAKDOWN", "Episode plan"],
-  ["CHARACTER_REFERENCE", "Character references"],
-  ["LOCATION_REFERENCE", "Location references"],
   ["STORYBOARD_FRAME", "Storyboard frames"],
   ["SHOT_VIDEO", "Shot videos"],
   ["ASSEMBLE_EPISODE", "Episode assembly"],
@@ -353,12 +351,16 @@ function formatProgressDate(value: Date | string | null | undefined) {
 function EpisodeProgressDetails({ episode }: { episode: Episode }) {
   const jobs = episode.productionJobs;
   const stepRows = episodeProgressSteps.map(([task, label]) => {
-    const matching = jobs.filter((job) => job.task === task);
+    const allMatching = jobs.filter((job) => job.task === task);
+    const latestBreakdown = jobs.find((job) => job.task === "EPISODE_BREAKDOWN");
+    const matching = task === "EPISODE_BREAKDOWN" || !latestBreakdown
+      ? allMatching.slice(0, task === "EPISODE_BREAKDOWN" ? 1 : allMatching.length)
+      : allMatching.filter((job) => new Date(job.createdAt).getTime() >= new Date(latestBreakdown.createdAt).getTime());
     const failed = matching.find((job) => job.status === "FAILED");
     const processing = matching.find((job) => job.status === "PROCESSING");
     const queued = matching.find((job) => job.status === "QUEUED");
     const complete = matching.length > 0 && matching.every((job) => job.status === "COMPLETED");
-    const status = failed ? "FAILED" : complete ? "COMPLETED" : processing ? "PROCESSING" : queued ? "QUEUED" : "PENDING";
+    const status = processing ? "PROCESSING" : queued ? "QUEUED" : failed ? "FAILED" : complete ? "COMPLETED" : "PENDING";
     return { task, label, matching, failed, processing, queued, status, percent: status === "COMPLETED" ? 100 : status === "PROCESSING" ? 50 : 0 };
   });
   const completedSteps = stepRows.filter((step) => step.status === "COMPLETED").length;
