@@ -21,9 +21,21 @@ function headers() {
 }
 
 export async function generateOpenRouterText(systemPrompt: string, userPrompt: string, options?: { maxTokens?: number; temperature?: number; responseMimeType?: string }, fetcher: typeof fetch = fetch) {
+  const csv = (value: string | undefined) => value?.split(",").map((model) => model.trim()).filter(Boolean) ?? [];
+  const freeModels = [
+    ...csv(process.env.OPENROUTER_TEXT_FREE_MODEL_IDS),
+    process.env.OPENROUTER_TEXT_FREE_MODEL_ID?.trim() || "openrouter/free",
+    "meta-llama/llama-3.3-70b-instruct:free",
+    "qwen/qwen3-32b:free",
+  ];
+  const paidModels = [
+    ...csv(process.env.OPENROUTER_TEXT_PAID_MODEL_IDS),
+    process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "qwen/qwen3.8-flash-next",
+    "openai/gpt-4o-mini",
+  ];
   const models = process.env.OPENROUTER_FREE_FIRST?.trim().toLowerCase() === "false"
-    ? [process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "deepseek/deepseek-v4.1-flash"]
-    : [process.env.OPENROUTER_TEXT_FREE_MODEL_ID?.trim() || "openrouter/free", process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "deepseek/deepseek-v4.1-flash"];
+    ? [...paidModels, ...freeModels]
+    : [...freeModels, ...paidModels];
   let lastError = "OpenRouter returned no text.";
   for (const model of [...new Set(models)]) {
     try {
