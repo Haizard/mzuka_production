@@ -78,14 +78,30 @@ export type AiFilmEpisodeBreakdown = z.infer<typeof AiFilmEpisodeBreakdownSchema
 
 export function extractAiFilmJson(value: string): unknown {
   const cleaned = value.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("The AI did not return a JSON film plan.");
-  try {
-    return JSON.parse(cleaned.slice(start, end + 1));
-  } catch {
-    throw new Error("The AI returned a malformed film plan. Retry the development step.");
+  for (let start = cleaned.indexOf("{"); start >= 0; start = cleaned.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < cleaned.length; index += 1) {
+      const character = cleaned[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') { inString = true; continue; }
+      if (character === "{") depth += 1;
+      if (character === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          try { return JSON.parse(cleaned.slice(start, index + 1)); } catch { break; }
+        }
+      }
+    }
   }
+  if (!cleaned.includes("{")) throw new Error("The AI did not return a JSON film plan.");
+  throw new Error("The AI returned a malformed film plan. Retry the development step.");
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -174,7 +190,7 @@ export function buildAiFilmEpisodePrompt(input: {
     AI_FILM_PRODUCTION_SKILL,
     "Break this approved episode into a production-ready screenplay and visual shot list.",
     "Return JSON only. Target runtime seconds: " + input.targetRuntimeSeconds + ". Scene coverage must support the full runtime without padding; use plausible dialogue and purposeful visual beats.",
-    "Break this episode into 4–12 scenes with estimatedDurationSeconds that add up to the episode target within 15%. Include the screenplay and continuity inputs/outputs for each scene; do not create individual video shots yet. Scene-by-scene shot coverage is planned in a separate review step.",
+    "Break this episode into 4-12 scenes with targetDurationSeconds that add up to the episode target within 15%. Include the screenplay and continuity inputs/outputs for each scene; do not create individual video shots yet. Scene-by-scene shot coverage is planned in a separate review step.",
     JSON.stringify(input),
   ].join("\n\n");
 }

@@ -422,6 +422,8 @@ export async function developAiFilmEpisodeAction(input: unknown) {
     include: { project: true },
   });
   if (!episode) return { success: false as const, error: "Approve the story and confirm this episode exists before breaking it down." };
+  const activeJob = await prisma.aiFilmProductionJob.findFirst({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+  if (activeJob) return { success: false as const, error: "This episode is already being created. Stop the active episode job before starting a fresh attempt." };
   const story = AiFilmStoryBibleSchema.safeParse(episode.project.storyBible);
   const outline = story.success ? story.data.episodes.find((item) => item.episodeNumber === episode.episodeNumber) : undefined;
   if (!story.success || !outline) return { success: false as const, error: "The project story bible is invalid. Regenerate the story plan." };
@@ -438,10 +440,23 @@ export async function developAiFilmEpisodeAction(input: unknown) {
       prompt,
       { maxTokens: 10_000, temperature: 0.35, responseMimeType: "application/json" },
     );
-    const breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(raw));
+    let breakdown: z.infer<typeof AiFilmEpisodeBreakdownSchema>;
+    try {
+      breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(raw));
+    } catch (firstError) {
+      console.warn("[ai-film] Episode plan was invalid; requesting one strict JSON repair pass.", firstError);
+      const repaired = await generatePlannerTextWithFallback(
+        "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. The JSON must have a scenes array; every scene must contain sceneNumber, heading, summary, screenplay, targetDurationSeconds, continuityIn, and continuityOut.",
+        `${prompt}\n\nYour previous response was invalid. Produce a new response that follows the required JSON contract exactly.`,
+        { maxTokens: 10_000, temperature: 0.1, responseMimeType: "application/json" },
+      );
+      breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(repaired));
+    }
     if (breakdown.scenes.some((scene, index) => scene.sceneNumber !== index + 1)) throw new Error("Scene numbers must be sequential from 1.");
     const sceneTotals = breakdown.scenes.reduce((sum, scene) => sum + scene.targetDurationSeconds, 0);
     if (Math.abs(sceneTotals - episode.targetRuntimeSeconds) > episode.targetRuntimeSeconds * 0.15) throw new Error("Scene durations must cover the approved episode runtime within 15%.");
+    const currentJob = await prisma.aiFilmProductionJob.findUnique({ where: { id: job.id }, select: { status: true } });
+    if (currentJob?.status === "CANCELLED") return { success: false as const, error: "Episode creation was stopped." };
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmScene.deleteMany({ where: { episodeId: episode.id } });
       await tx.aiFilmScene.createMany({ data: breakdown.scenes.map((scene) => ({
@@ -460,7 +475,7 @@ export async function developAiFilmEpisodeAction(input: unknown) {
     return { success: true as const };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Could not break down the episode.";
-    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
+    await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: { not: "CANCELLED" } }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
     return { success: false as const, error: message };
   }
 }

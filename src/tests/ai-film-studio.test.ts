@@ -31,4 +31,8 @@ describe("AI Film Studio planning contracts", () => {
   it("extracts JSON wrapped in a model code fence", () => {
     expect(extractAiFilmJson("```json\n{\"shots\":[]}\n``` ")).toEqual({ shots: [] });
   });
+
+  it("extracts the first balanced JSON object when a model adds trailing text", () => {
+    expect(extractAiFilmJson('{"scenes":[]}\nAdditional notes: use {approved} continuity.')).toEqual({ scenes: [] });
+  });
 });
