@@ -284,6 +284,18 @@ function aiFilmProviderModel(provider: string) {
   return process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
 }
 
+function providerAttemptsFromResult(value: unknown, currentProvider?: string | null) {
+  const attempts = new Set<string>();
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const stored = (value as { providerAttempts?: unknown }).providerAttempts;
+    if (Array.isArray(stored)) {
+      for (const provider of stored) if (typeof provider === "string" && provider.trim()) attempts.add(provider.trim());
+    }
+  }
+  if (currentProvider?.trim()) attempts.add(currentProvider.trim());
+  return attempts;
+}
+
 async function queueAiFilmSceneShots(sceneId: string) {
   const scene = await prisma.aiFilmScene.findUnique({
     where: { id: sceneId },
@@ -735,17 +747,21 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     else throw new Error("This queued cinematic task is not supported by the worker.");
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown AI film worker failure.";
-    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, provider: true, attempts: true, maxAttempts: true } });
-    const fallbackProvider = isOpenRouterConfigured() && job?.provider !== "OPENROUTER"
-      ? "OPENROUTER"
-      : job?.provider && job.provider !== "GEMINI" && await getGeminiApiKey()
-        ? "GEMINI"
-        : null;
+    const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, provider: true, attempts: true, maxAttempts: true, result: true } });
+    const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
+    const fallbackProvider = job?.shotId && job.attempts < job.maxAttempts
+      ? isOpenRouterConfigured() && !providerAttempts.has("OPENROUTER")
+        ? "OPENROUTER"
+        : await getGeminiApiKey() && !providerAttempts.has("GEMINI")
+          ? "GEMINI"
+          : null
+      : null;
     if (job?.shotId && fallbackProvider) {
       const fallbackModel = fallbackProvider === "OPENROUTER"
         ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash"
         : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
-      await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { provider: fallbackProvider, modelId: fallbackModel, status: "QUEUED", error: `Provider ${job.provider} failed; queued ${fallbackProvider} fallback: ${message}`.slice(0, 5000), finishedAt: null } });
+      providerAttempts.add(fallbackProvider);
+      await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { provider: fallbackProvider, modelId: fallbackModel, result: { providerAttempts: [...providerAttempts], fallbackFrom: job.provider, fallbackError: message } as Prisma.InputJsonValue, status: "QUEUED", error: `Provider ${job.provider} failed; queued ${fallbackProvider} fallback: ${message}`.slice(0, 5000), finishedAt: null } });
       await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "QUEUED" } });
       console.warn(`[ai-film] Job ${jobId} fell back from ${job.provider} to ${fallbackProvider}.`);
       return;
@@ -778,6 +794,7 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     where: {
       status: "PROCESSING",
       OR: [
+        { attempts: { gte: 3 } },
         { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
         { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
       ],
@@ -791,10 +808,12 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
       where: {
         id: stale.id,
         status: "PROCESSING",
-        OR: [
-          { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
-          { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
-        ],
+        ...(exhausted ? {} : {
+          OR: [
+            { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
+            { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
+          ],
+        }),
       },
       data: exhausted
         ? { status: "FAILED", error: stale.task === "EPISODE_BREAKDOWN" || stale.task === "STORYBOARD_FRAME" ? "This planning agent stopped responding after 10 minutes. Retry it to start a fresh attempt." : "This agent job stopped responding after 60 minutes. Retry it to start a fresh attempt.", finishedAt: new Date() }
@@ -807,8 +826,15 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     }
     console.warn(`[ai-film] Recovered stale ${stale.task} job ${stale.id} as ${exhausted ? "failed" : "queued"}.`);
   }
-  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true } });
+  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true } });
   if (!candidate) return false;
+  if (candidate.attempts >= candidate.maxAttempts) {
+    await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "FAILED", error: "This job reached its retry limit before it could be processed.", finishedAt: new Date() } });
+    if (candidate.shotId) await prisma.aiFilmShot.updateMany({ where: { id: candidate.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
+    if (candidate.episodeId) await prisma.aiFilmEpisode.updateMany({ where: { id: candidate.episodeId, status: { in: ["READY", "IN_PRODUCTION"] } }, data: { status: "FAILED" } });
+    console.error(`[ai-film] Queued job ${candidate.id} was exhausted and marked failed.`);
+    return true;
+  }
   const claim = await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attempts: { increment: 1 }, error: null } });
   if (claim.count !== 1) return false;
   console.info(`[ai-film] Claimed production job ${candidate.id}.`);
