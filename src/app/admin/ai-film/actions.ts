@@ -7,10 +7,8 @@ import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generatePlannerTextWithFallback } from "@/lib/ai-client";
 import {
-  AiFilmEpisodeBreakdownSchema,
   AiFilmSceneShotListSchema,
   AiFilmStoryBibleSchema,
-  buildAiFilmEpisodePrompt,
   buildAiFilmSceneShotPrompt,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
@@ -18,7 +16,7 @@ import {
 } from "@/lib/ai-film-studio";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
-import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, selectAiFilmProvider, validateAiFilmContinuity } from "@/lib/ai-film-quality";
+import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 
@@ -52,6 +50,7 @@ async function createProductionJob(input: {
   shotId?: string;
   createdById: string;
   task: "STORY_BIBLE" | "EPISODE_BREAKDOWN" | "CHARACTER_REFERENCE" | "LOCATION_REFERENCE" | "STORYBOARD_FRAME" | "SHOT_VIDEO" | "ASSEMBLE_EPISODE";
+  status?: "QUEUED" | "PROCESSING";
 }) {
   const job = await prisma.aiFilmProductionJob.create({
     data: {
@@ -60,8 +59,8 @@ async function createProductionJob(input: {
       shotId: input.shotId,
       createdById: input.createdById,
       task: input.task,
-      status: "PROCESSING",
-      startedAt: new Date(),
+      status: input.status ?? "PROCESSING",
+      startedAt: input.status === "QUEUED" ? null : new Date(),
       provider: "GEMINI",
     },
     select: { id: true },
@@ -427,57 +426,8 @@ export async function developAiFilmEpisodeAction(input: unknown) {
   const story = AiFilmStoryBibleSchema.safeParse(episode.project.storyBible);
   const outline = story.success ? story.data.episodes.find((item) => item.episodeNumber === episode.episodeNumber) : undefined;
   if (!story.success || !outline) return { success: false as const, error: "The project story bible is invalid. Regenerate the story plan." };
-  const job = await createProductionJob({ projectId: episode.projectId, episodeId: episode.id, createdById: user.id, task: "EPISODE_BREAKDOWN" });
-  try {
-    const prompt = buildAiFilmEpisodePrompt({
-      title: episode.project.title,
-      storyBible: story.data,
-      episode: outline,
-      targetRuntimeSeconds: episode.targetRuntimeSeconds,
-    });
-    const raw = await generatePlannerTextWithFallback(
-      "You are a film director and first assistant director creating a continuity-accurate scene breakdown. Follow the JSON schema and use only canonical story elements.",
-      prompt,
-      { maxTokens: 10_000, temperature: 0.35, responseMimeType: "application/json" },
-    );
-    let breakdown: z.infer<typeof AiFilmEpisodeBreakdownSchema>;
-    try {
-      breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(raw));
-    } catch (firstError) {
-      console.warn("[ai-film] Episode plan was invalid; requesting one strict JSON repair pass.", firstError);
-      const repaired = await generatePlannerTextWithFallback(
-        "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. The JSON must have a scenes array; every scene must contain sceneNumber, heading, summary, screenplay, targetDurationSeconds, continuityIn, and continuityOut.",
-        `${prompt}\n\nYour previous response was invalid. Produce a new response that follows the required JSON contract exactly.`,
-        { maxTokens: 10_000, temperature: 0.1, responseMimeType: "application/json" },
-      );
-      breakdown = AiFilmEpisodeBreakdownSchema.parse(extractAiFilmJson(repaired));
-    }
-    if (breakdown.scenes.some((scene, index) => scene.sceneNumber !== index + 1)) throw new Error("Scene numbers must be sequential from 1.");
-    const sceneTotals = breakdown.scenes.reduce((sum, scene) => sum + scene.targetDurationSeconds, 0);
-    if (Math.abs(sceneTotals - episode.targetRuntimeSeconds) > episode.targetRuntimeSeconds * 0.15) throw new Error("Scene durations must cover the approved episode runtime within 15%.");
-    const currentJob = await prisma.aiFilmProductionJob.findUnique({ where: { id: job.id }, select: { status: true } });
-    if (currentJob?.status === "CANCELLED") return { success: false as const, error: "Episode creation was stopped." };
-    await prisma.$transaction(async (tx) => {
-      await tx.aiFilmScene.deleteMany({ where: { episodeId: episode.id } });
-      await tx.aiFilmScene.createMany({ data: breakdown.scenes.map((scene) => ({
-        episodeId: episode.id,
-        sceneNumber: scene.sceneNumber,
-        targetDurationSeconds: scene.targetDurationSeconds,
-        heading: scene.heading,
-        summary: scene.summary,
-        screenplay: scene.screenplay,
-        continuityIn: { summary: scene.continuityIn },
-        continuityOut: { summary: scene.continuityOut },
-      })) });
-      await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "READY" } });
-      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, plannedSeconds: sceneTotals }, finishedAt: new Date() } });
-    });
-    return { success: true as const };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not break down the episode.";
-    await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: { not: "CANCELLED" } }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
-    return { success: false as const, error: message };
-  }
+  await createProductionJob({ projectId: episode.projectId, episodeId: episode.id, createdById: user.id, task: "EPISODE_BREAKDOWN", status: "QUEUED" });
+  return { success: true as const, queued: true as const };
 }
 
 export async function developAiFilmSceneShotsAction(input: unknown) {
@@ -638,23 +588,13 @@ export async function approveAndStartAiFilmPipelineAction(projectIdInput: unknow
     if (approved.count !== 1) return { success: false as const, error: "Develop the story before starting production." };
   }
   const episodes = await prisma.aiFilmEpisode.findMany({ where: { projectId: project.id }, orderBy: { episodeNumber: "asc" }, select: { id: true, episodeNumber: true } });
-  let shotCount = 0;
+  let queuedEpisodes = 0;
   for (const episode of episodes) {
     const breakdown = await developAiFilmEpisodeAction({ projectId: project.id, episodeId: episode.id });
     if (!breakdown.success) return { success: false as const, error: `Episode ${episode.episodeNumber}: ${breakdown.error}` };
-    const scenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, select: { id: true, sceneNumber: true } });
-    for (const scene of scenes) {
-      const coverage = await developAiFilmSceneShotsAction({ projectId: project.id, episodeId: episode.id, sceneId: scene.id });
-      if (!coverage.success) return { success: false as const, error: `Episode ${episode.episodeNumber}, scene ${scene.sceneNumber}: ${coverage.error}` };
-      const shots = await prisma.aiFilmShot.findMany({ where: { sceneId: scene.id }, orderBy: { shotNumber: "asc" }, select: { id: true } });
-      for (const shot of shots) {
-        const queued = await queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: "720p" });
-        if (!queued.success) return { success: false as const, error: queued.error };
-        shotCount += 1;
-      }
-    }
+    queuedEpisodes += 1;
   }
-  return { success: true as const, queuedShots: shotCount };
+  return { success: true as const, queuedEpisodes };
 }
 
 export async function getAiFilmShotRevisionComparisonAction(shotIdInput: unknown) {
