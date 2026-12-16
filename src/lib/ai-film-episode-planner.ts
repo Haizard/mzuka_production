@@ -20,11 +20,14 @@ function textValue(value: unknown, fallback: string, minimumLength: number) {
 }
 
 export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, targetRuntimeSeconds: number) {
-  if (!isRecord(candidate) || !Array.isArray(candidate.scenes)) return candidate;
-  const sceneCount = candidate.scenes.length;
+  if (!isRecord(candidate)) return candidate;
+  const nestedEpisode = isRecord(candidate.episode) ? candidate.episode : Array.isArray(candidate.episode) ? { scenes: candidate.episode } : null;
+  const scenesValue = Array.isArray(candidate.scenes) ? candidate.scenes : nestedEpisode && Array.isArray(nestedEpisode.scenes) ? nestedEpisode.scenes : null;
+  if (!scenesValue) return candidate;
+  const sceneCount = scenesValue.length;
   const baseDuration = Math.max(30, Math.floor(targetRuntimeSeconds / Math.max(1, sceneCount)));
   let remainder = Math.max(0, targetRuntimeSeconds - baseDuration * sceneCount);
-  const scenes = candidate.scenes.map((value, index) => {
+  const scenes = scenesValue.map((value, index) => {
     const scene = isRecord(value) ? value : {};
     const fallbackHeading = `Scene ${index + 1}`;
     const heading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3);
@@ -48,6 +51,7 @@ export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown) {
   if (!isRecord(candidate)) return candidate;
   if (Array.isArray(candidate.shots)) return { shots: candidate.shots };
   if (isRecord(candidate.coverage) && Array.isArray(candidate.coverage.shots)) return { shots: candidate.coverage.shots };
+  if (Array.isArray(candidate.coverage)) return { shots: candidate.coverage };
   if (Array.isArray(candidate.shotList)) return { shots: candidate.shotList };
   return candidate;
 }

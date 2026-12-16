@@ -24,4 +24,10 @@ describe("AI film episode planner normalization", () => {
     const candidate = normalizeAiFilmSceneCoverageCandidate({ coverage: { shots: [{ shotNumber: 1, durationSeconds: 6 }] } });
     expect(candidate).toEqual({ shots: [{ shotNumber: 1, durationSeconds: 6 }] });
   });
+
+  it("unwraps array coverage and nested episode envelopes", () => {
+    expect(normalizeAiFilmSceneCoverageCandidate({ coverage: [{ shotNumber: 1 }] })).toEqual({ shots: [{ shotNumber: 1 }] });
+    const candidate = normalizeAiFilmEpisodeBreakdownCandidate({ title: "Episode", episode: { scenes: [{ title: "Opening", synopsis: "The story begins." }, { title: "Turn", synopsis: "The conflict grows." }, { title: "Choice", synopsis: "The lead chooses." }, { title: "End", synopsis: "The episode ends." }] } }, 300);
+    expect(AiFilmEpisodeBreakdownSchema.parse(candidate).scenes).toHaveLength(4);
+  });
 });
