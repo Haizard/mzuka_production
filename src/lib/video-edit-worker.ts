@@ -83,6 +83,7 @@ import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigur
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
+let geminiVideoProviderDisabled = false;
 
 async function queueAutonomousFilmJob(input: {
   projectId: string;
@@ -196,6 +197,7 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { shot: { include: { scene: { include: { episode: { include: { project: true } } } } } } } });
   const shot = job?.shot;
   if (!job || !shot) throw new Error("AI film shot generation job has no linked shot.");
+  if (job.provider === "GEMINI" && geminiVideoProviderDisabled) throw new Error("Gemini video generation is disabled for this worker because its API key was rejected. Configure a valid key or use another video provider.");
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   await assertAiFilmJobProcessing(job.id);
@@ -748,11 +750,15 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown AI film worker failure.";
     const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { shotId: true, episodeId: true, task: true, provider: true, attempts: true, maxAttempts: true, result: true } });
+    if (job?.provider === "GEMINI" && /API[_ ]KEY[_ ]INVALID|API key not valid|key lacks access/i.test(message)) {
+      geminiVideoProviderDisabled = true;
+      console.error("[ai-film] Gemini video provider disabled for this worker run because the configured API key was rejected.");
+    }
     const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
     const fallbackProvider = job?.shotId && job.attempts < job.maxAttempts
       ? isOpenRouterConfigured() && !providerAttempts.has("OPENROUTER")
         ? "OPENROUTER"
-        : await getGeminiApiKey() && !providerAttempts.has("GEMINI")
+        : !geminiVideoProviderDisabled && await getGeminiApiKey() && !providerAttempts.has("GEMINI")
           ? "GEMINI"
           : null
       : null;
@@ -774,14 +780,19 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
       console.warn(`[ai-film] Job ${jobId} will retry after a temporary Gemini failure (${job.attempts}/${job.maxAttempts}).`);
       return;
     }
-    await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
+    const previousResult = job?.result && typeof job.result === "object" && !Array.isArray(job.result) ? job.result as { fallbackError?: unknown; fallbackFrom?: unknown } : null;
+    const originalProviderError = typeof previousResult?.fallbackError === "string" ? previousResult.fallbackError : null;
+    const finalMessage = originalProviderError && previousResult?.fallbackFrom
+      ? `Provider ${String(previousResult.fallbackFrom)} failed first: ${originalProviderError}. Fallback ${job?.provider ?? "provider"} failed: ${message}`
+      : message;
+    await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { status: "FAILED", error: finalMessage.slice(0, 5000), finishedAt: new Date() } });
     if (job?.shotId) await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
     if (job?.episodeId && (job.task === "EPISODE_BREAKDOWN" || job.task === "STORYBOARD_FRAME")) await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: { in: ["READY", "IN_PRODUCTION"] } }, data: { status: "FAILED" } });
     if (job?.episodeId && job.task === "ASSEMBLE_EPISODE") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "IN_PRODUCTION" }, data: { status: "FAILED" } });
     if (job?.episodeId && job.task === "FINISH_EPISODE_AUDIO") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "SOUND_EDIT" }, data: { status: "SOUND_EDIT" } });
     if (job?.episodeId && job.task === "GENERATE_EPISODE_SUBTITLES") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "SUBTITLE_EDIT" }, data: { status: "SUBTITLE_EDIT" } });
     if (job?.episodeId && job.task === "PREPARE_EPISODE_DELIVERY") await prisma.aiFilmEpisode.updateMany({ where: { id: job.episodeId, status: "DELIVERY_REVIEW" }, data: { deliveryReadyAt: null } });
-    console.error(`[ai-film] Job ${jobId} failed: ${message}`);
+    console.error(`[ai-film] Job ${jobId} failed: ${finalMessage}`);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }
