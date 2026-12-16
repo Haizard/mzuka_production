@@ -981,6 +981,12 @@ function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
   }
 }
 
+function videoEditFfmpegTimeoutMs(durationSeconds: number, minimumMinutes = 60) {
+  const configuredMinutes = Number(process.env.VIDEO_EDITOR_FFMPEG_TIMEOUT_MINUTES);
+  const minimumMs = (Number.isFinite(configuredMinutes) && configuredMinutes >= 30 ? configuredMinutes : minimumMinutes) * 60_000;
+  return Math.min(Math.max(minimumMs, Math.ceil(durationSeconds * 10_000)), 4 * 60 * 60_000);
+}
+
 function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
   if (!parsed || typeof parsed !== "object") return;
   const plan = parsed as Record<string, unknown>;
@@ -1286,7 +1292,7 @@ async function processClaimedJob(jobId: string) {
         "-y", "-ss", String(job.sourceWindowStartSeconds), "-i", inputPaths[0]!,
         "-t", String(sectionDuration), "-map", "0:v:0", "-map", "0:a?",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-c:a", "aac", sectionPath,
-      ], { timeoutMs: Math.max(30 * 60_000, sectionDuration * 4_000), jobId: job.id });
+      ], { timeoutMs: videoEditFfmpegTimeoutMs(sectionDuration), jobId: job.id });
       inputPaths[0] = sectionPath;
     }
 
@@ -1298,10 +1304,10 @@ async function processClaimedJob(jobId: string) {
         const audioPath = join(workspace, `voice-source-${index}.wav`);
         const isolatedPath = join(workspace, `voice-isolated-${index}.mp3`);
         const cleanedVideoPath = join(workspace, `source-clean-${index}.mp4`);
-        const extracted = await runFfmpeg(["-y", "-i", inputPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", audioPath], { timeoutMs: 120_000, jobId: job.id });
+        const extracted = await runFfmpeg(["-y", "-i", inputPath, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", audioPath], { timeoutMs: videoEditFfmpegTimeoutMs(sourceProbe.duration, 10), jobId: job.id });
         if (extracted.exitCode !== 0) throw new Error(extracted.stderr.slice(-600) || "Could not extract source dialogue for voice isolation.");
         await isolateVoiceWithElevenLabs(audioPath, isolatedPath, () => assertJobProcessing(job.id));
-        const remuxed = await runFfmpeg(["-y", "-i", inputPath, "-i", isolatedPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", cleanedVideoPath], { timeoutMs: 120_000, jobId: job.id });
+        const remuxed = await runFfmpeg(["-y", "-i", inputPath, "-i", isolatedPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-shortest", cleanedVideoPath], { timeoutMs: videoEditFfmpegTimeoutMs(sourceProbe.duration, 10), jobId: job.id });
         if (remuxed.exitCode !== 0) throw new Error(remuxed.stderr.slice(-600) || "Could not replace source audio with isolated dialogue.");
         inputPaths[index] = cleanedVideoPath;
       }
@@ -1510,7 +1516,7 @@ async function processClaimedJob(jobId: string) {
             { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath }
           ),
           {
-            timeoutMs: Math.max(30 * 60 * 1000, renderDuration * 4_000),
+            timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
             jobId: job.id,
             onProgress: (outputSeconds) => {
               const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
