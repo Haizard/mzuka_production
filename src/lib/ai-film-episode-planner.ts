@@ -44,6 +44,14 @@ export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, tar
   return { scenes };
 }
 
+export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown) {
+  if (!isRecord(candidate)) return candidate;
+  if (Array.isArray(candidate.shots)) return { shots: candidate.shots };
+  if (isRecord(candidate.coverage) && Array.isArray(candidate.coverage.shots)) return { shots: candidate.coverage.shots };
+  if (Array.isArray(candidate.shotList)) return { shots: candidate.shotList };
+  return candidate;
+}
+
 export async function generateAiFilmEpisodeBreakdown(input: {
   title: string;
   storyBible: AiFilmStoryBible;
@@ -86,7 +94,18 @@ export async function generateAiFilmSceneCoverage(input: {
     prompt,
     { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json" },
   );
-  const coverage = AiFilmSceneShotListSchema.parse(extractAiFilmJson(raw));
+  let coverage: z.infer<typeof AiFilmSceneShotListSchema>;
+  try {
+    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneCoverageCandidate(extractAiFilmJson(raw)));
+  } catch (firstError) {
+    console.warn("[ai-film] Scene coverage was invalid; requesting one strict JSON repair pass.", firstError);
+    const repaired = await generatePlannerTextWithFallback(
+      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, continuityIn, and continuityOut; dialogue is optional.",
+      `${prompt}\n\nYour previous response was invalid. Convert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
+      { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json" },
+    );
+    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneCoverageCandidate(extractAiFilmJson(repaired)));
+  }
   const shotTotalSeconds = coverage.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
   if (Math.abs(shotTotalSeconds - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
   const characterNames = new Set(input.storyBible.characters.map((character) => character.name));

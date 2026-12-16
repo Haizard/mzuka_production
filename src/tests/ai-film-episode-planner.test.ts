@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AiFilmEpisodeBreakdownSchema } from "@/lib/ai-film-studio";
-import { normalizeAiFilmEpisodeBreakdownCandidate } from "@/lib/ai-film-episode-planner";
+import { normalizeAiFilmEpisodeBreakdownCandidate, normalizeAiFilmSceneCoverageCandidate } from "@/lib/ai-film-episode-planner";
 
 describe("AI film episode planner normalization", () => {
   it("converts an outline-shaped model response into scene-breakdown fields", () => {
@@ -18,5 +18,10 @@ describe("AI film episode planner normalization", () => {
     expect(parsed.scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0)).toBe(300);
     expect(parsed.scenes[0]?.heading).toBe("Scene 1");
     expect(parsed.scenes[0]?.continuityIn).toContain("Night");
+  });
+
+  it("unwraps a coverage wrapper returned by the planner", () => {
+    const candidate = normalizeAiFilmSceneCoverageCandidate({ coverage: { shots: [{ shotNumber: 1, durationSeconds: 6 }] } });
+    expect(candidate).toEqual({ shots: [{ shotNumber: 1, durationSeconds: 6 }] });
   });
 });
