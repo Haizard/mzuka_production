@@ -637,6 +637,24 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
 }
 
 export async function processNextAiFilmProductionJob(): Promise<boolean> {
+  const staleBefore = new Date(Date.now() - 30 * 60 * 1000);
+  const staleJobs = await prisma.aiFilmProductionJob.findMany({
+    where: { status: "PROCESSING", startedAt: { lt: staleBefore } },
+    select: { id: true, task: true, episodeId: true, shotId: true, attempts: true, maxAttempts: true },
+    take: 20,
+  });
+  for (const stale of staleJobs) {
+    const exhausted = stale.attempts >= stale.maxAttempts || stale.task === "EPISODE_BREAKDOWN";
+    const recovered = await prisma.aiFilmProductionJob.updateMany({
+      where: { id: stale.id, status: "PROCESSING", startedAt: { lt: staleBefore } },
+      data: exhausted
+        ? { status: "FAILED", error: "This agent job stopped responding after 30 minutes. Retry it to start a fresh attempt.", finishedAt: new Date() }
+        : { status: "QUEUED", startedAt: null, finishedAt: null, error: "The previous worker or provider attempt went stale. The job was re-queued automatically." },
+    });
+    if (recovered.count !== 1) continue;
+    if (stale.shotId) await prisma.aiFilmShot.updateMany({ where: { id: stale.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: exhausted ? "FAILED" : "QUEUED" } });
+    console.warn(`[ai-film] Recovered stale ${stale.task} job ${stale.id} as ${exhausted ? "failed" : "queued"}.`);
+  }
   const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true } });
   if (!candidate) return false;
   const claim = await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attempts: { increment: 1 }, error: null } });
@@ -1034,6 +1052,7 @@ async function generatePlan(
     };
   const maxPlanAttempts = 3;
   let repairFeedback: string | undefined;
+  let lastPlanError = "The AI service returned an invalid edit plan.";
   for (let planAttempt = 0; planAttempt < maxPlanAttempts; planAttempt++) {
     try {
       const response = await generatePlannerTextWithFallback(
@@ -1068,13 +1087,14 @@ async function generatePlan(
       }
     } catch (error) {
       repairFeedback = error instanceof Error ? error.message.slice(0, 800) : String(error).slice(0, 800);
+      lastPlanError = repairFeedback;
       console.error("[video-edit-worker] Plan generation attempt %d failed: %s", planAttempt + 1, error instanceof Error ? error.message : String(error));
       if (planAttempt < maxPlanAttempts - 1) {
         await new Promise((resolve) => setTimeout(resolve, 1000 * (planAttempt + 1)));
       }
     }
   }
-  throw new Error("The AI service returned an invalid edit plan. Try a more specific prompt.");
+  throw new Error(`AI edit planning failed after ${maxPlanAttempts} attempts: ${lastPlanError}`);
 }
 
 function buildPlanSummary(plan: VideoEditPlan): string {

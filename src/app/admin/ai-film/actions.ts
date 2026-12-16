@@ -95,7 +95,7 @@ export async function listAiFilmProjectsAction() {
           subtitleLanguage: true, subtitleCues: true, subtitlesReviewedAt: true, deliveryOutputKey: true,
           deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true, continuityGraph: true,
           publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true,
-          productionJobs: { orderBy: { createdAt: "desc" }, take: 8, select: { id: true, task: true, status: true, error: true, createdAt: true } },
+          productionJobs: { orderBy: { createdAt: "desc" }, take: 8, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true } },
           scenes: { orderBy: { sceneNumber: "asc" }, select: {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
             screenplay: true, continuityIn: true, continuityOut: true, scriptLineStart: true, scriptLineEnd: true, continuityGraph: true,
@@ -236,7 +236,7 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = FilmJobControlSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid film job action." };
-  const job = await prisma.aiFilmProductionJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, status: true, attempts: true, maxAttempts: true, shotId: true } });
+  const job = await prisma.aiFilmProductionJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, status: true, attempts: true, maxAttempts: true, shotId: true, task: true, projectId: true, episodeId: true } });
   if (!job) return { success: false as const, error: "The film job is not available in your workspace." };
   if (parsed.data.action === "CANCEL") {
     if (!["QUEUED", "PROCESSING"].includes(job.status)) return { success: false as const, error: "Only queued or processing film jobs can be cancelled." };
@@ -246,6 +246,11 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
       prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_CANCELLED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status } } }),
     ]);
     return { success: true as const };
+  }
+  if (job.task === "EPISODE_BREAKDOWN") {
+    if (!job.episodeId) return { success: false as const, error: "This episode job is missing its episode." };
+    if (!['FAILED', 'CANCELLED'].includes(job.status)) return { success: false as const, error: "Only a failed or cancelled episode breakdown can be retried." };
+    return developAiFilmEpisodeAction({ projectId: job.projectId, episodeId: job.episodeId });
   }
   if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
   if (job.attempts >= job.maxAttempts) return { success: false as const, error: "This film job has reached its retry limit." };
