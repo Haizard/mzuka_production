@@ -917,7 +917,9 @@ function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
     outputDuration += (end - start) / speed;
   }
   const transition = typeof plan.transition === "string" ? plan.transition : "cut";
-  const transitionDuration = typeof plan.transitionDurationSeconds === "number" ? plan.transitionDurationSeconds : 0;
+  const rawTransitionDuration = typeof plan.transitionDurationSeconds === "number" ? plan.transitionDurationSeconds : 0.3;
+  const transitionDuration = Math.max(0.1, Math.min(1.5, rawTransitionDuration));
+  plan.transitionDurationSeconds = transitionDuration;
   if (transition !== "cut" && segments.length > 1) {
     outputDuration -= (segments.length - 1) * transitionDuration;
   }
@@ -990,7 +992,7 @@ function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
     volume: 1,
   }));
   plan.transition = "cut";
-  plan.transitionDurationSeconds = 0;
+  plan.transitionDurationSeconds = 0.1;
   plan.summary = `${typeof plan.summary === "string" ? plan.summary.trim() : "AI styling and audio adjustments applied."} Full source duration preserved; no source footage was removed.`.trim();
 }
 
