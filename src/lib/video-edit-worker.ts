@@ -31,14 +31,18 @@ import {
   getVideoCaptionDisplayText,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
   VIDEO_EDIT_TRANSITIONS,
+  parseVideoColorProbe,
+  resolveVideoEditHdrPolicy,
   sanitizeAiVideoEditSegments,
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import {
   buildCameraProfilePromptBlock,
+  captureCameraProfileSnapshots,
   enforceCameraProfileAiRules,
   getCameraProfile,
+  getCameraProfileFromPlan,
   parseStoredCameraProfile,
   type CameraProfile,
 } from "@/lib/camera-profiles";
@@ -1018,12 +1022,14 @@ async function probeVideo(inputPath: string, jobId?: string) {
 
   const videoStream = result.stderr.match(/Video:[^\n]*?(\d{2,5})x(\d{2,5})[^\n]*/i)?.[0];
   const frameRate = videoStream?.match(/(?:^|,\s*)(\d+(?:\.\d+)?)\s+fps\b/i)?.[1];
+  const color = parseVideoColorProbe(result.stderr);
   return {
     duration: seconds,
     hasAudio: /\bAudio:/i.test(result.stderr),
     width: videoStream ? Number(videoStream.match(/(\d{2,5})x\d{2,5}/)?.[1]) : undefined,
     height: videoStream ? Number(videoStream.match(/\d{2,5}x(\d{2,5})/)?.[1]) : undefined,
     frameRate: frameRate ? Number(frameRate) : undefined,
+    ...color,
   };
 }
 
@@ -1199,8 +1205,15 @@ function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
   plan.summary = `${typeof plan.summary === "string" ? plan.summary.trim() : "AI styling and audio adjustments applied."} Full source duration preserved; no source footage was removed.`.trim();
 }
 
-async function loadCameraProfile(profileIdOrSlug: string | undefined): Promise<CameraProfile | undefined> {
+async function loadCameraProfile(
+  profileIdOrSlug: string | undefined,
+  plan?: Pick<VideoEditPlan, "cameraProfileSnapshots">
+): Promise<CameraProfile | undefined> {
   if (!profileIdOrSlug) return undefined;
+  if (plan) {
+    const fromSnapshot = getCameraProfileFromPlan(plan, profileIdOrSlug);
+    if (fromSnapshot) return fromSnapshot;
+  }
   const builtIn = getCameraProfile(profileIdOrSlug);
   if (builtIn) return builtIn;
   try {
@@ -1317,6 +1330,7 @@ async function generatePlan(
           }
           plan = validateVideoEditPlan(plan, durations, { hasMusicTrack });
         }
+        plan = captureCameraProfileSnapshots(plan, cameraProfile ? [cameraProfile] : []);
         if (!plan.summary) {
           plan.summary = buildPlanSummary(plan);
         }
@@ -1580,10 +1594,11 @@ async function processClaimedJob(jobId: string) {
     let cameraProfile: CameraProfile | undefined;
     if (job.plan) {
       plan = validateVideoEditPlan(job.plan, clipDurations, { hasMusicTrack });
-      cameraProfile = await loadCameraProfile(profileIdForPlan(plan));
+      cameraProfile = await loadCameraProfile(profileIdForPlan(plan), plan);
       if (cameraProfile?.output?.codec && !plan.codec) {
         plan = { ...plan, codec: cameraProfile.output.codec };
       }
+      plan = captureCameraProfileSnapshots(plan, cameraProfile ? [cameraProfile] : []);
       if (!plan.summary) plan.summary = buildPlanSummary(plan);
     } else if (job.planningMode === "MANUAL") {
       plan = createManualVideoEditPlan(clipDurations);
@@ -1601,7 +1616,9 @@ async function processClaimedJob(jobId: string) {
       const previousPlan = job.revisionContext
         ? validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack })
         : undefined;
-      cameraProfile = await loadCameraProfile(previousPlan ? profileIdForPlan(previousPlan) : undefined);
+      cameraProfile = previousPlan
+        ? await loadCameraProfile(profileIdForPlan(previousPlan), previousPlan)
+        : undefined;
       plan = await generatePlan(
         job.prompt,
         clipDurations,
@@ -1651,6 +1668,11 @@ async function processClaimedJob(jobId: string) {
       }
     }
 
+    const sourceHdr = mediaInfo.map((item) => item.hdrMode);
+    const hdrPolicy = resolveVideoEditHdrPolicy(cameraProfile, sourceHdr);
+    if (hdrPolicy.warnings.length > 0) {
+      console.warn(`[video-edit-worker] Job ${job.id}: ${hdrPolicy.warnings.join(" ")}`);
+    }
     const outputPath = join(workspace, `render.${getVideoEditOutputExtension(plan)}`);
     let musicPath: string | undefined;
     if (plan.audio === "music" || plan.audio === "mix") {
@@ -1757,7 +1779,7 @@ async function processClaimedJob(jobId: string) {
             inputPaths,
             mediaInfo.map((item) => item.hasAudio),
             outputPath,
-            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths }
+            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths, sourceHdr }
           ),
           {
             timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
@@ -1814,6 +1836,7 @@ async function processClaimedJob(jobId: string) {
       ...(audioLoudness ? { audioLoudness } : {}),
       ...(visualDefects ? { visualDefects } : {}),
       ...(transcript ? { speechBoundaryIssues: findSpeechBoundaryIssues(plan, transcript) } : {}),
+      colorPolicy: hdrPolicy,
     });
     let editorialReview: VideoEditEditorialReview | undefined;
     let reviewNotice: string | undefined;

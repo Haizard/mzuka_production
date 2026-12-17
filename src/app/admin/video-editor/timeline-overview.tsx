@@ -15,6 +15,8 @@ interface TimelineOverviewProps {
   id?: string;
   editable?: boolean;
   sourceDurations?: number[];
+  /** Compact camera-profile label by profile id, shown on each clip. */
+  profileLabels?: Record<string, string>;
   onReorder?: (from: number, to: number) => void;
   onTrim?: (index: number, startSeconds: number, endSeconds: number) => void;
   onSplitAtPlayhead?: (timeSeconds: number) => void;
@@ -61,6 +63,7 @@ export function TimelineOverview({
   id,
   editable = false,
   sourceDurations = [],
+  profileLabels = {},
   onReorder,
   onTrim,
   onSplitAtPlayhead,
@@ -243,7 +246,10 @@ export function TimelineOverview({
     }
   };
 
-  const clipBars = clips.map(({ start, duration: clipDuration, segment, index }) => (
+  const clipBars = clips.map(({ start, duration: clipDuration, segment, index }) => {
+    const effectiveProfileId = segment.cameraProfileId ?? plan.cameraProfileId;
+    const profileLabel = effectiveProfileId ? profileLabels[effectiveProfileId] ?? effectiveProfileId : undefined;
+    return (
     <div
       key={`${index}-${segment.clipNumber}`}
       draggable={editable && !trimPreview}
@@ -259,7 +265,7 @@ export function TimelineOverview({
         if (editable) event.preventDefault();
       }}
       onDrop={(event) => handleDrop(event, index)}
-      title={`Clip ${segment.clipNumber} · ${formatTimecode(segment.startSeconds, plan.frameRate)}–${formatTimecode(segment.endSeconds, plan.frameRate)}`}
+      title={`Clip ${segment.clipNumber} · ${formatTimecode(segment.startSeconds, plan.frameRate)}–${formatTimecode(segment.endSeconds, plan.frameRate)}${profileLabel ? ` · ${profileLabel}` : ""}${segment.cameraProfileId ? " (clip override)" : ""}`}
       className="absolute inset-y-1 overflow-hidden rounded-sm border border-sky-400/40 bg-sky-800/80 text-left text-[11px] font-medium text-sky-50 shadow-sm"
       style={{
         left: `${(start / duration) * 100}%`,
@@ -285,6 +291,11 @@ export function TimelineOverview({
             {formatTimecode(segment.startSeconds, plan.frameRate)}–{formatTimecode(segment.endSeconds, plan.frameRate)}
           </span>
         </div>
+        {profileLabel && (
+          <span className="max-w-[45%] shrink-0 truncate rounded bg-sky-950/80 px-1 py-0.5 text-[9px] font-normal text-sky-200" title={`Camera profile: ${profileLabel}`}>
+            {profileLabel}
+          </span>
+        )}
         {editable && (
           <button
             type="button"
@@ -299,7 +310,8 @@ export function TimelineOverview({
         )}
       </div>
     </div>
-  ));
+  );
+  });
 
   const overlayBars = plan.overlays.map((overlay, index) => (
     <div

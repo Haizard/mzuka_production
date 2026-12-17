@@ -4,6 +4,7 @@ import {
   NEUTRAL_VIDEO_EDIT_MOTION,
   VIDEO_EDIT_EFFECTS,
   VIDEO_EDIT_TRANSITIONS,
+  VideoEditGradeSchema,
   rippleDeleteVideoEditSegment,
   rollVideoEditCut,
   rollVideoEditLayer,
@@ -12,7 +13,6 @@ import {
   splitVideoEditPlanAtTime,
   validateVideoEditPlan,
   type VideoEditEffect,
-  type VideoEditMotion,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import { slipTrackClip, trimTrackClipSource } from "@/lib/video-edit-multitrack";
@@ -47,6 +47,8 @@ const POSITION = z.enum(["top", "center", "bottom"]);
 const HEX_COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const EFFECTS = z.enum([...VIDEO_EDIT_EFFECTS] as [string, ...string[]]);
 const TRANSITIONS = z.enum([...VIDEO_EDIT_TRANSITIONS] as [string, ...string[]]);
+/** Partial grade patch: keeps curves, detail, LUT, log conversion, secondary and wheels. */
+const GRADE_PATCH = VideoEditGradeSchema.partial().strict();
 
 function defineCommand<S extends z.ZodType>(
   name: string,
@@ -132,19 +134,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "Merge colour grade values into a segment, keeping fields not supplied.",
     z.object({
       index: z.number().int().min(0).max(11),
-      grade: z.object({
-        exposure: z.number().finite().min(-2).max(2).optional(),
-        contrast: z.number().finite().min(0.5).max(2).optional(),
-        saturation: z.number().finite().min(0).max(2).optional(),
-        temperature: z.number().finite().min(-1).max(1).optional(),
-        tint: z.number().finite().min(-1).max(1).optional(),
-        highlights: z.number().finite().min(-1).max(1).optional(),
-        shadows: z.number().finite().min(-1).max(1).optional(),
-        vignette: z.number().finite().min(0).max(1).optional(),
-        vibrance: z.number().finite().min(-1).max(1).optional(),
-        whites: z.number().finite().min(-1).max(1).optional(),
-        blacks: z.number().finite().min(-1).max(1).optional(),
-      }).strict(),
+      grade: GRADE_PATCH,
     }).strict(),
     (plan, params) => {
       const segment = segmentAt(plan, params.index);
@@ -354,19 +344,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       volume: z.number().finite().min(0).max(2).optional(),
       effect: EFFECTS.optional(),
       effectIntensity: z.number().finite().min(0).max(1).optional(),
-      grade: z.object({
-        exposure: z.number().finite().min(-2).max(2).optional(),
-        contrast: z.number().finite().min(0.5).max(2).optional(),
-        saturation: z.number().finite().min(0).max(2).optional(),
-        temperature: z.number().finite().min(-1).max(1).optional(),
-        tint: z.number().finite().min(-1).max(1).optional(),
-        highlights: z.number().finite().min(-1).max(1).optional(),
-        shadows: z.number().finite().min(-1).max(1).optional(),
-        vignette: z.number().finite().min(0).max(1).optional(),
-        vibrance: z.number().finite().min(-1).max(1).optional(),
-        whites: z.number().finite().min(-1).max(1).optional(),
-        blacks: z.number().finite().min(-1).max(1).optional(),
-      }).strict().optional(),
+      grade: GRADE_PATCH.optional(),
     }).strict(),
     (plan, params) => {
       const segment = plan.segments[params.index];

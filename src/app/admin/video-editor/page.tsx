@@ -62,7 +62,7 @@ import { SourceStoryboard } from "./source-storyboard";
 import { searchVideoAnalysis, summarizeVideoCoverage } from "@/lib/video-analysis-tools";
 import { buildVideoStoryDeliverablePrompt, VIDEO_STORY_DELIVERABLES } from "@/lib/video-story-deliverables";
 import { applyVideoStylePreset, VIDEO_STYLE_PRESETS, type VideoStylePresetId } from "@/lib/video-style-presets";
-import { applyCameraProfileToPlan, BUILT_IN_CAMERA_PROFILES, type CameraProfile } from "@/lib/camera-profiles";
+import { applyCameraProfileToPlan, BUILT_IN_CAMERA_PROFILES, clampGradeToProfileLimits, getCameraProfile, getCameraProfileGradeBounds, type CameraProfile } from "@/lib/camera-profiles";
 import { CameraProfileManager } from "./camera-profile-manager";
 import { VideoScopes } from "./video-scopes";
 import { TimelineOverview } from "./timeline-overview";
@@ -96,6 +96,7 @@ import {
   type VideoEditGrade,
   type VideoEditMotion,
   type VideoEditMotionKeyframe,
+  type VideoEditPlanSnapshot,
   type VideoEditTransition,
 } from "@/lib/video-edit-plan";
 import {
@@ -202,6 +203,7 @@ type EditTrackClip = {
   grade?: VideoEditGrade;
   effect?: VideoEditEffect;
   effectIntensity?: number;
+  cameraProfileId?: string;
   motion?: VideoEditMotion;
 };
 
@@ -259,6 +261,7 @@ interface EditPlan {
   transitionDurationSeconds: number;
   codec?: VideoEditCodec;
   cameraProfileId?: string;
+  cameraProfileSnapshots?: VideoEditPlanSnapshot[];
   exportRange?: { startSeconds: number; endSeconds: number };
   masterVolume?: number;
   normalizeLoudness?: boolean;
@@ -593,6 +596,15 @@ export default function AdminVideoEditorPage() {
   const lastSavedPlanRef = useRef<string | null>(null);
   const storedCameraProfiles = workspace?.cameraProfiles ?? [];
   const availableCameraProfiles = [...BUILT_IN_CAMERA_PROFILES, ...storedCameraProfiles];
+  const findAvailableCameraProfile = (id?: string) => id ? getCameraProfile(id, storedCameraProfiles) : undefined;
+  const timelineProfileLabels = Object.fromEntries(availableCameraProfiles.map((profile) => [
+    profile.id,
+    `${profile.identity.cameraModel} · ${profile.identity.logMode.toUpperCase()}`,
+  ]));
+  const clampClipGrade = (plan: EditPlan, segment: EditPlan["segments"][number], grade: VideoEditGrade) => {
+    const profile = findAvailableCameraProfile(segment.cameraProfileId ?? plan.cameraProfileId);
+    return profile ? clampGradeToProfileLimits(profile, grade) : grade;
+  };
 
   useEffect(() => {
     if (!availableCameraProfiles.some((profile) => profile.id === cameraProfileId)) {
@@ -3528,6 +3540,11 @@ export default function AdminVideoEditorPage() {
                     <p className="mt-1 text-xs capitalize text-zinc-400">
                       {jobDetail.plan.quality} · {jobDetail.plan.aspectRatio} · {jobDetail.plan.framing} framing · {jobDetail.plan.style} grade · {jobDetail.plan.transition} transition · {jobDetail.plan.audio} audio
                     </p>
+                    {jobDetail.plan.cameraProfileId && (
+                      <p className="mt-1 text-[10px] text-sky-200/80">
+                        Camera profile used: {findAvailableCameraProfile(jobDetail.plan.cameraProfileId)?.name ?? jobDetail.plan.cameraProfileId}
+                      </p>
+                    )}
                   </div>
                   {jobDetail.status === "AWAITING_PLAN_REVIEW" && editedPlan && jobDetail.sourceDurations ? (
                     <div className="space-y-3">
@@ -3658,6 +3675,7 @@ export default function AdminVideoEditorPage() {
                               onClick={() => updatePlanDraft((current) => current ? {
                                 ...current,
                                 cameraProfileId: undefined,
+                                cameraProfileSnapshots: undefined,
                                 segments: current.segments.map((segment) => ({ ...segment, cameraProfileId: undefined })),
                               } : current)}
                               className="rounded border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 disabled:opacity-40"
@@ -3683,6 +3701,7 @@ export default function AdminVideoEditorPage() {
                             onProfileDeleted={(profileId) => updatePlanDraft((current) => current ? {
                               ...current,
                               cameraProfileId: current.cameraProfileId === profileId ? undefined : current.cameraProfileId,
+                              cameraProfileSnapshots: current.cameraProfileSnapshots?.filter((snapshot) => snapshot.id !== profileId),
                               segments: current.segments.map((segment) => segment.cameraProfileId === profileId ? { ...segment, cameraProfileId: undefined } : segment),
                             } : current)}
                           />
@@ -4243,38 +4262,151 @@ export default function AdminVideoEditorPage() {
                               <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
                                 Color grade and effect
                               </summary>
+                              {(() => {
+                                const effectiveProfileId = segment.cameraProfileId ?? editedPlan.cameraProfileId;
+                                const effectiveProfile = findAvailableCameraProfile(effectiveProfileId);
+                                return (
+                                  <div className="mt-2 space-y-2 rounded border border-sky-900/50 bg-sky-950/10 p-2">
+                                    <div className="flex flex-wrap items-end gap-2">
+                                      <label className="min-w-52 flex-1 space-y-1 text-[10px] text-sky-200">
+                                        <span>Camera profile for this clip</span>
+                                        <select
+                                          value={segment.cameraProfileId ?? ""}
+                                          aria-label={`Clip ${index + 1} camera profile`}
+                                          onChange={(event) => {
+                                            const nextProfileId = event.target.value;
+                                            if (!nextProfileId) {
+                                              if (editedPlan.cameraProfileId) {
+                                                updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, current.cameraProfileId!, {
+                                                  segmentIndexes: [index],
+                                                  storedProfiles: storedCameraProfiles,
+                                                  linkPlan: false,
+                                                  applyAudio: false,
+                                                  applyOutput: false,
+                                                }) : current);
+                                              } else {
+                                                updateSegment(index, { cameraProfileId: undefined });
+                                              }
+                                              return;
+                                            }
+                                            updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, nextProfileId, {
+                                              segmentIndexes: [index],
+                                              storedProfiles: storedCameraProfiles,
+                                              linkPlan: false,
+                                              applyAudio: false,
+                                              applyOutput: false,
+                                            }) : current);
+                                          }}
+                                          className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
+                                        >
+                                          <option value="">
+                                            {editedPlan.cameraProfileId ? "Inherit sequence profile" : "No clip profile"}
+                                          </option>
+                                          {availableCameraProfiles.map((profile) => (
+                                            <option key={profile.id} value={profile.id}>
+                                              {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        disabled={!effectiveProfile}
+                                        onClick={() => {
+                                          if (!effectiveProfileId) return;
+                                          updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, effectiveProfileId, {
+                                            segmentIndexes: [index],
+                                            storedProfiles: storedCameraProfiles,
+                                            linkPlan: false,
+                                            applyAudio: false,
+                                            applyOutput: false,
+                                          }) : current);
+                                        }}
+                                        className="rounded border border-sky-700 px-2 py-1.5 text-[11px] text-sky-100 hover:bg-sky-950/50 disabled:opacity-40"
+                                      >
+                                        Reset to profile
+                                      </button>
+                                      {segment.cameraProfileId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (editedPlan.cameraProfileId) {
+                                              updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, current.cameraProfileId!, {
+                                                segmentIndexes: [index],
+                                                storedProfiles: storedCameraProfiles,
+                                                linkPlan: false,
+                                                applyAudio: false,
+                                                applyOutput: false,
+                                              }) : current);
+                                            } else {
+                                              updateSegment(index, { cameraProfileId: undefined });
+                                            }
+                                          }}
+                                          className="rounded border border-zinc-700 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                        >
+                                          Remove clip override
+                                        </button>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-sky-200/80">
+                                      {effectiveProfile
+                                        ? `Active on this clip: ${effectiveProfile.name} · ${effectiveProfile.identity.logMode} · ${effectiveProfile.identity.bitDepth}-bit${segment.cameraProfileId ? " (clip override)" : ""}`
+                                        : "No camera profile on this clip"}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                               <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                {GRADE_SLIDERS.map((slider) => (
-                                  <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
-                                    <span className="flex items-center justify-between">
-                                      <span>{slider.label}</span>
-                                      <span className="text-zinc-500">
-                                        {(segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0).toFixed(2)}
+                                {GRADE_SLIDERS.map((slider) => {
+                                  const profile = findAvailableCameraProfile(segment.cameraProfileId ?? editedPlan.cameraProfileId);
+                                  const bounds = profile
+                                    ? getCameraProfileGradeBounds(profile, slider.key)
+                                    : { min: slider.min, max: slider.max };
+                                  const value = segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0;
+                                  const atProfileLimit = Boolean(profile?.limits) && (
+                                    (bounds.min !== slider.min && value <= bounds.min + 1e-6) ||
+                                    (bounds.max !== slider.max && value >= bounds.max - 1e-6)
+                                  );
+                                  return (
+                                    <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
+                                      <span className="flex items-center justify-between gap-1">
+                                        <span>{slider.label}</span>
+                                        <span className="text-zinc-500">
+                                          {value.toFixed(2)}
+                                        </span>
                                       </span>
-                                    </span>
-                                    <input
-                                      type="range"
-                                      min={slider.min}
-                                      max={slider.max}
-                                      step={slider.step}
-                                      value={segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0}
-                                      aria-label={`Clip ${index + 1} ${slider.label}`}
-                                      onChange={(event) => updateSegment(index, {
-                                        grade: {
-                                          ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE),
-                                          [slider.key]: Number(event.target.value),
-                                        },
-                                      })}
-                                      className="w-full accent-amber-500"
-                                    />
-                                  </label>
-                                ))}
+                                      <input
+                                        type="range"
+                                        min={bounds.min}
+                                        max={bounds.max}
+                                        step={slider.step}
+                                        value={value}
+                                        aria-label={`Clip ${index + 1} ${slider.label}`}
+                                        onChange={(event) => updateSegment(index, {
+                                          grade: clampClipGrade(editedPlan, segment, {
+                                            ...NEUTRAL_VIDEO_EDIT_GRADE,
+                                            ...(segment.grade ?? {}),
+                                            [slider.key]: Number(event.target.value),
+                                          }),
+                                        })}
+                                        className="w-full accent-amber-500"
+                                      />
+                                      {atProfileLimit && (
+                                        <span className="block text-[9px] text-amber-300">Limited by profile</span>
+                                      )}
+                                    </label>
+                                  );
+                                })}
                               </div>
                               <div className="mt-2">
                                 <ColorGrading
                                   grade={segment.grade}
                                   onChange={(patch) => updateSegment(index, {
-                                    grade: { ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE), ...patch },
+                                    grade: clampClipGrade(editedPlan, segment, {
+                                      ...NEUTRAL_VIDEO_EDIT_GRADE,
+                                      ...(segment.grade ?? {}),
+                                      ...patch,
+                                    }),
                                   })}
                                 />
                               </div>
@@ -6021,6 +6153,7 @@ export default function AdminVideoEditorPage() {
               : jobDetail.plan}
             editable={jobDetail.status === "AWAITING_PLAN_REVIEW" && Boolean(editedPlan)}
             sourceDurations={jobDetail.sourceDurations ?? []}
+            profileLabels={timelineProfileLabels}
             onReorder={reorderSegments}
             onTrim={trimSegment}
             onSplitAtPlayhead={splitSegmentAtPlayhead}

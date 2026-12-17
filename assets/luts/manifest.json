@@ -4,80 +4,87 @@
   "luts": [
     {
       "id": "sony-slog3-to-rec709",
-      "title": "Sony S-Log3 to Rec.709 (built-in approximation)",
+      "title": "Sony S-Log3 / S-Gamut3.Cine to Rec.709 Standard",
       "camera": "Sony FX3",
       "logMode": "slog3",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "sony-slog3-to-rec709.cube",
-      "sha256": "c35ae16b8b2462359e2e5ad6eef89d2defcccd9112cb36348a56df7478d96938",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "MIT (cgardev/cameraluts); see assets/luts/licenses/cgardev-cameraluts-LICENSE.txt",
+      "source": "https://github.com/cgardev/cameraluts/blob/main/luts/sony/fx_series_a7v/Sony_FX_A7V_SLog3_SGamut3Cine_Standard.cube",
+      "sha256": "e0ffcda89b39d11e94ae0ee7c25bacb1acc7d0f2c1bdea55cb684f3d561bb591"
     },
     {
       "id": "dji-hlg-to-rec709",
-      "title": "DJI HLG to Rec.709 (built-in approximation)",
-      "camera": "DJI drone",
+      "title": "HLG (BT.2100) to Rec.709 — BBC LUT 8a",
+      "camera": "DJI drone / HLG",
       "logMode": "hlg",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "dji-hlg-to-rec709.cube",
-      "sha256": "c0482b6291ac632eb3429770f93d54e5dc96eeae09f8035d007292a4479ed9f6",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "Apache-2.0 (BBC R&D bbc_hdr_television_production_luts, LUT 8a); see assets/luts/licenses/BBC-LUT-LICENSE.txt",
+      "source": "https://github.com/bbc/bbc_hdr_television_production_luts",
+      "sha256": "10ee811e8c8258411058c949cc9e23b5027fcb3ca3bbc0ef12a1d6e1e39f5f2d"
     },
     {
       "id": "panasonic-vlog-to-rec709",
-      "title": "Panasonic V-Log to Rec.709 (built-in approximation)",
+      "title": "Panasonic V-Log / V-Gamut to Rec.709 (official Panasonic conversion)",
       "camera": "Panasonic",
       "logMode": "vlog",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "panasonic-vlog-to-rec709.cube",
-      "sha256": "669bfba636cac545477c0d3776ea2658368030eec00f59c04741813ca5fad669",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "Official Panasonic LUT VLog_to_V709_forV35_ver100, hosted by cubelut.com under CC BY 4.0; original file by Panasonic.",
+      "source": "https://cubelut.com/restore-luts/panasonic-vlog-rec709",
+      "sha256": "f99223675b29933952da2153bdb3137dd749d12964d0753db85e47576ca4578d"
     },
     {
       "id": "canon-clog3-to-rec709",
-      "title": "Canon C-Log3 to Rec.709 (built-in approximation)",
+      "title": "Canon C-Log3 / Cinema Gamut to Rec.709",
       "camera": "Canon",
       "logMode": "clog3",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "canon-clog3-to-rec709.cube",
-      "sha256": "a698726af185131e6e0dc6bd5cbb8c6b099270b1ac65e62d3cb8d2cb4a2057dc",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "CC BY 4.0 (FestivalLUTs, @leo); free for commercial use.",
+      "source": "https://festivalluts.com/lut/vvb2zvv/canon-c-log3-rec709",
+      "sha256": "4feb4cbd6a1e7b70db51c15cf11b22b3b1bb3a4ca6ce823a8e10d7b87e0e7a81"
     },
     {
       "id": "fujifilm-flog2-to-rec709",
-      "title": "Fujifilm F-Log2 to Rec.709 (built-in approximation)",
+      "title": "Fujifilm F-Log2 / F-Gamut to Rec.709",
       "camera": "Fujifilm",
       "logMode": "flog2",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "fujifilm-flog2-to-rec709.cube",
-      "sha256": "590d11088d6a7a19e96d7b914bb90f0860f3ba2b6dd0072e97cff0dab1e1684b",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "Free for commercial work (Luttie, 65-point).",
+      "source": "https://luttie.app/luts/fujifilm-flog2-to-rec709",
+      "sha256": "00ba258a7e76a7da5f8282fef05ebe4ac371c57817d4f03de538b6928fb7f5b4"
     },
     {
       "id": "dji-dlog-to-rec709",
-      "title": "DJI D-Log to Rec.709 (built-in approximation)",
+      "title": "DJI D-Log / D-Gamut to Rec.709",
       "camera": "DJI",
       "logMode": "dlog",
       "gamut": "rec709",
       "kind": "log_conversion",
       "file": "dji-dlog-to-rec709.cube",
-      "sha256": "bd15852ca22d7b6fd655d9b61e4848e82c748c0331f5e0d9257d1c8bdef94616",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "Free for commercial work (Luttie, 65-point).",
+      "source": "https://luttie.app/luts/dji-dlog-to-rec709",
+      "sha256": "1547ca033d5011a2042813d5ff98f5dd3ada29c5d4dc9fe4a5bf4810e1101641"
     },
     {
       "id": "phone-natural-look",
-      "title": "Phone natural contrast look (built-in approximation)",
+      "title": "Phone natural look (DAEDAL Natural Vivid, CC0)",
       "camera": "Phone",
       "logMode": "rec709",
       "gamut": "rec709",
       "kind": "look",
       "file": "phone-natural-look.cube",
-      "sha256": "99a714c6867c238b650064691a3b0180f951be8d8029529e63891d25c35cc742",
-      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+      "license": "CC0 1.0 (DAEDAL, Natural Vivid). Free for any use, no credit required.",
+      "source": "https://daedal.art/resources/travel-and-documentary-pack/",
+      "sha256": "cc62ebb865cc2c0a88a7c16c49004e2a2ab3f92063b18f94e1085eedc92fd719"
     }
   ]
 }

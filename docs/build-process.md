@@ -1346,3 +1346,31 @@ The separate `/admin/creative-studio` workspace contains two paths. Long-form pr
 Social campaigns accept a brief, audience, CTA, selected gallery, duration, platforms, and optional final approval. Gemini returns a script and three-shot plan; the worker generates those shots, automatically queues a platform-specific AI edit for each selected destination, and reports failure or delivery status. When approval is enabled, approving the campaign also approves each platform render through the existing editor approval action. Without approval, completed platform renders become campaign outputs automatically.
 
 These workflows use the selected gallery for storage and the existing editor for review and delivery. Long-form upload uses browser-to-R2/S3 multipart transfers with 64 MB parts and a 20 GB file cap; section workers stage the full source, so provision matching temporary disk and bandwidth. The storyboard endpoint reads remote storage and runs scene detection locally. Sections are grouped near detected scene cuts and carry four-second handles. Approved outputs assemble in batches of five; editors review and approve each tier before continuing. Social generation creates narration with Gemini TTS, mixes it with generated visuals, creates timed captions and an ending CTA using the campaign brand color, applies an optional selected gallery logo, then queues one AI edit/render per selected platform. Campaign approval is optional and, when enabled, approves every finished platform render. Caption timecodes are estimated from narration text rather than aligned by word-level speech recognition, so review caption sync and claims before publishing. Configure `GEMINI_API_KEY`, optionally `GEMINI_TTS_MODEL` and `SOCIAL_TTS_VOICE`, on the web app and worker. R2/S3 bucket CORS must allow browser PUT and expose `ETag`. Apply `prisma/migrations/20261215120000_creative_studio_workflows/migration.sql` to the configured database before using these routes; this agent did not mutate the Supabase database.
+
+## Camera profile completion
+
+Finished the remaining camera-profile gaps.
+
+- Per-clip override UI: each V1 clip has a camera profile select, "Reset to profile" and "Remove clip override" actions. Grade sliders use the profile limits as bounds and show "Limited by profile" at a limit. Timeline V1 clips show a compact camera-profile badge. `src/app/admin/video-editor/page.tsx`, `src/app/admin/video-editor/timeline-overview.tsx`, `src/lib/camera-profiles.ts`.
+- Job profile snapshots: `plan.cameraProfileSnapshots` freezes the resolved profile definitions. Editor save, submit, checkpoint, batch export, revision and repurpose actions capture snapshots; the worker resolves snapshots before live profiles and captures one after AI planning. `src/lib/camera-profiles.ts`, `src/lib/video-edit-plan.ts`, `src/app/admin/video-editor/actions.ts`, `src/lib/video-edit-worker.ts`.
+- HDR probe and pass-through: the probe now reads pixel format, bit depth, transfer, primaries, matrix and range. HDR output is tagged only when all sources are HDR; otherwise HDR sources are tone mapped to SDR with `zscale` + `tonemap=hable`. The quality report adds a "Colour pipeline" check. `src/lib/video-edit-plan.ts`, `src/lib/video-edit-worker.ts`, `src/lib/video-edit-quality.ts`.
+- Grade command schema: `segment.grade` and `segment.update` now accept and keep `curves`, `detail`, `lut`, `logConversion`, `secondary` and `wheels`. `src/lib/video-edit-commands.ts`.
+- LUT files: replaced the Sony S-Log3 approximation with the MIT-licensed cgardev/cameraluts 33×33×33 LUT and the HLG approximation with BBC R&D LUT 8a under Apache-2.0. License texts are in `assets/luts/licenses/` and attribution in `assets/luts/LICENSES.md`. The other five files are 33×33×33 project-generated approximations because no permissively licensed redistributable LUT was found for those conversions. `scripts/generate-camera-luts.mjs` keeps the licensed files and regenerates only the approximations and manifest.
+- Tests: `src/tests/camera-profiles.test.ts` (23), `src/tests/video-edit-commands.test.ts` (9), `src/tests/video-edit-quality.test.ts` (3).
+
+Checks: `corepack pnpm exec tsc --noEmit` exit 0; `corepack pnpm exec vitest run src/tests/camera-profiles.test.ts src/tests/video-edit-commands.test.ts src/tests/video-edit-quality.test.ts` 35 tests passed. The real Supabase database was checked through the session pooler: migration `20261216120000_camera_profiles` is applied, the `CameraProfile` table and audit actions exist, and a create/read/update/delete/audit transaction passed and was rolled back. The new UI was not viewed in a browser in this change.
+
+## Camera profile LUT refresh
+
+Downloaded publicly available LUT files to replace the remaining five 33×33×33 approximations:
+- `panasonic-vlog-to-rec709.cube`: official Panasonic V-Log to Rec.709 (33-point), hosted by cubelut.com under CC BY 4.0.
+- `canon-clog3-to-rec709.cube`: Canon C-Log3 to Rec.709 (33-point), CC BY 4.0 from FestivalLUTs.
+- `fujifilm-flog2-to-rec709.cube`: Fujifilm F-Log2 to Rec.709 (65-point), free for commercial work from Luttie.
+- `dji-dlog-to-rec709.cube`: DJI D-Log to Rec.709 (65-point), free for commercial work from Luttie.
+- `phone-natural-look.cube` remains a 33×33×33 project-generated approximation.
+
+Manifest sha256 values were regenerated and verified against the files. All seven LUTs load in FFmpeg. The per-clip override UI was viewed in a browser (dev server compiled and rendered `/admin/video-editor` without errors). Tests: `corepack pnpm exec tsc --noEmit` exit 0; `corepack pnpm exec vitest run src/tests/camera-profiles.test.ts` 23 passed.
+
+## Phone natural look LUT
+
+Closed the last remaining approximation. `phone-natural-look.cube` is now the DAEDAL "Natural Vivid" LUT (CC0 1.0, 33-point, Rec.709 input) from the DAEDAL Travel & Documentary pack. The generate script now keeps all seven files as licensed inputs and generates no approximations. Tests: `corepack pnpm exec tsc --noEmit` exit 0; `corepack pnpm exec vitest run src/tests/camera-profiles.test.ts` 23 passed.

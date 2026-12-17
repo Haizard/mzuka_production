@@ -581,6 +581,93 @@ export function getVideoEditOutputMimeType(plan: { codec?: VideoEditCodec }): st
   return VIDEO_EDIT_CODEC_OUTPUT[plan.codec ?? "h264"].mimeType;
 }
 
+export const VIDEO_EDIT_HDR_MODES = ["sdr", "hlg", "pq"] as const;
+export type VideoEditHdrMode = (typeof VIDEO_EDIT_HDR_MODES)[number];
+
+export interface VideoColorProbe {
+  pixelFormat?: string;
+  bitDepth?: number;
+  colorTransfer?: string;
+  colorPrimaries?: string;
+  colorMatrix?: string;
+  colorRange?: string;
+  hdrMode: VideoEditHdrMode;
+}
+
+const COLOR_TRANSFER_TOKENS = ["bt709", "bt2020-10", "bt2020-12", "smpte2084", "smpte428", "arib-std-b67", "linear", "gamma22", "gamma28", "iec61966-2-1", "log100", "log316"];
+const COLOR_PRIMARIES_TOKENS = ["bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m", "film", "bt2020", "smpte428", "smpte431", "smpte432"];
+const COLOR_MATRIX_TOKENS = ["rgb", "bt709", "fcc", "bt470bg", "smpte170m", "smpte240m", "ycgco", "bt2020nc", "bt2020c", "smpte2085", "chroma-derived-nc", "ictcp"];
+
+export function hdrModeFromColorTransfer(transfer: string | undefined): VideoEditHdrMode {
+  const normalized = transfer?.trim().toLowerCase();
+  if (normalized === "smpte2084") return "pq";
+  if (normalized === "arib-std-b67") return "hlg";
+  return "sdr";
+}
+
+/** Read pixel format, bit depth and colour tags from FFmpeg's input banner. */
+export function parseVideoColorProbe(stderr: string): VideoColorProbe {
+  const videoLine = stderr.split(/\r?\n/).find((line) => /\bVideo:/i.test(line)) ?? "";
+  const pixelMatch = videoLine.match(/\b(yuv\w+|gbr\w+|rgb\w+|gray\w*)\b/i);
+  const pixelFormat = pixelMatch?.[1]?.toLowerCase();
+  let bitDepth: number | undefined;
+  if (pixelFormat) {
+    const depthMatch = pixelFormat.match(/p(\d{1,2})(?:le|be)?$/);
+    bitDepth = depthMatch ? Number(depthMatch[1]) : 8;
+  }
+  const tokens = [...videoLine.matchAll(/\(([^()]*)\)/g)]
+    .flatMap((match) => match[1]!.toLowerCase().split(/[,\s/]+/))
+    .filter(Boolean);
+  const findToken = (list: string[]) => tokens.find((token) => list.includes(token));
+  const colorTransfer = findToken(COLOR_TRANSFER_TOKENS);
+  const colorPrimaries = findToken(COLOR_PRIMARIES_TOKENS);
+  const colorMatrix = findToken(COLOR_MATRIX_TOKENS);
+  const colorRange = tokens.includes("pc") ? "pc" : tokens.includes("tv") ? "tv" : undefined;
+  return {
+    ...(pixelFormat ? { pixelFormat } : {}),
+    ...(bitDepth !== undefined ? { bitDepth } : {}),
+    ...(colorTransfer ? { colorTransfer } : {}),
+    ...(colorPrimaries ? { colorPrimaries } : {}),
+    ...(colorMatrix ? { colorMatrix } : {}),
+    ...(colorRange ? { colorRange } : {}),
+    hdrMode: hdrModeFromColorTransfer(colorTransfer),
+  };
+}
+
+export interface VideoEditHdrPolicy {
+  outputHdr: VideoEditHdrMode;
+  /** Per source input: convert HDR to SDR with zscale + tonemap. */
+  toneMapSources: boolean[];
+  warnings: string[];
+}
+
+/**
+ * Decide whether a render keeps HDR (hlg/pq) or tone maps HDR sources to SDR.
+ * HDR output needs HDR sources. Without source probe data the profile request
+ * is used as-is so pure unit tests and direct callers keep working.
+ */
+export function resolveVideoEditHdrPolicy(
+  profile?: VideoEditEncodeProfile,
+  sourceHdr?: VideoEditHdrMode[]
+): VideoEditHdrPolicy {
+  const requested = profile?.output?.hdr ?? "sdr";
+  const modes = sourceHdr ?? [];
+  const hasSources = modes.length > 0;
+  const warnings: string[] = [];
+  let outputHdr: VideoEditHdrMode = "sdr";
+  if (requested !== "sdr") {
+    if (!hasSources || modes.every((mode) => mode !== "sdr")) {
+      outputHdr = requested;
+    } else {
+      warnings.push(`HDR output (${requested}) needs HDR sources, but at least one source is SDR; HDR tags were not applied.`);
+    }
+  }
+  const toneMapSources = hasSources
+    ? modes.map((mode) => outputHdr === "sdr" && mode !== "sdr")
+    : [];
+  return { outputHdr, toneMapSources, warnings };
+}
+
 /** Structural subset of a camera profile that affects the encode. */
 export interface VideoEditEncodeProfile {
   identity?: { colorGamut?: "rec709" | "dci_p3" | "rec2020" };
@@ -639,7 +726,8 @@ function replaceOptionValue(args: string[], flag: string, value: string): boolea
  */
 export function resolveVideoEditEncodeArgs(
   plan: Pick<VideoEditPlan, "codec">,
-  profile?: VideoEditEncodeProfile
+  profile?: VideoEditEncodeProfile,
+  sourceHdr?: VideoEditHdrMode[]
 ): VideoEditEncodeResolution {
   const codec = plan.codec ?? profile?.output?.codec ?? "h264";
   const base = VIDEO_EDIT_CODEC_OUTPUT[codec];
@@ -706,14 +794,19 @@ export function resolveVideoEditEncodeArgs(
   }
 
   if (output.hdr === "hlg" || output.hdr === "pq") {
-    resolution.containerArgs.push(
-      "-color_primaries", "bt2020",
-      "-color_trc", output.hdr === "hlg" ? "arib-std-b67" : "smpte2084",
-      "-colorspace", "bt2020nc",
-      "-color_range", "tv"
-    );
-    if (output.hdrMasteringDisplay) {
-      resolution.containerArgs.push("-master-display", output.hdrMasteringDisplay);
+    const hdrPolicy = resolveVideoEditHdrPolicy(profile, sourceHdr);
+    if (hdrPolicy.outputHdr === "sdr") {
+      resolution.warnings.push(...hdrPolicy.warnings);
+    } else {
+      resolution.containerArgs.push(
+        "-color_primaries", "bt2020",
+        "-color_trc", output.hdr === "hlg" ? "arib-std-b67" : "smpte2084",
+        "-colorspace", "bt2020nc",
+        "-color_range", "tv"
+      );
+      if (output.hdrMasteringDisplay) {
+        resolution.containerArgs.push("-master-display", output.hdrMasteringDisplay);
+      }
     }
   }
   return resolution;
@@ -1355,6 +1448,12 @@ export const VideoEditPlanSchema = z.object({
   style: z.enum(["natural", "warm", "cinematic"]),
   /** Camera profile applied to the sequence; its values are materialised into segment grades. */
   cameraProfileId: z.string().trim().min(1).max(120).optional(),
+  /** Frozen camera profile definitions captured when a job is queued or saved. */
+  cameraProfileSnapshots: z.array(z.object({
+    id: z.string().trim().min(1).max(120),
+    slug: z.string().trim().min(1).max(120),
+    definition: z.record(z.string(), z.json()),
+  }).strict()).max(20).optional(),
   audio: z.enum(["original", "mute", "music", "mix"]).default("original"),
   musicVolume: z.number().finite().min(0).max(2).default(0.25),
   transition: z.enum(VIDEO_EDIT_TRANSITIONS).default("cut"),
@@ -1501,6 +1600,7 @@ export const VideoEditPlanSchema = z.object({
 }).strict();
 
 export type VideoEditPlan = z.infer<typeof VideoEditPlanSchema>;
+export type VideoEditPlanSnapshot = NonNullable<VideoEditPlan["cameraProfileSnapshots"]>[number];
 export type VideoEditCaptionStyle = NonNullable<VideoEditPlan["captionStyle"]>;
 
 const EXACT_FRAME_RATES: Record<number, number> = {
@@ -2254,6 +2354,8 @@ export function buildFfmpegArgs(
     logoPath?: string;
     cameraProfile?: VideoEditEncodeProfile;
     lutPaths?: Record<string, string>;
+    /** HDR mode of each source input, in inputPaths order. */
+    sourceHdr?: VideoEditHdrMode[];
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2277,6 +2379,11 @@ export function buildFfmpegArgs(
 
   const [width, height] = getOutputSize(plan.aspectRatio, plan.quality);
   const filters: string[] = [];
+  const hdrPolicy = resolveVideoEditHdrPolicy(options.cameraProfile, options.sourceHdr);
+  const outputPixFmt = hdrPolicy.outputHdr === "sdr" ? "yuv420p" : "yuv420p10le";
+  const toneMapFor = (inputIndex: number) => hdrPolicy.toneMapSources[inputIndex]
+    ? "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"
+    : "";
 
   plan.segments.forEach((segment, index) => {
     const inputIndex = segment.clipNumber - 1;
@@ -2306,15 +2413,15 @@ export function buildFfmpegArgs(
       `${framingFilters}setsar=1,fps=${getFfmpegFrameRate(plan.frameRate)},` +
       `settb=${getFfmpegTimebase(plan.frameRate)},` +
       `${motionFilters ? `${motionFilters},` : ""}` +
-      `${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
-      `${fadesOpacity ? `${alphaTail}[vs${index}]` : `format=yuv420p[v${index}]`}`
+      `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
+      `${fadesOpacity ? `${alphaTail}[vs${index}]` : `format=${outputPixFmt}[v${index}]`}`
     );
     if (fadesOpacity) {
       filters.push(
         `color=c=black:s=${width}x${height}:r=${getFfmpegFrameRate(plan.frameRate)}:d=${duration},` +
-        `format=yuv420p[bgs${index}]`
+        `format=${outputPixFmt}[bgs${index}]`
       );
-      filters.push(`[bgs${index}][vs${index}]overlay=0:0:format=auto,format=yuv420p[v${index}]`);
+      filters.push(`[bgs${index}][vs${index}]overlay=0:0:format=auto,format=${outputPixFmt}[v${index}]`);
     }
 
     if (audioPresence[inputIndex]) {
@@ -2471,7 +2578,7 @@ export function buildFfmpegArgs(
         `fps=${getFfmpegFrameRate(plan.frameRate)},settb=${getFfmpegTimebase(plan.frameRate)},` +
         `setpts=PTS+${startSeconds.toFixed(6)}/TB,` +
         `${motionFilters ? `${motionFilters},` : ""}` +
-        `${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
+        `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
         `format=yuva420p,colorchannelmixer=aa=${Math.max(0, Math.min(1, opacity)).toFixed(3)}[${label}]`
       );
       filters.push(
@@ -2799,7 +2906,12 @@ export function buildFfmpegArgs(
     filters.push(`[${outputAudio}]anullsink`);
   }
 
-  const codec = resolveVideoEditEncodeArgs(plan, options.cameraProfile);
+  if (hdrPolicy.outputHdr !== "sdr") {
+    filters.push(`[${videoOutput}]format=${outputPixFmt}[hdrfinal]`);
+    videoOutput = "hdrfinal";
+  }
+
+  const codec = resolveVideoEditEncodeArgs(plan, options.cameraProfile, options.sourceHdr);
   args.push(
     "-filter_complex", filters.join(";"),
     "-map", `[${videoOutput}]`,

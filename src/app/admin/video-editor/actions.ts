@@ -38,6 +38,7 @@ import {
   CameraProfileLimitsSchema,
   CameraProfileOutputSchema,
   CameraProfileSchema,
+  captureCameraProfileSnapshots,
   parseStoredCameraProfile,
   type CameraProfile,
 } from "@/lib/camera-profiles";
@@ -214,6 +215,12 @@ async function loadStoredCameraProfiles() {
     console.warn("[video-editor] Camera profile storage is unavailable. Check DATABASE_URL and apply the camera_profiles migration.", error instanceof Error ? error.message : error);
     return { profiles: [] as CameraProfile[], storageAvailable: false };
   }
+}
+
+/** Freeze resolved camera profiles into a plan before it is saved or queued. */
+async function capturePlanCameraProfiles(plan: VideoEditPlan): Promise<VideoEditPlan> {
+  const { profiles } = await loadStoredCameraProfiles();
+  return captureCameraProfileSnapshots(plan, profiles);
 }
 
 async function isAiProviderConfigured() {
@@ -594,7 +601,7 @@ export async function applyTranscriptEditAction(input: unknown) {
   const currentPlan = validateVideoEditPlan(job.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
   const matches = findTranscriptPhraseMatches(transcript.data, parsed.data.phrase);
   if (!matches.length) return { success: false as const, error: "That phrase was not found in the transcript." };
-  const nextPlan = validateVideoEditPlan(removeTranscriptMatchesFromPlan(currentPlan, matches), durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  const nextPlan = await capturePlanCameraProfiles(validateVideoEditPlan(removeTranscriptMatchesFromPlan(currentPlan, matches), durations.data, { hasMusicTrack: Boolean(job.musicKey) }));
   await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: nextPlan, advancedSearchIndex: { lastTranscriptEdit: { phrase: parsed.data.phrase, operation: parsed.data.operation, matchCount: matches.length, appliedAt: new Date().toISOString() } } } });
   await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "TRANSCRIPT_REMOVE", matchCount: matches.length }).catch(() => undefined);
   return { success: true as const, matches, plan: nextPlan };
@@ -611,7 +618,8 @@ export async function createShortFormRepurposeAction(jobId: string) {
   if (!sourceAssetIds.success || !plan?.success) return { success: false as const, error: "The source edit has no validated timeline." };
   if (!(await isAiProviderConfigured())) return { success: false as const, error: "Gemini is not configured for repurposing." };
   const requests = buildShortFormRepurposeRequests(plan.data.title);
-  const created = await prisma.$transaction(requests.map((request) => prisma.videoEditJob.create({ data: { galleryId: source.galleryId, createdById: user.id, revisionOfJobId: source.id, sourceAssetIds: sourceAssetIds.data, prompt: request.prompt, aiProvider: "GEMINI", planningMode: "AI", visualUnderstanding: false, transcript: source.transcript ?? undefined, visualAnalysis: source.visualAnalysis ?? undefined, outputStorageProvider: source.outputStorageProvider, musicStorageProvider: source.musicStorageProvider, musicKey: source.musicKey, musicFilename: source.musicFilename, musicMimeType: source.musicMimeType, musicSizeBytes: source.musicSizeBytes, revisionContext: { ...plan.data, aspectRatio: request.aspectRatio, quality: "preview", framing: "fill" }, status: "QUEUED" }, select: { id: true, prompt: true } })));
+  const snapshotPlan = await capturePlanCameraProfiles(plan.data);
+  const created = await prisma.$transaction(requests.map((request) => prisma.videoEditJob.create({ data: { galleryId: source.galleryId, createdById: user.id, revisionOfJobId: source.id, sourceAssetIds: sourceAssetIds.data, prompt: request.prompt, aiProvider: "GEMINI", planningMode: "AI", visualUnderstanding: false, transcript: source.transcript ?? undefined, visualAnalysis: source.visualAnalysis ?? undefined, outputStorageProvider: source.outputStorageProvider, musicStorageProvider: source.musicStorageProvider, musicKey: source.musicKey, musicFilename: source.musicFilename, musicMimeType: source.musicMimeType, musicSizeBytes: source.musicSizeBytes, revisionContext: { ...snapshotPlan, aspectRatio: request.aspectRatio, quality: "preview", framing: "fill" }, status: "QUEUED" }, select: { id: true, prompt: true } })));
   await Promise.all(created.map((job) => createAiStudioJobContract({ createdById: user.id, studio: "VIDEO_EDITOR", jobType: "VIDEO_EDIT_SHORT_FORM", sourceJobId: job.id, projectId: source.galleryId, provider: "GEMINI", metadata: { sourceJobId: source.id, repurpose: true } })));
   return { success: true as const, jobs: created };
 }
@@ -810,9 +818,9 @@ export async function submitVideoEditPlanAction(input: unknown) {
 
   let plan: VideoEditPlan;
   try {
-    plan = validateVideoEditPlan(parsed.data.plan, durations.data, {
+    plan = await capturePlanCameraProfiles(validateVideoEditPlan(parsed.data.plan, durations.data, {
       hasMusicTrack: Boolean(job.musicKey),
-    });
+    }));
   } catch (error) {
     return {
       success: false as const,
@@ -865,9 +873,9 @@ export async function saveVideoEditPlanDraftAction(input: unknown) {
 
   let plan: VideoEditPlan;
   try {
-    plan = validateVideoEditPlan(parsed.data.plan, durations.data, {
+    plan = await capturePlanCameraProfiles(validateVideoEditPlan(parsed.data.plan, durations.data, {
       hasMusicTrack: Boolean(job.musicKey),
-    });
+    }));
   } catch (error) {
     return {
       success: false as const,
@@ -914,9 +922,9 @@ export async function saveVideoEditPlanCheckpointAction(input: unknown) {
 
   let plan: VideoEditPlan;
   try {
-    plan = validateVideoEditPlan(parsed.data.plan, durations.data, {
+    plan = await capturePlanCameraProfiles(validateVideoEditPlan(parsed.data.plan, durations.data, {
       hasMusicTrack: Boolean(job.musicKey),
-    });
+    }));
   } catch (error) {
     return {
       success: false as const,
@@ -1006,9 +1014,9 @@ export async function createVideoEditBatchAction(input: unknown) {
 
   let basePlan: VideoEditPlan;
   try {
-    basePlan = validateVideoEditPlan(parsed.data.plan, durations.data, {
+    basePlan = await capturePlanCameraProfiles(validateVideoEditPlan(parsed.data.plan, durations.data, {
       hasMusicTrack: Boolean(source.musicKey && source.musicStorageProvider),
-    });
+    }));
   } catch (error) {
     return {
       success: false as const,
@@ -1352,6 +1360,7 @@ export async function createVideoEditRevisionAction(jobId: string) {
   if (!sourceAssetIds.success || !sourceDurations.success || !plan.success) {
     return { success: false as const, error: "The original edit is missing revision data." };
   }
+  const snapshotPlan = await capturePlanCameraProfiles(plan.data);
 
   const revision = await prisma.$transaction(async (transaction) => {
     const created = await transaction.videoEditJob.create({
@@ -1372,7 +1381,7 @@ export async function createVideoEditRevisionAction(jobId: string) {
         outputStorageProvider: source.outputStorageProvider,
         status: "AWAITING_PLAN_REVIEW",
         progress: 45,
-        plan: plan.data,
+        plan: snapshotPlan,
         sourceDurations: sourceDurations.data,
         musicStorageProvider: source.musicStorageProvider,
         musicKey: source.musicKey,
@@ -1396,7 +1405,7 @@ export async function createVideoEditRevisionAction(jobId: string) {
     return created;
   });
 
-  return { success: true as const, jobId: revision.id, plan: plan.data, sourceDurations: sourceDurations.data };
+  return { success: true as const, jobId: revision.id, plan: snapshotPlan, sourceDurations: sourceDurations.data };
 }
 
 export async function createAiVideoEditRevisionAction(input: unknown) {
@@ -1448,9 +1457,9 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
 
   let plan: VideoEditPlan;
   try {
-    plan = validateVideoEditPlan(source.plan, sourceDurations.data, {
+    plan = await capturePlanCameraProfiles(validateVideoEditPlan(source.plan, sourceDurations.data, {
       hasMusicTrack: Boolean(source.musicKey),
-    });
+    }));
   } catch (error) {
     return {
       success: false as const,

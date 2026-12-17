@@ -17,6 +17,7 @@ export const CameraLutEntrySchema = z.object({
   file: z.string().trim().min(1).max(200).regex(/^[a-zA-Z0-9._-]+$/, "LUT file must be a plain file name."),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   license: z.string().trim().min(1).max(400),
+  source: z.string().trim().min(1).max(400).optional(),
 }).strict();
 
 export const CameraLutManifestSchema = z.object({

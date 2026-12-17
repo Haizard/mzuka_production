@@ -35,6 +35,13 @@ export interface VideoProbeSummary {
   width?: number;
   height?: number;
   frameRate?: number;
+  pixelFormat?: string;
+  bitDepth?: number;
+  colorTransfer?: string;
+  colorPrimaries?: string;
+  colorMatrix?: string;
+  colorRange?: string;
+  hdrMode?: "sdr" | "hlg" | "pq";
 }
 
 export interface VideoAudioLoudnessSummary {
@@ -115,6 +122,11 @@ export function createVideoEditQualityReport(input: {
     word: string;
   }>;
   visualDefects?: VideoVisualDefectSummary;
+  colorPolicy?: {
+    outputHdr: "sdr" | "hlg" | "pq";
+    toneMapSources: boolean[];
+    warnings: string[];
+  };
 }): VideoEditQualityReport {
   const checks: VideoEditQualityReport["checks"] = [];
   const frameTolerance = 2 / Math.max(1, input.expectedFrameRate);
@@ -193,6 +205,33 @@ export function createVideoEditQualityReport(input: {
       label: "Speech cut boundaries",
       status: issues.length === 0 ? "PASS" : "WARN",
       detail: detail.slice(0, 300),
+    });
+  }
+
+  if (input.colorPolicy) {
+    const policy = input.colorPolicy;
+    const actualTransfer = input.probe.colorTransfer;
+    const expectedTransfer = policy.outputHdr === "pq"
+      ? "smpte2084"
+      : policy.outputHdr === "hlg"
+        ? "arib-std-b67"
+        : "bt709";
+    const toneMapped = policy.toneMapSources.filter(Boolean).length;
+    const actualIsHdr = actualTransfer === "smpte2084" || actualTransfer === "arib-std-b67";
+    const transferMatches = policy.outputHdr === "sdr" ? !actualIsHdr : actualTransfer === expectedTransfer;
+    const status = transferMatches && policy.warnings.length === 0 ? "PASS" as const : "WARN" as const;
+    const parts = [
+      policy.outputHdr === "sdr" ? "SDR output" : `HDR output (${policy.outputHdr})`,
+      toneMapped > 0 ? `${toneMapped} HDR source${toneMapped === 1 ? "" : "s"} tone mapped to SDR` : undefined,
+      actualTransfer ? `output transfer ${actualTransfer}` : "output transfer not reported",
+      input.probe.pixelFormat ? `pixel format ${input.probe.pixelFormat}` : undefined,
+      ...(policy.warnings.length > 0 ? policy.warnings : []),
+      ...(transferMatches ? [] : [`expected output transfer ${expectedTransfer}`]),
+    ].filter(Boolean);
+    checks.push({
+      label: "Colour pipeline",
+      status,
+      detail: parts.join("; ").slice(0, 300),
     });
   }
 

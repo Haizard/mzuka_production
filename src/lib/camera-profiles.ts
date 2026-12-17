@@ -7,6 +7,7 @@ import {
   type VideoEditEffect,
   type VideoEditGrade,
   type VideoEditPlan,
+  type VideoEditPlanSnapshot,
   type VideoEditTransition,
 } from "@/lib/video-edit-plan";
 import { VIDEO_LOG_MODES } from "@/lib/video-log-conversion";
@@ -276,6 +277,103 @@ export function getCameraProfile(
   return all.find((profile) => profile.id === idOrSlug || profile.slug === idOrSlug);
 }
 
+export type CameraProfileSnapshot = VideoEditPlanSnapshot;
+
+/** All profile ids referenced by the sequence, its segments and track clips. */
+export function collectCameraProfileIds(plan: VideoEditPlan): string[] {
+  const ids = new Set<string>();
+  if (plan.cameraProfileId) ids.add(plan.cameraProfileId);
+  for (const segment of plan.segments) {
+    if (segment.cameraProfileId) ids.add(segment.cameraProfileId);
+  }
+  for (const track of plan.tracks ?? []) {
+    for (const clip of track.clips) {
+      if (clip.cameraProfileId) ids.add(clip.cameraProfileId);
+    }
+  }
+  for (const nest of plan.nestedSequences ?? []) {
+    for (const clip of nest.clips) {
+      if (clip.cameraProfileId) ids.add(clip.cameraProfileId);
+    }
+  }
+  return [...ids];
+}
+
+/**
+ * Freeze the resolved camera profiles into the plan. Existing snapshots stay
+ * when a profile is no longer in the store, so a queued job keeps its recipe.
+ */
+export function captureCameraProfileSnapshots(
+  plan: VideoEditPlan,
+  storedProfiles: CameraProfile[] = []
+): VideoEditPlan {
+  const snapshots: CameraProfileSnapshot[] = [...(plan.cameraProfileSnapshots ?? [])];
+  for (const id of collectCameraProfileIds(plan)) {
+    const profile = getCameraProfile(id, storedProfiles);
+    if (!profile) continue;
+    const snapshot: CameraProfileSnapshot = {
+      id: profile.id,
+      slug: profile.slug,
+      definition: profile as unknown as CameraProfileSnapshot["definition"],
+    };
+    const index = snapshots.findIndex((entry) => entry.id === profile.id || entry.slug === profile.slug);
+    if (index >= 0) snapshots[index] = snapshot;
+    else snapshots.push(snapshot);
+  }
+  return snapshots.length > 0 ? { ...plan, cameraProfileSnapshots: snapshots } : plan;
+}
+
+export function parseCameraProfileSnapshot(snapshot: CameraProfileSnapshot): CameraProfile | undefined {
+  const parsed = CameraProfileSchema.safeParse(snapshot.definition);
+  if (!parsed.success) return undefined;
+  return { ...parsed.data, id: snapshot.id, slug: snapshot.slug };
+}
+
+/** Resolve a profile from the plan snapshot first, then built-ins and stored profiles. */
+export function getCameraProfileFromPlan(
+  plan: Pick<VideoEditPlan, "cameraProfileSnapshots">,
+  idOrSlug: string,
+  storedProfiles: CameraProfile[] = []
+): CameraProfile | undefined {
+  const snapshot = plan.cameraProfileSnapshots?.find(
+    (entry) => entry.id === idOrSlug || entry.slug === idOrSlug
+  );
+  if (snapshot) {
+    const parsed = parseCameraProfileSnapshot(snapshot);
+    if (parsed) return parsed;
+  }
+  return getCameraProfile(idOrSlug, storedProfiles);
+}
+
+const GRADE_KEY_RANGES: Record<GradeScalarKey, { min: number; max: number; symmetric: boolean }> = {
+  exposure: { min: -2, max: 2, symmetric: true },
+  contrast: { min: 0.5, max: 2, symmetric: false },
+  saturation: { min: 0, max: 2, symmetric: false },
+  temperature: { min: -1, max: 1, symmetric: true },
+  tint: { min: -1, max: 1, symmetric: true },
+  highlights: { min: -1, max: 1, symmetric: true },
+  shadows: { min: -1, max: 1, symmetric: true },
+  vignette: { min: 0, max: 1, symmetric: false },
+  whites: { min: -1, max: 1, symmetric: true },
+  blacks: { min: -1, max: 1, symmetric: true },
+  vibrance: { min: -1, max: 1, symmetric: true },
+};
+
+/** Slider bounds for one grade control after applying the profile limits. */
+export function getCameraProfileGradeBounds(
+  profile: CameraProfile,
+  key: GradeScalarKey
+): { min: number; max: number } {
+  const range = GRADE_KEY_RANGES[key];
+  const limit = profile.limits?.[key];
+  if (limit === undefined) return { min: range.min, max: range.max };
+  if (key === "vignette") return { min: 0, max: Math.min(1, limit) };
+  if (range.symmetric) {
+    return { min: Math.max(range.min, -limit), max: Math.min(range.max, limit) };
+  }
+  return { min: Math.max(range.min, 1 - limit), max: Math.min(range.max, 1 + limit) };
+}
+
 function clampNumber(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -382,6 +480,10 @@ export interface ApplyCameraProfileOptions {
   applyOutput?: boolean;
   /** Resolved stored profiles when the id is not built in. */
   storedProfiles?: CameraProfile[];
+  /** Set the sequence-level cameraProfileId. Default true; false for a per-clip override. */
+  linkPlan?: boolean;
+  /** Fill sequence audio chain fields from the profile. Default true; false for a per-clip override. */
+  applyAudio?: boolean;
 }
 
 /**
@@ -412,7 +514,7 @@ export function applyCameraProfileToPlan(
   });
 
   const audioChain = { ...(plan.audioChain ?? {}) };
-  const audio = profile.audio;
+  const audio = options.applyAudio === false ? undefined : profile.audio;
   if (audio) {
     if (audio.gainTrimDb !== undefined && audioChain.gainTrimDb === undefined) audioChain.gainTrimDb = audio.gainTrimDb;
     if (audio.highpassHz !== undefined && audioChain.highpassHz === undefined) audioChain.highpassHz = audio.highpassHz;
@@ -436,9 +538,10 @@ export function applyCameraProfileToPlan(
     ? audio.normalizeLoudness
     : plan.normalizeLoudness;
 
+  const linkPlan = options.linkPlan !== false;
   return {
     ...plan,
-    cameraProfileId: profile.id,
+    ...(linkPlan ? { cameraProfileId: profile.id } : {}),
     segments,
     ...(codec !== undefined ? { codec } : {}),
     ...(hasAudioChain ? { audioChain } : {}),

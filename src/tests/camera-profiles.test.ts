@@ -5,9 +5,12 @@ import {
   applyCameraProfileToPlan,
   buildCameraProfilePromptBlock,
   buildProfileGrade,
+  captureCameraProfileSnapshots,
   clampGradeToProfileLimits,
   enforceCameraProfileAiRules,
   getCameraProfile,
+  getCameraProfileFromPlan,
+  getCameraProfileGradeBounds,
   parseStoredCameraProfile,
 } from "@/lib/camera-profiles";
 import {
@@ -20,7 +23,9 @@ import {
   VideoEditGradeSchema,
   buildFfmpegArgs,
   buildSegmentLookFilters,
+  parseVideoColorProbe,
   resolveVideoEditEncodeArgs,
+  resolveVideoEditHdrPolicy,
   validateVideoEditPlan,
 } from "@/lib/video-edit-plan";
 import { getLogConversionCurvePoints } from "@/lib/video-log-conversion";
@@ -370,6 +375,129 @@ describe("camera profiles", () => {
     expect(unlocked.segments[0]?.grade?.exposure).toBe(1.5);
     expect(unlocked.segments[0]?.effect).toBe("none");
     expect(unlocked.segments[1]?.effect).toBe("vintage");
+  });
+
+  it("applies a per-clip profile override without changing the sequence profile, codec or audio", () => {
+    const plan = {
+      ...basePlan,
+      audioChain: { humHz: "60" as const },
+    };
+    const applied = applyCameraProfileToPlan(plan, "sony-fx3-slog3", {
+      segmentIndexes: [1],
+      linkPlan: false,
+      applyAudio: false,
+      applyOutput: false,
+    });
+    expect(applied.cameraProfileId).toBeUndefined();
+    expect(applied.segments[0]?.cameraProfileId).toBeUndefined();
+    expect(applied.segments[0]?.grade).toBeUndefined();
+    expect(applied.segments[1]?.cameraProfileId).toBe("sony-fx3-slog3");
+    expect(applied.segments[1]?.grade?.logConversion?.fromLogMode).toBe("slog3");
+    expect(applied.codec).toBeUndefined();
+    expect(applied.audioChain?.humHz).toBe("60");
+    expect(applied.audioChain?.highpassHz).toBeUndefined();
+    expect(applied.audioChain?.deEsser).toBeUndefined();
+  });
+
+  it("reports slider bounds from the profile limits", () => {
+    const profile = getCameraProfile("phone-8bit-natural")!;
+    expect(getCameraProfileGradeBounds(profile, "exposure")).toEqual({ min: -0.8, max: 0.8 });
+    expect(getCameraProfileGradeBounds(profile, "saturation")).toEqual({ min: 0.5, max: 1.5 });
+    expect(getCameraProfileGradeBounds(profile, "vignette")).toEqual({ min: 0, max: 0.15 });
+    expect(getCameraProfileGradeBounds(profile, "contrast")).toEqual({ min: 0.5, max: 2 });
+  });
+
+  it("freezes profile snapshots on the plan and resolves them before edited live profiles", () => {
+    const original = {
+      ...getCameraProfile("sony-fx3-slog3")!,
+      id: "studio-snapshot",
+      slug: "studio-snapshot",
+      name: "Studio Original",
+      isBuiltIn: false,
+    };
+    const applied = applyCameraProfileToPlan(basePlan, original.id, { storedProfiles: [original] });
+    const captured = captureCameraProfileSnapshots(applied, [original]);
+    expect(captured.cameraProfileSnapshots).toHaveLength(1);
+    expect(captured.cameraProfileSnapshots?.[0]?.id).toBe(original.id);
+
+    const edited = {
+      ...original,
+      name: "Studio Edited",
+      grade: { ...original.grade, base: { ...original.grade.base, saturation: 1.6 } },
+    };
+    const frozen = getCameraProfileFromPlan(captured, original.id, [edited]);
+    expect(frozen?.name).toBe("Studio Original");
+    expect(frozen?.grade.base?.saturation).toBe(original.grade.base?.saturation);
+    expect(getCameraProfileFromPlan(captured, original.id, [])?.name).toBe("Studio Original");
+    expect(validateVideoEditPlan(captured, [4, 4], { hasMusicTrack: true }).cameraProfileSnapshots?.[0]?.slug).toBe(original.slug);
+  });
+
+  it("parses HDR colour tags from the FFmpeg probe banner", () => {
+    const hlg = parseVideoColorProbe(
+      "Stream #0:0: Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67), 3840x2160 [SAR 1:1 DAR 16:9], 30 fps"
+    );
+    expect(hlg).toMatchObject({
+      pixelFormat: "yuv420p10le",
+      bitDepth: 10,
+      colorTransfer: "arib-std-b67",
+      colorPrimaries: "bt2020",
+      colorMatrix: "bt2020nc",
+      colorRange: "tv",
+      hdrMode: "hlg",
+    });
+    const pq = parseVideoColorProbe(
+      "Stream #0:0: Video: prores (HQ), yuv422p10le(tv, bt2020nc/bt2020/smpte2084), 3840x2160, 25 fps"
+    );
+    expect(pq.hdrMode).toBe("pq");
+    expect(pq.colorTransfer).toBe("smpte2084");
+    const sdr = parseVideoColorProbe(
+      "Stream #0:0: Video: h264 (High), yuv420p(tv, bt709, progressive), 1920x1080, 30 fps"
+    );
+    expect(sdr).toMatchObject({ pixelFormat: "yuv420p", bitDepth: 8, colorTransfer: "bt709", hdrMode: "sdr" });
+  });
+
+  it("tone maps HDR sources to SDR and tags HDR pass-through output", () => {
+    const hdrProfile = {
+      ...getCameraProfile("drone-hlg-10bit")!,
+      output: {
+        ...getCameraProfile("drone-hlg-10bit")!.output!,
+        hdr: "hlg" as const,
+        pixFmt: "yuv420p10le",
+      },
+    };
+    const pass = resolveVideoEditHdrPolicy(hdrProfile, ["hlg", "hlg"]);
+    expect(pass.outputHdr).toBe("hlg");
+    expect(pass.toneMapSources).toEqual([false, false]);
+
+    const mismatch = resolveVideoEditHdrPolicy(hdrProfile, ["sdr", "hlg"]);
+    expect(mismatch.outputHdr).toBe("sdr");
+    expect(mismatch.toneMapSources).toEqual([false, true]);
+    expect(mismatch.warnings.join(" ")).toContain("needs HDR sources");
+
+    const appliedHdr = applyCameraProfileToPlan(basePlan, hdrProfile.id);
+    const passArgs = buildFfmpegArgs(appliedHdr, ["/tmp/a.mp4", "/tmp/b.mp4"], [false, false], "/tmp/out.mp4", {
+      cameraProfile: hdrProfile,
+      sourceHdr: ["hlg", "hlg"],
+    });
+    expect(passArgs[passArgs.indexOf("-color_trc") + 1]).toBe("arib-std-b67");
+    expect(passArgs[passArgs.indexOf("-pix_fmt") + 1]).toBe("yuv420p10le");
+    const passGraph = passArgs[passArgs.indexOf("-filter_complex") + 1]!;
+    expect(passGraph).toContain("format=yuv420p10le[v0]");
+    expect(passGraph).not.toContain("tonemap=hable");
+
+    const sdrProfile = getCameraProfile("drone-hlg-10bit")!;
+    const appliedSdr = applyCameraProfileToPlan(basePlan, sdrProfile.id);
+    const toneArgs = buildFfmpegArgs(appliedSdr, ["/tmp/a.mp4", "/tmp/b.mp4"], [false, false], "/tmp/out.mp4", {
+      cameraProfile: sdrProfile,
+      sourceHdr: ["hlg", "pq"],
+    });
+    const toneGraph = toneArgs[toneArgs.indexOf("-filter_complex") + 1]!;
+    expect(toneGraph).toContain("zscale=t=linear:npl=100,format=gbrpf32le,tonemap=hable,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,");
+    expect(toneArgs).not.toContain("-color_trc");
+
+    const sdrSource = resolveVideoEditEncodeArgs({}, hdrProfile, ["sdr"]);
+    expect(sdrSource.containerArgs).not.toContain("-color_trc");
+    expect(sdrSource.warnings.join(" ")).toContain("needs HDR sources");
   });
 
   it("passes the profile encode settings and LUT paths through buildFfmpegArgs", () => {

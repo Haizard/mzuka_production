@@ -117,6 +117,36 @@ describe("video edit commands", () => {
     expect(run("plan.style", { style: "cinematic" }).style).toBe("cinematic");
   });
 
+  it("keeps curves, detail, LUT, log conversion, secondary and wheels in grade patches", () => {
+    const gradePatch = {
+      exposure: 0.4,
+      curves: { master: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
+      detail: { denoise: { temporal: 1, spatial: 1, method: "hqdn3d" as const }, sharpen: { amount: 0.4, radius: 3, threshold: 2 } },
+      lut: { id: "phone-natural-look", intensity: 0.5 },
+      logConversion: { fromLogMode: "slog3" as const, exposureOffset: 0.1, lutId: "sony-slog3-to-rec709" },
+      secondary: { colors: ["r" as const], hue: 10, saturation: 0.2, intensity: 0.1 },
+      wheels: {
+        shadows: { r: 0.1, g: 0, b: 0 },
+        midtones: { r: 0, g: 0.1, b: 0 },
+        highlights: { r: 0, g: 0, b: 0.1 },
+      },
+    };
+    const graded = applyVideoEditCommand(base, "segment.grade", { index: 0, grade: gradePatch }, context);
+    expect(graded.segments[0]?.grade).toMatchObject(gradePatch);
+
+    const patched = applyVideoEditCommand(graded, "segment.grade", { index: 0, grade: { contrast: 1.2 } }, context);
+    expect(patched.segments[0]?.grade?.contrast).toBe(1.2);
+    expect(patched.segments[0]?.grade?.curves?.master).toHaveLength(2);
+    expect(patched.segments[0]?.grade?.detail?.sharpen?.amount).toBe(0.4);
+    expect(patched.segments[0]?.grade?.lut?.id).toBe("phone-natural-look");
+    expect(patched.segments[0]?.grade?.logConversion?.lutId).toBe("sony-slog3-to-rec709");
+    expect(patched.segments[0]?.grade?.secondary?.colors).toEqual(["r"]);
+    expect(patched.segments[0]?.grade?.wheels?.shadows.r).toBe(0.1);
+
+    const updated = applyVideoEditCommand(base, "segment.update", { index: 0, grade: gradePatch }, context);
+    expect(updated.segments[0]?.grade).toMatchObject(gradePatch);
+  });
+
   it("adds titles, plates, markers and an export range", () => {
     const titled = run("overlay.add", {
       text: "Chapter one",
