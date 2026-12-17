@@ -35,6 +35,14 @@ import {
   validateVideoEditPlan,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import {
+  buildCameraProfilePromptBlock,
+  enforceCameraProfileAiRules,
+  getCameraProfile,
+  parseStoredCameraProfile,
+  type CameraProfile,
+} from "@/lib/camera-profiles";
+import { getCameraLutPaths } from "@/lib/camera-luts";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { isLocalWhisperAvailable, isWhisperEnabled, transcribeVideoSourcesWithWhisper } from "@/lib/video-whisper";
@@ -1191,6 +1199,31 @@ function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
   plan.summary = `${typeof plan.summary === "string" ? plan.summary.trim() : "AI styling and audio adjustments applied."} Full source duration preserved; no source footage was removed.`.trim();
 }
 
+async function loadCameraProfile(profileIdOrSlug: string | undefined): Promise<CameraProfile | undefined> {
+  if (!profileIdOrSlug) return undefined;
+  const builtIn = getCameraProfile(profileIdOrSlug);
+  if (builtIn) return builtIn;
+  try {
+    const row = await prisma.cameraProfile.findFirst({
+      where: { OR: [{ id: profileIdOrSlug }, { slug: profileIdOrSlug }], isActive: true },
+    });
+    if (!row) return undefined;
+    const parsed = parseStoredCameraProfile(row);
+    if (!parsed) {
+      console.warn(`[video-edit-worker] Camera profile ${row.id} has an invalid definition.`);
+      return undefined;
+    }
+    return parsed;
+  } catch (error) {
+    console.warn(`[video-edit-worker] Could not load camera profile ${profileIdOrSlug}:`, error);
+    return undefined;
+  }
+}
+
+function profileIdForPlan(plan: Pick<VideoEditPlan, "cameraProfileId" | "segments">): string | undefined {
+  return plan.cameraProfileId ?? plan.segments.find((segment) => segment.cameraProfileId)?.cameraProfileId;
+}
+
 async function generatePlan(
   prompt: string,
   durations: number[],
@@ -1199,7 +1232,9 @@ async function generatePlan(
   visualAnalysis?: unknown,
   transcript?: import("@/lib/video-transcript").VideoTranscript,
   preserveFullSource = false,
+  cameraProfile?: CameraProfile,
 ) {
+  const cameraProfileRules = cameraProfile ? buildCameraProfilePromptBlock(cameraProfile) : undefined;
   const systemPrompt = [
       "You create a concise, executable video edit plan.",
       VIDEO_EDIT_PRODUCTION_SKILL,
@@ -1208,6 +1243,7 @@ async function generatePlan(
         : "Apply professional editing principles: hook in the first 1-2 seconds for short-form; cut on action; prefer hard cuts; vary shot size on every cut; use dissolves only for real time/place transitions; keep pace consistent; never pad.",
       "For social media vertical video default to 9:16 at 1080x1920, fill framing, subject eyeline in the upper third, and keep text inside the safe zone (avoid top/bottom 15%).",
       "Colour: normalise exposure and white balance, then apply one consistent cinematic look; keep skin tones natural; protect highlights; keep saturation modest (compression punishes over-saturation).",
+      ...(cameraProfileRules ? [cameraProfileRules] : []),
       "Audio: keep original audio by default; normalise loudness; duck music under speech by about -15 to -20 dB; combine music plus voice-over plus sound effects when possible.",
       "Motion: use one intentional camera move per shot (slow push-in, pan, or track); keep it subtle (scale 1.05-1.15) unless asked for a dramatic move.",
       "Always include a summary field explaining the choices you made for light, sound, colour and camera.",
@@ -1243,6 +1279,7 @@ async function generatePlan(
         durationSeconds: Number(duration.toFixed(3)),
       })),
       hasMusicTrack,
+      ...(cameraProfileRules ? { cameraProfileRules } : {}),
       ...(previousPlan ? { currentPlan: previousPlan } : {}),
       ...(visualAnalysis ? { visualAnalysis } : {}),
       ...(transcript ? { wordLevelTranscript: buildPlannerTranscriptContext(transcript, prompt) } : {}),
@@ -1272,7 +1309,14 @@ async function generatePlan(
       if (preserveFullSource) preserveFullSourcePlan(extracted, durations);
 
       try {
-        const plan = validateVideoEditPlan(extracted, durations, { hasMusicTrack });
+        let plan = validateVideoEditPlan(extracted, durations, { hasMusicTrack });
+        if (cameraProfile) {
+          plan = enforceCameraProfileAiRules(plan, cameraProfile);
+          if (!plan.codec && cameraProfile.output?.codec) {
+            plan = { ...plan, codec: cameraProfile.output.codec };
+          }
+          plan = validateVideoEditPlan(plan, durations, { hasMusicTrack });
+        }
         if (!plan.summary) {
           plan.summary = buildPlanSummary(plan);
         }
@@ -1533,8 +1577,13 @@ async function processClaimedJob(jobId: string) {
     }
 
     let plan;
+    let cameraProfile: CameraProfile | undefined;
     if (job.plan) {
       plan = validateVideoEditPlan(job.plan, clipDurations, { hasMusicTrack });
+      cameraProfile = await loadCameraProfile(profileIdForPlan(plan));
+      if (cameraProfile?.output?.codec && !plan.codec) {
+        plan = { ...plan, codec: cameraProfile.output.codec };
+      }
       if (!plan.summary) plan.summary = buildPlanSummary(plan);
     } else if (job.planningMode === "MANUAL") {
       plan = createManualVideoEditPlan(clipDurations);
@@ -1552,6 +1601,7 @@ async function processClaimedJob(jobId: string) {
       const previousPlan = job.revisionContext
         ? validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack })
         : undefined;
+      cameraProfile = await loadCameraProfile(previousPlan ? profileIdForPlan(previousPlan) : undefined);
       plan = await generatePlan(
         job.prompt,
         clipDurations,
@@ -1560,7 +1610,11 @@ async function processClaimedJob(jobId: string) {
         visualAnalysis,
         transcript,
         brain.preserveSourceDuration,
+        cameraProfile,
       );
+      if (cameraProfile?.output?.codec && !plan.codec) {
+        plan = { ...plan, codec: cameraProfile.output.codec };
+      }
       await updateProcessingJob(job.id, {
         progress: 45,
         plan,
@@ -1681,6 +1735,7 @@ async function processClaimedJob(jobId: string) {
 
     const renderDuration = getVideoEditExportDuration(plan);
     const outputExtension = getVideoEditOutputExtension(plan);
+    const lutPaths = getCameraLutPaths();
     const cacheKey = computeVideoEditCacheKey({
       plan,
       sources: orderedAssets.map((asset) => ({
@@ -1702,7 +1757,7 @@ async function processClaimedJob(jobId: string) {
             inputPaths,
             mediaInfo.map((item) => item.hasAudio),
             outputPath,
-            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath }
+            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths }
           ),
           {
             timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),

@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "scripts/generate-camera-luts.mjs",
+  "luts": [
+    {
+      "id": "sony-slog3-to-rec709",
+      "title": "Sony S-Log3 to Rec.709 (built-in approximation)",
+      "camera": "Sony FX3",
+      "logMode": "slog3",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "sony-slog3-to-rec709.cube",
+      "sha256": "c35ae16b8b2462359e2e5ad6eef89d2defcccd9112cb36348a56df7478d96938",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "dji-hlg-to-rec709",
+      "title": "DJI HLG to Rec.709 (built-in approximation)",
+      "camera": "DJI drone",
+      "logMode": "hlg",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "dji-hlg-to-rec709.cube",
+      "sha256": "c0482b6291ac632eb3429770f93d54e5dc96eeae09f8035d007292a4479ed9f6",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "panasonic-vlog-to-rec709",
+      "title": "Panasonic V-Log to Rec.709 (built-in approximation)",
+      "camera": "Panasonic",
+      "logMode": "vlog",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "panasonic-vlog-to-rec709.cube",
+      "sha256": "669bfba636cac545477c0d3776ea2658368030eec00f59c04741813ca5fad669",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "canon-clog3-to-rec709",
+      "title": "Canon C-Log3 to Rec.709 (built-in approximation)",
+      "camera": "Canon",
+      "logMode": "clog3",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "canon-clog3-to-rec709.cube",
+      "sha256": "a698726af185131e6e0dc6bd5cbb8c6b099270b1ac65e62d3cb8d2cb4a2057dc",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "fujifilm-flog2-to-rec709",
+      "title": "Fujifilm F-Log2 to Rec.709 (built-in approximation)",
+      "camera": "Fujifilm",
+      "logMode": "flog2",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "fujifilm-flog2-to-rec709.cube",
+      "sha256": "590d11088d6a7a19e96d7b914bb90f0860f3ba2b6dd0072e97cff0dab1e1684b",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "dji-dlog-to-rec709",
+      "title": "DJI D-Log to Rec.709 (built-in approximation)",
+      "camera": "DJI",
+      "logMode": "dlog",
+      "gamut": "rec709",
+      "kind": "log_conversion",
+      "file": "dji-dlog-to-rec709.cube",
+      "sha256": "bd15852ca22d7b6fd655d9b61e4848e82c748c0331f5e0d9257d1c8bdef94616",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    },
+    {
+      "id": "phone-natural-look",
+      "title": "Phone natural contrast look (built-in approximation)",
+      "camera": "Phone",
+      "logMode": "rec709",
+      "gamut": "rec709",
+      "kind": "look",
+      "file": "phone-natural-look.cube",
+      "sha256": "99a714c6867c238b650064691a3b0180f951be8d8029529e63891d25c35cc742",
+      "license": "Project-generated approximation; replace with a licensed LUT for production colour accuracy."
+    }
+  ]
+}

@@ -62,6 +62,8 @@ import { SourceStoryboard } from "./source-storyboard";
 import { searchVideoAnalysis, summarizeVideoCoverage } from "@/lib/video-analysis-tools";
 import { buildVideoStoryDeliverablePrompt, VIDEO_STORY_DELIVERABLES } from "@/lib/video-story-deliverables";
 import { applyVideoStylePreset, VIDEO_STYLE_PRESETS, type VideoStylePresetId } from "@/lib/video-style-presets";
+import { applyCameraProfileToPlan, BUILT_IN_CAMERA_PROFILES, type CameraProfile } from "@/lib/camera-profiles";
+import { CameraProfileManager } from "./camera-profile-manager";
 import { VideoScopes } from "./video-scopes";
 import { TimelineOverview } from "./timeline-overview";
 import {
@@ -168,6 +170,8 @@ interface VideoEditWorkspace {
   jobs: VideoEditJobSummary[];
   generatedShots: VideoGenerationJobSummary[];
   presets: VideoEditorPresetSummary[];
+  cameraProfiles: CameraProfile[];
+  cameraProfileStorageAvailable: boolean;
 }
 
 interface VideoEditorPresetSummary {
@@ -254,6 +258,7 @@ interface EditPlan {
   transition: VideoEditTransition;
   transitionDurationSeconds: number;
   codec?: VideoEditCodec;
+  cameraProfileId?: string;
   exportRange?: { startSeconds: number; endSeconds: number };
   masterVolume?: number;
   normalizeLoudness?: boolean;
@@ -265,12 +270,16 @@ interface EditPlan {
   }>;
   captionStyle?: VideoEditCaptionStyle;
   audioChain?: {
+    gainTrimDb?: number;
     highpassHz?: number;
     lowpassHz?: number;
+    humHz?: "50" | "60" | "none";
     eq?: Array<{ frequency: number; gain: number; width?: number }>;
     compressor?: boolean;
     limiter?: boolean;
+    deEsser?: boolean;
     denoise?: boolean;
+    denoiseStrength?: number;
   };
   duckMusic?: boolean;
   duckAmountDb?: number;
@@ -282,6 +291,7 @@ interface EditPlan {
     volume: number;
     hardCutAfter: boolean;
     grade?: VideoEditGrade;
+    cameraProfileId?: string;
     effect?: VideoEditEffect;
     motion?: VideoEditMotion;
     keyframes?: VideoEditMotionKeyframe[];
@@ -516,6 +526,7 @@ export default function AdminVideoEditorPage() {
   const [generationPrompt, setGenerationPrompt] = useState("");
   const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
+  const [cameraProfileId, setCameraProfileId] = useState<string>(BUILT_IN_CAMERA_PROFILES[0]!.id);
   const [presetName, setPresetName] = useState("");
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
   const [isSavingPreset, setIsSavingPreset] = useState(false);
@@ -580,6 +591,14 @@ export default function AdminVideoEditorPage() {
   const programVideoRef = useRef<HTMLVideoElement>(null);
   const planHistoryRef = useRef<{ past: EditPlan[]; future: EditPlan[] }>({ past: [], future: [] });
   const lastSavedPlanRef = useRef<string | null>(null);
+  const storedCameraProfiles = workspace?.cameraProfiles ?? [];
+  const availableCameraProfiles = [...BUILT_IN_CAMERA_PROFILES, ...storedCameraProfiles];
+
+  useEffect(() => {
+    if (!availableCameraProfiles.some((profile) => profile.id === cameraProfileId)) {
+      setCameraProfileId(availableCameraProfiles[0]?.id ?? "");
+    }
+  }, [availableCameraProfiles, cameraProfileId]);
 
   useEffect(() => {
     try {
@@ -3609,6 +3628,64 @@ export default function AdminVideoEditorPage() {
                           </label>
                           <button type="button" onClick={() => updatePlanDraft((current) => current ? applyVideoStylePreset(current, stylePreset) : current)} className="rounded border border-violet-700 px-2.5 py-1.5 text-xs text-violet-200 hover:bg-violet-950/50">Apply treatment to draft</button>
                           <p className="text-[10px] text-zinc-500">Applies a consistent color look, transition, caption treatment, aspect ratio, and loudness target. All settings remain editable.</p>
+                        </div>
+                        <div className="space-y-2 rounded border border-sky-900/60 bg-sky-950/10 p-3 sm:col-span-2">
+                          <label className="block space-y-1 text-xs text-sky-200">
+                            <span>Camera profile</span>
+                            <select
+                              value={cameraProfileId}
+                              onChange={(event) => setCameraProfileId(event.target.value)}
+                              className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-white"
+                            >
+                              {availableCameraProfiles.map((profile) => (
+                                <option key={profile.id} value={profile.id}>
+                                  {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, cameraProfileId, { storedProfiles: storedCameraProfiles }) : current)}
+                              className="rounded border border-sky-700 px-2.5 py-1.5 text-xs text-sky-100 hover:bg-sky-950/50"
+                            >
+                              Apply camera profile to draft
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editedPlan.cameraProfileId}
+                              onClick={() => updatePlanDraft((current) => current ? {
+                                ...current,
+                                cameraProfileId: undefined,
+                                segments: current.segments.map((segment) => ({ ...segment, cameraProfileId: undefined })),
+                              } : current)}
+                              className="rounded border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 disabled:opacity-40"
+                            >
+                              Clear profile link
+                            </button>
+                            <span className="text-[10px] text-sky-200/80">
+                              {editedPlan.cameraProfileId
+                                ? `Active: ${availableCameraProfiles.find((profile) => profile.id === editedPlan.cameraProfileId)?.name ?? editedPlan.cameraProfileId}`
+                                : "No camera profile applied"}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-zinc-500">
+                            Sets log conversion, color, noise reduction, sharpening, camera-mic audio cleanup and output settings. A profile corrects color and noise; it cannot add detail that the source video does not have, or fix focus misses, heavy blur or clipped highlights.
+                          </p>
+                          <CameraProfileManager
+                            allProfiles={availableCameraProfiles}
+                            storedProfiles={storedCameraProfiles}
+                            selectedProfileId={cameraProfileId}
+                            storageAvailable={workspace?.cameraProfileStorageAvailable ?? false}
+                            onSelectProfile={setCameraProfileId}
+                            onProfilesChanged={loadWorkspace}
+                            onProfileDeleted={(profileId) => updatePlanDraft((current) => current ? {
+                              ...current,
+                              cameraProfileId: current.cameraProfileId === profileId ? undefined : current.cameraProfileId,
+                              segments: current.segments.map((segment) => segment.cameraProfileId === profileId ? { ...segment, cameraProfileId: undefined } : segment),
+                            } : current)}
+                          />
                         </div>
                         <label className="space-y-1 text-xs text-zinc-400">
                           <span>Export title</span>

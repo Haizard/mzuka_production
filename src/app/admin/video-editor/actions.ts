@@ -29,6 +29,18 @@ import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities"
 import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
 import { decidePlatformBrain } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
+import {
+  BUILT_IN_CAMERA_PROFILES,
+  CameraProfileAiSchema,
+  CameraProfileAudioSchema,
+  CameraProfileGradeSchema,
+  CameraProfileIdentitySchema,
+  CameraProfileLimitsSchema,
+  CameraProfileOutputSchema,
+  CameraProfileSchema,
+  parseStoredCameraProfile,
+  type CameraProfile,
+} from "@/lib/camera-profiles";
 
 const CreateJobSchema = z.object({
   galleryId: z.string().cuid(),
@@ -134,6 +146,76 @@ const CreateVideoEditorPresetSchema = z.object({
   settings: VideoEditorPresetSettingsSchema,
 });
 
+const CameraProfileWriteSchema = z.object({
+  id: z.string().trim().min(1).max(120).optional(),
+  slug: z.string().trim().toLowerCase().min(1).max(120)
+    .regex(/^[a-z0-9-]+$/, "Slug must use lowercase letters, numbers and dashes."),
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).optional(),
+  isActive: z.boolean().optional(),
+  identity: CameraProfileIdentitySchema,
+  grade: CameraProfileGradeSchema,
+  limits: CameraProfileLimitsSchema.optional(),
+  output: CameraProfileOutputSchema.optional(),
+  audio: CameraProfileAudioSchema.optional(),
+  ai: CameraProfileAiSchema.optional(),
+}).strict();
+
+function isBuiltInCameraProfileSlug(slug: string) {
+  return BUILT_IN_CAMERA_PROFILES.some((profile) => profile.slug === slug || profile.id === slug);
+}
+
+function buildStoredCameraProfileDefinition(
+  rowId: string,
+  data: z.infer<typeof CameraProfileWriteSchema>
+): CameraProfile {
+  const description = data.description?.trim() || undefined;
+  return CameraProfileSchema.parse({
+    id: rowId,
+    slug: data.slug,
+    name: data.name,
+    ...(description ? { description } : {}),
+    isBuiltIn: false,
+    schemaVersion: 1,
+    identity: data.identity,
+    grade: data.grade,
+    ...(data.limits ? { limits: data.limits } : {}),
+    ...(data.output ? { output: data.output } : {}),
+    ...(data.audio ? { audio: data.audio } : {}),
+    ...(data.ai ? { ai: data.ai } : {}),
+  });
+}
+
+function cameraProfileWriteError(error: unknown, fallback: string) {
+  if ((error as { code?: string })?.code === "P2002") {
+    return "A camera profile with this slug already exists.";
+  }
+  console.error("[video-editor] Camera profile action failed:", error);
+  const message = error instanceof Error ? error.message : "";
+  if (message.includes("CameraProfile") && (message.includes("does not exist") || message.includes("relation"))) {
+    return "Camera profile storage is not ready. Apply the camera_profiles migration first.";
+  }
+  return fallback;
+}
+
+async function loadStoredCameraProfiles() {
+  try {
+    const rows = await prisma.cameraProfile.findMany({
+      where: { isActive: true },
+      orderBy: { name: "asc" },
+      select: { id: true, slug: true, definition: true },
+    });
+    const profiles = rows.flatMap((row) => {
+      const profile = parseStoredCameraProfile(row);
+      return profile ? [profile] : [];
+    });
+    return { profiles, storageAvailable: true };
+  } catch (error) {
+    console.warn("[video-editor] Camera profile storage is unavailable. Check DATABASE_URL and apply the camera_profiles migration.", error instanceof Error ? error.message : error);
+    return { profiles: [] as CameraProfile[], storageAvailable: false };
+  }
+}
+
 async function isAiProviderConfigured() {
   return Boolean(await getGeminiApiKey()) || isOpenRouterConfigured();
 }
@@ -141,7 +223,7 @@ async function isAiProviderConfigured() {
 export async function getVideoEditWorkspaceAction() {
   const user = await requireAdminAccess("/admin/video-editor");
 
-  const [galleries, jobs, generatedShots, presets] = await Promise.all([
+  const [galleries, jobs, generatedShots, presets, cameraProfileStore] = await Promise.all([
     prisma.gallery.findMany({
       where: { mediaAssets: { some: { kind: "VIDEO" } } },
       select: {
@@ -190,6 +272,7 @@ export async function getVideoEditWorkspaceAction() {
       orderBy: { updatedAt: "desc" },
       select: { id: true, name: true, settings: true, updatedAt: true },
     }),
+    loadStoredCameraProfiles(),
   ]);
 
   return {
@@ -234,7 +317,155 @@ export async function getVideoEditWorkspaceAction() {
       settings: VideoEditorPresetSettingsSchema.parse(preset.settings),
       updatedAt: preset.updatedAt.toISOString(),
     })),
+    cameraProfiles: cameraProfileStore.profiles,
+    cameraProfileStorageAvailable: cameraProfileStore.storageAvailable,
   };
+}
+
+// ── Advanced camera profile CRUD ────────────────────────────────────────────
+
+export async function listCameraProfilesAction() {
+  await requireAdminAccess("/admin/video-editor");
+  const stored = await loadStoredCameraProfiles();
+  return {
+    success: true as const,
+    profiles: [...BUILT_IN_CAMERA_PROFILES, ...stored.profiles],
+    storedProfiles: stored.profiles,
+    storageAvailable: stored.storageAvailable,
+  };
+}
+
+export async function createCameraProfileAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = CameraProfileWriteSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid camera profile." };
+  }
+  if (isBuiltInCameraProfileSlug(parsed.data.slug)) {
+    return { success: false as const, error: "This slug is used by a built-in camera profile. Choose another slug." };
+  }
+  try {
+    const existing = await prisma.cameraProfile.findUnique({ where: { slug: parsed.data.slug }, select: { id: true } });
+    if (existing) return { success: false as const, error: "A camera profile with this slug already exists." };
+    const profileId = randomUUID();
+    const definition = buildStoredCameraProfileDefinition(profileId, parsed.data);
+    const description = definition.description ?? null;
+    const row = await prisma.$transaction(async (transaction) => {
+      const created = await transaction.cameraProfile.create({
+        data: {
+          id: profileId,
+          slug: definition.slug,
+          name: definition.name,
+          description,
+          isBuiltIn: false,
+          isActive: parsed.data.isActive ?? true,
+          schemaVersion: definition.schemaVersion,
+          definition: definition as unknown as Prisma.InputJsonValue,
+          createdById: user.id,
+        },
+        select: { id: true, slug: true, definition: true },
+      });
+      await transaction.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "VIDEO_EDITOR_CAMERA_PROFILE_CREATED",
+          entity: "CameraProfile",
+          entityId: created.id,
+          metadata: { slug: created.slug, name: definition.name },
+        },
+      });
+      return created;
+    });
+    const profile = parseStoredCameraProfile(row);
+    if (!profile) return { success: false as const, error: "The saved camera profile is invalid." };
+    return { success: true as const, profile };
+  } catch (error) {
+    return { success: false as const, error: cameraProfileWriteError(error, "Could not create the camera profile.") };
+  }
+}
+
+export async function updateCameraProfileAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = CameraProfileWriteSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid camera profile." };
+  }
+  if (!parsed.data.id) return { success: false as const, error: "Choose a camera profile to update." };
+  if (isBuiltInCameraProfileSlug(parsed.data.slug)) {
+    return { success: false as const, error: "This slug is used by a built-in camera profile. Choose another slug." };
+  }
+  try {
+    const existing = await prisma.cameraProfile.findUnique({
+      where: { id: parsed.data.id },
+      select: { id: true, isBuiltIn: true, isActive: true },
+    });
+    if (!existing) return { success: false as const, error: "Camera profile not found." };
+    if (existing.isBuiltIn) return { success: false as const, error: "Built-in camera profiles cannot be changed." };
+    const slugConflict = await prisma.cameraProfile.findUnique({ where: { slug: parsed.data.slug }, select: { id: true } });
+    if (slugConflict && slugConflict.id !== existing.id) {
+      return { success: false as const, error: "A camera profile with this slug already exists." };
+    }
+    const definition = buildStoredCameraProfileDefinition(existing.id, parsed.data);
+    const description = definition.description ?? null;
+    const row = await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.cameraProfile.update({
+        where: { id: existing.id },
+        data: {
+          slug: definition.slug,
+          name: definition.name,
+          description,
+          isActive: parsed.data.isActive ?? existing.isActive,
+          schemaVersion: definition.schemaVersion,
+          definition: definition as unknown as Prisma.InputJsonValue,
+        },
+        select: { id: true, slug: true, definition: true },
+      });
+      await transaction.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "VIDEO_EDITOR_CAMERA_PROFILE_UPDATED",
+          entity: "CameraProfile",
+          entityId: updated.id,
+          metadata: { slug: updated.slug, name: definition.name },
+        },
+      });
+      return updated;
+    });
+    const profile = parseStoredCameraProfile(row);
+    if (!profile) return { success: false as const, error: "The updated camera profile is invalid." };
+    return { success: true as const, profile };
+  } catch (error) {
+    return { success: false as const, error: cameraProfileWriteError(error, "Could not update the camera profile.") };
+  }
+}
+
+export async function deleteCameraProfileAction(profileIdInput: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.string().trim().min(1).max(120).safeParse(profileIdInput);
+  if (!parsed.success) return { success: false as const, error: "Invalid camera profile." };
+  try {
+    const existing = await prisma.cameraProfile.findUnique({
+      where: { id: parsed.data },
+      select: { id: true, isBuiltIn: true, name: true },
+    });
+    if (!existing) return { success: false as const, error: "Camera profile not found." };
+    if (existing.isBuiltIn) return { success: false as const, error: "Built-in camera profiles cannot be deleted." };
+    await prisma.$transaction(async (transaction) => {
+      await transaction.cameraProfile.delete({ where: { id: existing.id } });
+      await transaction.auditLog.create({
+        data: {
+          actorId: user.id,
+          action: "VIDEO_EDITOR_CAMERA_PROFILE_DELETED",
+          entity: "CameraProfile",
+          entityId: existing.id,
+          metadata: { name: existing.name },
+        },
+      });
+    });
+    return { success: true as const, id: existing.id };
+  } catch (error) {
+    return { success: false as const, error: cameraProfileWriteError(error, "Could not delete the camera profile.") };
+  }
 }
 
 export async function createVideoEditorPresetAction(input: unknown) {

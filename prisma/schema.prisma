@@ -272,6 +272,9 @@ enum AuditAction {
   AI_IMAGE_DELIVERY_SAFETY_UPDATED
   VIDEO_EDITOR_ADVANCED_REQUESTED
   VIDEO_EDITOR_TEMPLATE_CREATED
+  VIDEO_EDITOR_CAMERA_PROFILE_CREATED
+  VIDEO_EDITOR_CAMERA_PROFILE_UPDATED
+  VIDEO_EDITOR_CAMERA_PROFILE_DELETED
   AI_FILM_SCRIPT_IMPORTED
   AI_FILM_COMMENT_CREATED
   AI_FILM_VOICE_RECORD_UPDATED
@@ -819,6 +822,25 @@ model VideoEditorTemplate {
   createdBy   User     @relation("VideoEditorTemplateCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
   @@index([createdById, updatedAt])
+}
+
+/// Advanced camera profile. Built-in profiles live in src/lib/camera-profiles.ts;
+/// this table stores studio-created copies. `definition` is validated by
+/// CameraProfileSchema (see docs/camera-profile-spec.md).
+model CameraProfile {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  description   String?  @db.Text
+  isBuiltIn     Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  schemaVersion Int      @default(1)
+  definition    Json
+  createdById   String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isBuiltIn, isActive])
 }
 
 model VideoGenerationJob {

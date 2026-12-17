@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { VIDEO_LOG_MODES, getLogConversionCurvePoints } from "@/lib/video-log-conversion";
 
 export const MAX_VIDEO_EDIT_DURATION_SECONDS = 60 * 60;
 
@@ -580,6 +581,144 @@ export function getVideoEditOutputMimeType(plan: { codec?: VideoEditCodec }): st
   return VIDEO_EDIT_CODEC_OUTPUT[plan.codec ?? "h264"].mimeType;
 }
 
+/** Structural subset of a camera profile that affects the encode. */
+export interface VideoEditEncodeProfile {
+  identity?: { colorGamut?: "rec709" | "dci_p3" | "rec2020" };
+  output?: {
+    codec?: VideoEditCodec;
+    crf?: number;
+    bitrateMbps?: number;
+    pixFmt?: string;
+    encodePreset?: string;
+    hdr?: "sdr" | "hlg" | "pq";
+    hdrMasteringDisplay?: string;
+    audioBitrateKbps?: number;
+  };
+}
+
+export interface VideoEditEncodeResolution {
+  codec: VideoEditCodec;
+  extension: string;
+  mimeType: string;
+  videoArgs: string[];
+  audioArgs: string[];
+  containerArgs: string[];
+  warnings: string[];
+}
+
+const CODEC_CRF_RANGES: Partial<Record<VideoEditCodec, [number, number]>> = {
+  h264: [16, 28],
+  hevc: [18, 32],
+  vp9: [16, 38],
+};
+
+const LEGAL_PIX_FMTS: Record<VideoEditCodec, readonly string[]> = {
+  h264: ["yuv420p", "yuv422p"],
+  hevc: ["yuv420p", "yuv422p", "yuv420p10le", "yuv422p10le", "yuv444p10le"],
+  prores: ["yuv422p10le", "yuv420p10le", "yuv444p10le"],
+  dnxhr: ["yuv422p", "yuv422p10le", "yuv444p10le"],
+  mjpeg: ["yuvj420p"],
+  vp9: ["yuv420p", "yuv422p", "yuv420p10le"],
+  h264_vt: ["yuv420p"],
+  hevc_vt: ["yuv420p", "yuv420p10le"],
+};
+
+function replaceOptionValue(args: string[], flag: string, value: string): boolean {
+  const index = args.indexOf(flag);
+  if (index === -1 || index + 1 >= args.length) return false;
+  args[index + 1] = value;
+  return true;
+}
+
+/**
+ * Resolve the encoder arguments for a plan. Without a profile this returns the
+ * exact codec table entry, so existing plans encode the same way. With a
+ * profile, CRF/bitrate/preset/pixel format/audio bitrate/HDR tags are applied
+ * within the legal range for the chosen codec. A plan codec that differs from
+ * the profile codec wins and skips the profile overrides.
+ */
+export function resolveVideoEditEncodeArgs(
+  plan: Pick<VideoEditPlan, "codec">,
+  profile?: VideoEditEncodeProfile
+): VideoEditEncodeResolution {
+  const codec = plan.codec ?? profile?.output?.codec ?? "h264";
+  const base = VIDEO_EDIT_CODEC_OUTPUT[codec];
+  const resolution: VideoEditEncodeResolution = {
+    codec,
+    extension: base.extension,
+    mimeType: base.mimeType,
+    videoArgs: [...base.videoArgs],
+    audioArgs: [...base.audioArgs],
+    containerArgs: [...base.containerArgs],
+    warnings: [],
+  };
+  const output = profile?.output;
+  if (!output) return resolution;
+  if (plan.codec !== undefined && output.codec !== undefined && plan.codec !== output.codec) {
+    resolution.warnings.push(`Plan codec ${plan.codec} overrides profile codec ${output.codec}; profile encode settings were skipped.`);
+    return resolution;
+  }
+
+  if (output.pixFmt !== undefined) {
+    if (LEGAL_PIX_FMTS[codec].includes(output.pixFmt)) {
+      replaceOptionValue(resolution.videoArgs, "-pix_fmt", output.pixFmt);
+    } else {
+      resolution.warnings.push(`Pixel format ${output.pixFmt} is not legal for ${codec}; the default was kept.`);
+    }
+  }
+
+  if (output.encodePreset !== undefined && ["h264", "hevc"].includes(codec)) {
+    replaceOptionValue(resolution.videoArgs, "-preset", output.encodePreset);
+  }
+
+  const useBitrate = output.bitrateMbps !== undefined && output.crf === undefined;
+  if (useBitrate) {
+    const bitrate = `${output.bitrateMbps}M`;
+    if (!replaceOptionValue(resolution.videoArgs, "-b:v", bitrate)) {
+      const crfIndex = resolution.videoArgs.indexOf("-crf");
+      if (crfIndex !== -1 && crfIndex + 1 < resolution.videoArgs.length) {
+        resolution.videoArgs.splice(crfIndex, 2, "-b:v", bitrate);
+      }
+    }
+    const crfIndex = resolution.videoArgs.indexOf("-crf");
+    if (crfIndex !== -1) resolution.videoArgs.splice(crfIndex, 2);
+    const zeroBitrateIndex = resolution.videoArgs.indexOf("-b:v");
+    if (zeroBitrateIndex !== -1 && resolution.videoArgs[zeroBitrateIndex + 1] === "0") {
+      resolution.videoArgs.splice(zeroBitrateIndex, 2);
+    }
+  } else if (output.crf !== undefined) {
+    const range = CODEC_CRF_RANGES[codec];
+    if (!range) {
+      resolution.warnings.push(`CRF is not supported for ${codec}; the profile CRF was ignored.`);
+    } else {
+      const clamped = Math.max(range[0], Math.min(range[1], output.crf));
+      if (clamped !== output.crf) {
+        resolution.warnings.push(`Profile CRF ${output.crf} was clamped to ${clamped} for ${codec}.`);
+      }
+      if (!replaceOptionValue(resolution.videoArgs, "-crf", String(clamped))) {
+        resolution.videoArgs.push("-crf", String(clamped));
+      }
+    }
+  }
+
+  if (output.audioBitrateKbps !== undefined) {
+    replaceOptionValue(resolution.audioArgs, "-b:a", `${output.audioBitrateKbps}k`);
+  }
+
+  if (output.hdr === "hlg" || output.hdr === "pq") {
+    resolution.containerArgs.push(
+      "-color_primaries", "bt2020",
+      "-color_trc", output.hdr === "hlg" ? "arib-std-b67" : "smpte2084",
+      "-colorspace", "bt2020nc",
+      "-color_range", "tv"
+    );
+    if (output.hdrMasteringDisplay) {
+      resolution.containerArgs.push("-master-display", output.hdrMasteringDisplay);
+    }
+  }
+  return resolution;
+}
+
 export const VIDEO_EDIT_BLEND_MODES = [
   "normal",
   "screen",
@@ -777,6 +916,13 @@ export function hasVideoEditMotion(motion: VideoEditMotion | undefined | null): 
     motion.opacity < 1 - 1e-6;
 }
 
+const VideoEditCurveChannelSchema = z.array(z.object({
+  x: z.number().finite().min(0).max(1),
+  y: z.number().finite().min(0).max(1),
+}).strict()).min(2).max(12);
+
+export const VIDEO_EDIT_DENOISE_METHODS = ["hqdn3d", "nlmeans"] as const;
+
 export const VideoEditGradeSchema = z.object({
   exposure: z.number().finite().min(-2).max(2).default(0),
   contrast: z.number().finite().min(0.5).max(2).default(1),
@@ -798,6 +944,39 @@ export const VideoEditGradeSchema = z.object({
     x: z.number().finite().min(0).max(1),
     y: z.number().finite().min(0).max(1),
   }).strict()).min(2).max(12).optional(),
+  /** Per-channel curves. `master` replaces `curvePoints` when both are set. */
+  curves: z.object({
+    master: VideoEditCurveChannelSchema.optional(),
+    red: VideoEditCurveChannelSchema.optional(),
+    green: VideoEditCurveChannelSchema.optional(),
+    blue: VideoEditCurveChannelSchema.optional(),
+  }).strict().optional(),
+  /** Camera log/flat conversion. Runs before every other grade filter. */
+  logConversion: z.object({
+    fromLogMode: z.enum(VIDEO_LOG_MODES),
+    exposureOffset: z.number().finite().min(-2).max(2).default(0),
+    lutId: z.string().trim().min(1).max(120).optional(),
+  }).strict().optional(),
+  /** Numeric detail controls. Absent fields emit no filter. */
+  detail: z.object({
+    denoise: z.object({
+      temporal: z.number().finite().min(0).max(6).optional(),
+      spatial: z.number().finite().min(0).max(6).optional(),
+      method: z.enum(VIDEO_EDIT_DENOISE_METHODS).optional(),
+    }).strict().optional(),
+    sharpen: z.object({
+      amount: z.number().finite().min(0).max(2).optional(),
+      radius: z.number().finite().min(1).max(9).optional(),
+      threshold: z.number().finite().min(0).max(8).optional(),
+    }).strict().optional(),
+    clarity: z.number().finite().min(-1).max(1).optional(),
+    dehaze: z.number().finite().min(0).max(1).optional(),
+  }).strict().optional(),
+  /** Look LUT. Intensity is baked into the LUT file server-side. */
+  lut: z.object({
+    id: z.string().trim().min(1).max(120),
+    intensity: z.number().finite().min(0).max(1).default(1),
+  }).strict().optional(),
   /**
    * HSL secondary: adjust one colour family without touching the rest. A real
    * qualifier mask needs a per-pixel keyer; ffmpeg's `huesaturation` filter
@@ -889,15 +1068,35 @@ export function buildSegmentOpacityFilter(
   );
 }
 
-export function buildSegmentLookFilters(segment: {
-  grade?: VideoEditGrade;
-  effect?: VideoEditEffect;
-  effectIntensity?: number;
-}): string {
+export function buildSegmentLookFilters(
+  segment: {
+    grade?: VideoEditGrade;
+    effect?: VideoEditEffect;
+    effectIntensity?: number;
+  },
+  options?: {
+    /** Resolved server-side LUT file paths by LUT id. Unknown ids emit no filter. */
+    lutPaths?: Record<string, string>;
+  }
+): string {
   const filters: string[] = [];
   const grade = segment.grade;
 
   if (grade) {
+    const escapedLutPath = (path: string) => path
+      .replace(/\\/g, "\\\\")
+      .replace(/:/g, "\\:")
+      .replace(/'/g, "\\'");
+    const logLutPath = grade.logConversion?.lutId ? options?.lutPaths?.[grade.logConversion.lutId] : undefined;
+    if (logLutPath) {
+      filters.push(`lut3d=file='${escapedLutPath(logLutPath)}':interp=tetrahedral`);
+    } else if (grade.logConversion && grade.logConversion.fromLogMode !== "rec709") {
+      const points = getLogConversionCurvePoints(
+        grade.logConversion.fromLogMode,
+        grade.logConversion.exposureOffset ?? 0
+      ).map((point) => `${point.x.toFixed(3)}/${point.y.toFixed(3)}`).join(" ");
+      if (points) filters.push(`curves=master='${points}'`);
+    }
     const brightness = Math.max(-1, Math.min(1, grade.exposure * 0.15));
     if (grade.exposure !== 0 || grade.contrast !== 1 || grade.saturation !== 1) {
       filters.push(
@@ -914,11 +1113,25 @@ export function buildSegmentLookFilters(segment: {
     if (grade.vibrance) {
       filters.push(`vibrance=intensity=${Math.max(-1, Math.min(1, grade.vibrance)).toFixed(3)}`);
     }
-    if (grade.curvePoints) {
-      const points = [...grade.curvePoints].sort((left, right) => left.x - right.x)
+    const curveText = (channelPoints: Array<{ x: number; y: number }>) =>
+      [...channelPoints].sort((left, right) => left.x - right.x)
         .map((point) => `${point.x.toFixed(3)}/${point.y.toFixed(3)}`)
         .join(" ");
-      filters.push(`curves=master='${points}'`);
+    const masterCurve = grade.curves?.master ?? grade.curvePoints;
+    const channelCurves: Array<{ key: "red" | "green" | "blue"; ffmpeg: string; points: Array<{ x: number; y: number }> }> = [];
+    if (grade.curves?.red) channelCurves.push({ key: "red", ffmpeg: "r", points: grade.curves.red });
+    if (grade.curves?.green) channelCurves.push({ key: "green", ffmpeg: "g", points: grade.curves.green });
+    if (grade.curves?.blue) channelCurves.push({ key: "blue", ffmpeg: "b", points: grade.curves.blue });
+    if (masterCurve && channelCurves.length > 0) {
+      filters.push(
+        `curves=${[`master='${curveText(masterCurve)}'`, ...channelCurves.map((channel) => `${channel.ffmpeg}='${curveText(channel.points)}'`)].join(":")}`
+      );
+    } else if (masterCurve) {
+      filters.push(`curves=master='${curveText(masterCurve)}'`);
+    } else if (channelCurves.length > 0) {
+      filters.push(
+        `curves=${channelCurves.map((channel) => `${channel.ffmpeg}='${curveText(channel.points)}'`).join(":")}`
+      );
     } else if (
       grade.highlights !== 0 ||
       grade.shadows !== 0 ||
@@ -954,6 +1167,45 @@ export function buildSegmentLookFilters(segment: {
         `bh=${(highlights.b * scale).toFixed(3)}`
       );
     }
+    if (grade.detail) {
+      const denoise = grade.detail.denoise;
+      if (denoise && ((denoise.temporal ?? 0) > 0 || (denoise.spatial ?? 0) > 0)) {
+        const temporal = denoise.temporal ?? 0;
+        const spatial = denoise.spatial ?? 0;
+        if (denoise.method === "nlmeans") {
+          const strength = Math.max(0.5, spatial + temporal * 0.75);
+          filters.push(`nlmeans=s=${strength.toFixed(2)}:p=7:r=15`);
+        } else {
+          filters.push(
+            `hqdn3d=${spatial.toFixed(2)}:${(spatial * 0.75).toFixed(2)}:` +
+            `${temporal.toFixed(2)}:${(temporal * 0.75).toFixed(2)}`
+          );
+        }
+      }
+      const sharpen = grade.detail.sharpen;
+      const sharpenAmount = sharpen?.amount ?? 0;
+      if (sharpen && sharpenAmount > 0) {
+        const radius = Math.max(1, Math.min(9, Math.round(sharpen.radius ?? 3)));
+        const size = radius * 2 + 1;
+        filters.push(
+          `unsharp=${size}:${size}:${sharpenAmount.toFixed(3)}:${size}:${size}:` +
+          `${(sharpen.threshold ?? 0).toFixed(2)}`
+        );
+      }
+      if (grade.detail.clarity && Math.abs(grade.detail.clarity) > 1e-6) {
+        filters.push(`unsharp=9:9:${(grade.detail.clarity * 0.8).toFixed(3)}:9:9:0.2`);
+      }
+      if (grade.detail.dehaze && grade.detail.dehaze > 0) {
+        const dehaze = grade.detail.dehaze;
+        filters.push(
+          `eq=contrast=${(1 + dehaze * 0.2).toFixed(3)}:saturation=${(1 + dehaze * 0.15).toFixed(3)}:` +
+          `brightness=${(dehaze * 0.03).toFixed(3)}`
+        );
+      }
+    }
+    if (grade.lut && options?.lutPaths?.[grade.lut.id]) {
+      filters.push(`lut3d=file='${escapedLutPath(options.lutPaths[grade.lut.id])}':interp=tetrahedral`);
+    }
     if (grade.vignette > 0) {
       filters.push(`vignette=angle=PI/${(5 - grade.vignette * 3).toFixed(3)}`);
     }
@@ -979,6 +1231,7 @@ export const VideoEditTrackClipSchema = z.object({
   grade: VideoEditGradeSchema.optional(),
   effect: z.enum(VIDEO_EDIT_EFFECTS).optional(),
   effectIntensity: z.number().finite().min(0).max(1).optional(),
+  cameraProfileId: z.string().trim().min(1).max(120).optional(),
   motion: VideoEditMotionSchema.optional(),
 }).strict();
 
@@ -1100,6 +1353,8 @@ export const VideoEditPlanSchema = z.object({
   quality: z.enum(["preview", "high", "4k"]).default("preview"),
   framing: z.enum(["fit", "fill"]).default("fit"),
   style: z.enum(["natural", "warm", "cinematic"]),
+  /** Camera profile applied to the sequence; its values are materialised into segment grades. */
+  cameraProfileId: z.string().trim().min(1).max(120).optional(),
   audio: z.enum(["original", "mute", "music", "mix"]).default("original"),
   musicVolume: z.number().finite().min(0).max(2).default(0.25),
   transition: z.enum(VIDEO_EDIT_TRANSITIONS).default("cut"),
@@ -1112,6 +1367,7 @@ export const VideoEditPlanSchema = z.object({
     volume: z.number().finite().min(0).max(2).default(1),
     hardCutAfter: z.boolean().default(false),
     grade: VideoEditGradeSchema.optional(),
+    cameraProfileId: z.string().trim().min(1).max(120).optional(),
     effect: z.enum(VIDEO_EDIT_EFFECTS).optional(),
     effectIntensity: z.number().finite().min(0).max(1).optional(),
     motion: VideoEditMotionSchema.optional(),
@@ -1223,8 +1479,11 @@ export const VideoEditPlanSchema = z.object({
     endSeconds: z.number().finite().positive(),
   }).strict().optional(),
   audioChain: z.object({
+    gainTrimDb: z.number().finite().min(-12).max(12).optional(),
     highpassHz: z.number().finite().min(20).max(2000).optional(),
     lowpassHz: z.number().finite().min(1000).max(20000).optional(),
+    /** Narrow notch for mains hum and its second harmonic. */
+    humHz: z.enum(["50", "60", "none"]).optional(),
     eq: z.array(z.object({
       frequency: z.number().finite().min(20).max(20000),
       gain: z.number().finite().min(-20).max(20),
@@ -1232,7 +1491,10 @@ export const VideoEditPlanSchema = z.object({
     }).strict()).max(5).optional(),
     compressor: z.boolean().optional(),
     limiter: z.boolean().optional(),
+    deEsser: z.boolean().optional(),
     denoise: z.boolean().optional(),
+    /** 0..1 denoise amount. Absent keeps the legacy fixed afftdn setting. */
+    denoiseStrength: z.number().finite().min(0).max(1).optional(),
   }).strict().optional(),
   duckMusic: z.boolean().optional(),
   duckAmountDb: z.number().finite().min(-30).max(0).optional(),
@@ -1990,6 +2252,8 @@ export function buildFfmpegArgs(
     captionPaths?: string[];
     shapePaths?: string[];
     logoPath?: string;
+    cameraProfile?: VideoEditEncodeProfile;
+    lutPaths?: Record<string, string>;
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2025,7 +2289,7 @@ export function buildFfmpegArgs(
     const framingFilters = plan.framing === "fill"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`;
-    const lookFilters = buildSegmentLookFilters(segment);
+    const lookFilters = buildSegmentLookFilters(segment, { lutPaths: options.lutPaths });
     const motionFilters = buildSegmentMotionFilters(
       segment.motion,
       [width, height],
@@ -2196,7 +2460,7 @@ export function buildFfmpegArgs(
         clipDuration,
         plan.frameRate
       );
-      const lookFilters = buildSegmentLookFilters(clip);
+      const lookFilters = buildSegmentLookFilters(clip, { lutPaths: options.lutPaths });
       const label = `tv${trackIndex}_${clipIndex}`;
       const compositedLabel = `tvo${trackIndex}_${clipIndex}`;
       const startSeconds = clip.timelineStartSeconds;
@@ -2419,14 +2683,30 @@ export function buildFfmpegArgs(
   const audioChain = plan.audioChain;
   if (audioChain) {
     const chainFilters: string[] = [];
+    if (audioChain.gainTrimDb && Math.abs(audioChain.gainTrimDb) > 1e-6) {
+      chainFilters.push(`volume=${dbToGain(audioChain.gainTrimDb).toFixed(4)}`);
+    }
     if (audioChain.highpassHz) chainFilters.push(`highpass=f=${audioChain.highpassHz}`);
     if (audioChain.lowpassHz) chainFilters.push(`lowpass=f=${audioChain.lowpassHz}`);
+    if (audioChain.humHz === "50" || audioChain.humHz === "60") {
+      const hum = Number(audioChain.humHz);
+      chainFilters.push(
+        `equalizer=f=${hum}:width_type=q:width=10:g=-30`,
+        `equalizer=f=${hum * 2}:width_type=q:width=10:g=-24`
+      );
+    }
     for (const band of audioChain.eq ?? []) {
       chainFilters.push(
         `equalizer=f=${band.frequency}:width_type=q:width=${(band.width ?? 1).toFixed(2)}:g=${band.gain.toFixed(2)}`
       );
     }
-    if (audioChain.denoise) chainFilters.push("afftdn=nf=-25");
+    if (audioChain.denoise) {
+      const strength = audioChain.denoiseStrength;
+      chainFilters.push(strength === undefined
+        ? "afftdn=nf=-25"
+        : `afftdn=nr=${Math.round(6 + Math.max(0, Math.min(1, strength)) * 18)}:nf=-25`);
+    }
+    if (audioChain.deEsser) chainFilters.push("deesser");
     if (audioChain.compressor) {
       chainFilters.push("acompressor=threshold=-18dB:ratio=4:attack=10:release=200:makeup=2");
     }
@@ -2519,7 +2799,7 @@ export function buildFfmpegArgs(
     filters.push(`[${outputAudio}]anullsink`);
   }
 
-  const codec = VIDEO_EDIT_CODEC_OUTPUT[plan.codec ?? "h264"];
+  const codec = resolveVideoEditEncodeArgs(plan, options.cameraProfile);
   args.push(
     "-filter_complex", filters.join(";"),
     "-map", `[${videoOutput}]`,
