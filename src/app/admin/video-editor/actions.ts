@@ -25,6 +25,8 @@ import type { Prisma } from "@prisma/client";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAudioCleanupPlan, buildShortFormRepurposeRequests, findTranscriptPhraseMatches, removeTranscriptMatchesFromPlan } from "@/lib/video-editor-automation";
 import { publishVideoEditEvent } from "@/lib/realtime";
+import { applyColorMatchToPlan, type ClipColorStats } from "@/lib/video-color-match";
+import { measureClipColorStatsForAsset } from "@/lib/video-color-match-server";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
 import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
 import { decidePlatformBrain } from "@/lib/platform-brain";
@@ -238,7 +240,7 @@ export async function getVideoEditWorkspaceAction() {
         title: true,
         mediaAssets: {
           where: { kind: "VIDEO" },
-          select: { id: true, filename: true, sizeBytes: true },
+          select: { id: true, filename: true, sizeBytes: true, proxies: { select: { profile: true, status: true }, orderBy: { createdAt: "asc" } } },
           orderBy: { createdAt: "desc" },
         },
       },
@@ -294,6 +296,7 @@ export async function getVideoEditWorkspaceAction() {
         id: asset.id,
         filename: asset.filename,
         sizeBytes: asset.sizeBytes?.toString() ?? null,
+        proxyStatus: asset.proxies.find((proxy) => proxy.status === "READY")?.status ?? asset.proxies[0]?.status ?? null,
       })),
     })),
     jobs: jobs.map((job) => ({
@@ -660,6 +663,70 @@ export async function applyVideoEditorAudioCleanupAction(jobId: string) {
   await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: nextPlan, speakerDetection: transcript.success, voiceCleanupSuggestions: cleanupPlan as Prisma.InputJsonValue } });
   await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "AUDIO_CLEANUP" }).catch(() => undefined);
   return { success: true as const, cleanupPlan, plan: nextPlan };
+}
+
+const ColorMatchSchema = z.object({
+  jobId: z.string().cuid(),
+  referenceClipNumber: z.number().int().min(1).max(5),
+  targetClipNumbers: z.array(z.number().int().min(1).max(5)).min(1).max(4),
+  strength: z.number().finite().min(0).max(1).default(1),
+});
+
+/**
+ * Multi-camera colour match (docs/editor-production-gaps.md Gap 2).
+ * Measure the reference and target clips, solve safe grade deltas, write them into the
+ * primary V1 segment grades and store a matchReport on the plan.
+ */
+export async function matchVideoEditorCamerasAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = ColorMatchSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a reference clip and at least one target clip." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
+    select: { id: true, galleryId: true, sourceAssetIds: true, plan: true, sourceDurations: true, musicKey: true },
+  });
+  if (!job || !job.plan) return { success: false as const, error: "Edit job not found or it has no timeline." };
+  const assetIds = z.array(z.string().cuid()).min(1).max(5).safeParse(job.sourceAssetIds);
+  const durations = SourceDurationsSchema.safeParse(job.sourceDurations);
+  if (!assetIds.success || !durations.success) return { success: false as const, error: "Source data is unavailable." };
+  const neededClips = Array.from(new Set([parsed.data.referenceClipNumber, ...parsed.data.targetClipNumbers]));
+  if (neededClips.some((clipNumber) => clipNumber > assetIds.data.length)) {
+    return { success: false as const, error: "A chosen clip number does not exist in this edit." };
+  }
+  const assets = await prisma.mediaAsset.findMany({
+    where: { id: { in: assetIds.data }, galleryId: job.galleryId, kind: "VIDEO" },
+    select: { id: true, storageProvider: true, originalKey: true },
+  });
+  const byId = new Map(assets.map((asset) => [asset.id, asset]));
+  const statsByClipNumber: Record<number, ClipColorStats> = {};
+  for (const clipNumber of neededClips) {
+    const asset = byId.get(assetIds.data[clipNumber - 1] ?? "");
+    if (!asset) return { success: false as const, error: `Source for clip ${clipNumber} is unavailable.` };
+    const stats = await measureClipColorStatsForAsset(asset).catch(() => null);
+    if (!stats) return { success: false as const, error: `Could not measure clip ${clipNumber}.` };
+    statsByClipNumber[clipNumber] = stats;
+  }
+  const currentPlan = validateVideoEditPlan(job.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  const { plan: matchedPlan, targets } = applyColorMatchToPlan(
+    currentPlan,
+    parsed.data.referenceClipNumber,
+    parsed.data.targetClipNumbers,
+    statsByClipNumber,
+    parsed.data.strength
+  );
+  const validated = validateVideoEditPlan(matchedPlan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: validated } });
+  await prisma.auditLog.create({
+    data: {
+      actorId: user.id,
+      action: "VIDEO_EDITOR_CAMERA_MATCHED",
+      entity: "VideoEditJob",
+      entityId: job.id,
+      metadata: { referenceClipNumber: parsed.data.referenceClipNumber, targetClipNumbers: parsed.data.targetClipNumbers, strength: parsed.data.strength, targets },
+    },
+  });
+  await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "COLOR_MATCH", referenceClipNumber: parsed.data.referenceClipNumber }).catch(() => undefined);
+  return { success: true as const, plan: validated, targets };
 }
 
 export async function searchVideoEditorSourcesAction(input: unknown) {

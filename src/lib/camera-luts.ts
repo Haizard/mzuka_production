@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -53,12 +54,51 @@ export function loadCameraLutManifest(baseDir = CAMERA_LUT_DIR): CameraLutEntry[
   }
 }
 
-/** Map every manifest LUT id to an existing local file path. Missing files are skipped. */
-export function getCameraLutPaths(baseDir = CAMERA_LUT_DIR): Record<string, string> {
+export interface CameraLutIssue {
+  id: string;
+  file: string;
+  reason: string;
+}
+
+export interface CameraLutLibrary {
+  luts: CameraLutEntry[];
+  /** Only LUT ids whose file exists and matches the manifest sha256. */
+  paths: Record<string, string>;
+  issues: CameraLutIssue[];
+}
+
+/**
+ * Load the manifest and verify each LUT file against its recorded sha256.
+ * A missing or changed file blocks that LUT only and becomes an issue; the
+ * other LUTs stay usable.
+ */
+export function loadCameraLutLibrary(baseDir = CAMERA_LUT_DIR): CameraLutLibrary {
+  const luts = loadCameraLutManifest(baseDir);
   const paths: Record<string, string> = {};
-  for (const entry of loadCameraLutManifest(baseDir)) {
+  const issues: CameraLutIssue[] = [];
+  for (const entry of luts) {
     const path = join(baseDir, entry.file);
-    if (existsSync(path)) paths[entry.id] = path;
+    if (!existsSync(path)) {
+      issues.push({ id: entry.id, file: entry.file, reason: "LUT file is missing." });
+      continue;
+    }
+    let actual: string;
+    try {
+      actual = createHash("sha256").update(readFileSync(path)).digest("hex");
+    } catch {
+      issues.push({ id: entry.id, file: entry.file, reason: "LUT file could not be read." });
+      continue;
+    }
+    if (actual !== entry.sha256) {
+      issues.push({ id: entry.id, file: entry.file, reason: "LUT checksum mismatch; the file changed or is corrupt." });
+      continue;
+    }
+    paths[entry.id] = path;
   }
-  return paths;
+  return { luts, paths, issues };
+}
+
+/** Map every verified manifest LUT id to its local file path. Bad files are skipped. */
+export function getCameraLutPaths(baseDir = CAMERA_LUT_DIR): Record<string, string> {
+  return loadCameraLutLibrary(baseDir).paths;
 }

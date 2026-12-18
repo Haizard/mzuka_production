@@ -32,6 +32,7 @@ import {
   getVideoEditStorageProvider,
   localMediaExists,
 } from "@/lib/video-editor-storage";
+import { deleteProxyObjectsForAsset } from "@/lib/video-proxy-jobs";
 
 async function requireGalleriesUpload() {
   const user = await requireAdminAccess("/admin/galleries");
@@ -552,6 +553,7 @@ export async function cleanupOrphanedAssetsAction(galleryId: string) {
     }
 
     if (orphaned.length > 0) {
+      for (const assetId of orphaned) await deleteProxyObjectsForAsset(assetId).catch(() => undefined);
       await prisma.mediaAsset.deleteMany({
         where: { id: { in: orphaned } },
       });

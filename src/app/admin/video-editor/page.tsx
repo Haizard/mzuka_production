@@ -40,6 +40,7 @@ import {
   saveVideoEditPlanDraftAction,
   submitVideoEditPlanAction,
   translateVideoCaptionsAction,
+  matchVideoEditorCamerasAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -65,6 +66,7 @@ import { applyVideoStylePreset, VIDEO_STYLE_PRESETS, type VideoStylePresetId } f
 import { applyCameraProfileToPlan, BUILT_IN_CAMERA_PROFILES, clampGradeToProfileLimits, getCameraProfile, getCameraProfileGradeBounds, type CameraProfile } from "@/lib/camera-profiles";
 import { CameraProfileManager } from "./camera-profile-manager";
 import { VideoScopes } from "./video-scopes";
+import { RenderedScopes } from "./rendered-scopes";
 import { TimelineOverview } from "./timeline-overview";
 import {
   NEUTRAL_VIDEO_EDIT_GRADE,
@@ -130,6 +132,7 @@ interface VideoOption {
   id: string;
   filename: string;
   sizeBytes: string | null;
+  proxyStatus: string | null;
 }
 
 interface VideoGallery {
@@ -253,6 +256,7 @@ interface EditPlan {
   aspectRatio: "16:9" | "9:16" | "1:1";
   frameRate: 23.976 | 24 | 25 | 29.97 | 30 | 50 | 59.94 | 60;
   quality: "preview" | "high" | "4k";
+  renderSource?: "proxy" | "original";
   framing: "fit" | "fill";
   style: "natural" | "warm" | "cinematic";
   audio: "original" | "mute" | "music" | "mix";
@@ -540,6 +544,11 @@ export default function AdminVideoEditorPage() {
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
+  const [matchReferenceClip, setMatchReferenceClip] = useState(1);
+  const [matchTargetClips, setMatchTargetClips] = useState<number[]>([2]);
+  const [matchStrength, setMatchStrength] = useState(1);
+  const [matchBusy, setMatchBusy] = useState(false);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [editedPlan, setEditedPlan] = useState<EditPlan | null>(null);
   const [planCheckpoints, setPlanCheckpoints] = useState<PlanCheckpoint[]>([]);
   const [checkpointName, setCheckpointName] = useState("");
@@ -2893,7 +2902,14 @@ export default function AdminVideoEditorPage() {
                       >
                         {video.filename}
                       </button>
-                      <span className="text-[9px] text-zinc-500">{formatBytes(video.sizeBytes)}</span>
+                      <span className="flex flex-col items-end gap-0.5 text-[9px] text-zinc-500">
+                        <span>{formatBytes(video.sizeBytes)}</span>
+                        {video.proxyStatus === "READY" ? (
+                          <span className="rounded bg-emerald-950/70 px-1 text-[8px] text-emerald-300" title="Playback uses the small proxy. Final render uses the original.">Proxy</span>
+                        ) : video.proxyStatus ? (
+                          <span className="rounded bg-zinc-800 px-1 text-[8px] text-zinc-400">{video.proxyStatus.toLowerCase()}</span>
+                        ) : null}
+                      </span>
                     </div>
                   );
                 })}
@@ -3395,6 +3411,16 @@ export default function AdminVideoEditorPage() {
                     </span>
                   </div>
                   <p className="text-xs text-zinc-500">Technical checks only; watch the preview for pacing, framing, and creative quality.</p>
+                  {jobDetail.qualityReport.colorPipeline && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2.5 text-[11px] text-zinc-300">
+                      <span><span className="text-zinc-500">Source space:</span> {jobDetail.qualityReport.colorPipeline.sourceSpaces.join(", ")}</span>
+                      <span><span className="text-zinc-500">Output space:</span> {jobDetail.qualityReport.colorPipeline.outputSpace}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] ${jobDetail.qualityReport.colorPipeline.toneMapped ? "bg-amber-950 text-amber-300" : "bg-zinc-800 text-zinc-300"}`}>
+                        {jobDetail.qualityReport.colorPipeline.label}
+                      </span>
+                    </div>
+                  )}
+                  {jobDetail.qualityReport.scopes && <RenderedScopes scopes={jobDetail.qualityReport.scopes} />}
                   <div className="grid gap-2 sm:grid-cols-2">
                     {jobDetail.qualityReport.checks.map((check) => (
                       <div key={check.label} className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
@@ -3691,6 +3717,61 @@ export default function AdminVideoEditorPage() {
                           <p className="text-[10px] text-zinc-500">
                             Sets log conversion, color, noise reduction, sharpening, camera-mic audio cleanup and output settings. A profile corrects color and noise; it cannot add detail that the source video does not have, or fix focus misses, heavy blur or clipped highlights.
                           </p>
+                          <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
+                            <h4 className="text-[11px] font-medium text-zinc-200">Match cameras</h4>
+                            <p className="text-[10px] text-zinc-500">Match the colour of other clips to one reference clip. The solved values are written to each target clip&apos;s grade.</p>
+                            {(() => {
+                              const clipCount = Math.min(5, Math.max(1, jobDetail?.sourceAssetIds?.length ?? 0));
+                              const clips = Array.from({ length: clipCount }, (_, index) => index + 1);
+                              return (
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <label className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Reference</span>
+                                    <select value={matchReferenceClip} onChange={(event) => setMatchReferenceClip(Number(event.target.value))} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-white">
+                                      {clips.map((clip) => <option key={clip} value={clip}>Clip {clip}</option>)}
+                                    </select>
+                                  </label>
+                                  <div className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Targets</span>
+                                    <div className="flex flex-wrap gap-1">
+                                      {clips.filter((clip) => clip !== matchReferenceClip).map((clip) => (
+                                        <button key={clip} type="button" onClick={() => setMatchTargetClips((current) => current.includes(clip) ? current.filter((item) => item !== clip) : [...current, clip])} className={`rounded px-2 py-1 text-[10px] ${matchTargetClips.includes(clip) ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-400"}`}>
+                                          Clip {clip}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <label className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Strength {Math.round(matchStrength * 100)}%</span>
+                                    <input type="range" min={0} max={1} step={0.1} value={matchStrength} onChange={(event) => setMatchStrength(Number(event.target.value))} className="w-28 accent-sky-500" />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    disabled={matchBusy || !jobDetail?.id || matchTargetClips.length === 0}
+                                    onClick={() => {
+                                      if (!jobDetail?.id) return;
+                                      const targets = matchTargetClips.filter((clip) => clip !== matchReferenceClip);
+                                      if (targets.length === 0) return;
+                                      setMatchBusy(true);
+                                      setMatchNotice(null);
+                                      void matchVideoEditorCamerasAction({ jobId: jobDetail.id, referenceClipNumber: matchReferenceClip, targetClipNumbers: targets, strength: matchStrength })
+                                        .then((result) => {
+                                          if (!result.success) { setMatchNotice(result.error); return; }
+                                          updatePlanDraft(() => result.plan as unknown as EditPlan);
+                                          setMatchNotice(result.targets.some((target) => target.warnings.length) ? result.targets.map((target) => `Clip ${target.clipNumber}: ${target.warnings.join(" ")}`).join(" ") : "Colour match applied.");
+                                        })
+                                        .catch(() => setMatchNotice("Colour match failed."))
+                                        .finally(() => setMatchBusy(false));
+                                    }}
+                                    className="rounded border border-sky-700 px-2.5 py-1.5 text-xs text-sky-100 hover:bg-sky-950/50 disabled:opacity-40"
+                                  >
+                                    {matchBusy ? "Matching…" : "Match cameras"}
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                            {matchNotice ? <p role="status" className="text-[10px] text-sky-200">{matchNotice}</p> : null}
+                          </div>
                           <CameraProfileManager
                             allProfiles={availableCameraProfiles}
                             storedProfiles={storedCameraProfiles}

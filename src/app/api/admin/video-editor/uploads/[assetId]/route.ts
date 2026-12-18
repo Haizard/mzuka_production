@@ -9,6 +9,7 @@ import {
   removeLocalMediaFile,
   writeLocalMediaStream,
 } from "@/lib/video-editor-storage";
+import { enqueueProxyIfNeeded, markProxiesStaleForAsset } from "@/lib/video-proxy-jobs";
 
 export const runtime = "nodejs";
 
@@ -103,6 +104,10 @@ export async function PUT(
       await removeLocalMediaFile(asset.originalKey);
       throw error;
     }
+
+    // The source changed: mark old proxies stale and queue a fresh one when needed.
+    await markProxiesStaleForAsset(asset.id).catch(() => undefined);
+    await enqueueProxyIfNeeded(asset.id).catch(() => undefined);
 
     return NextResponse.json({ success: true, sizeBytes: bytesWritten });
   } catch (error) {

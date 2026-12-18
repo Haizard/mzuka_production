@@ -1312,6 +1312,86 @@ export function buildSegmentLookFilters(
   return filters.join(",");
 }
 
+function escapeLutFilterPath(path: string): string {
+  return path
+    .replace(/\\/g, "\\\\")
+    .replace(/:/g, "\\:")
+    .replace(/'/g, "\\'");
+}
+
+/**
+ * Build the filter statements for one clip's look chain. Uses a split / lut3d /
+ * blend graph when a look LUT has intensity below 1, and reports missing LUT
+ * files through `warnings` so the job quality report can show them.
+ */
+export function buildSegmentLookFilterChain(
+  segment: {
+    grade?: VideoEditGrade;
+    effect?: VideoEditEffect;
+    effectIntensity?: number;
+  },
+  options: {
+    lutPaths?: Record<string, string>;
+    beforeFilters: string;
+    afterFilters: string;
+    inputLabel: string;
+    outputLabel: string;
+    warnings?: string[];
+  }
+): string[] {
+  const grade = segment.grade;
+  const lutId = grade?.lut?.id;
+  const lutPath = lutId ? options.lutPaths?.[lutId] : undefined;
+  if (lutId && !lutPath) {
+    options.warnings?.push(`Look LUT "${lutId}" is unavailable; the look step was skipped.`);
+  }
+  if (grade?.logConversion?.lutId && !options.lutPaths?.[grade.logConversion.lutId]) {
+    options.warnings?.push(
+      `Log conversion LUT "${grade.logConversion.lutId}" is unavailable; the sampled curve fallback was used.`
+    );
+  }
+  const intensity = Math.max(0, Math.min(1, grade?.lut?.intensity ?? 1));
+  const before = options.beforeFilters.trim();
+  const after = options.afterFilters.trim();
+
+  if (lutPath && intensity > 0 && intensity < 1 - 1e-6) {
+    const { lut: _lut, ...gradeWithoutLut } = grade!;
+    const preLook = buildSegmentLookFilters(
+      { grade: { ...gradeWithoutLut, vignette: 0 }, effect: "none" },
+      { lutPaths: options.lutPaths }
+    );
+    const vignette = grade && grade.vignette > 0
+      ? `vignette=angle=PI/${(5 - grade.vignette * 3).toFixed(3)}`
+      : "";
+    const effect = segment.effect && segment.effect !== "none"
+      ? EFFECT_FILTERS[segment.effect](Math.max(0, Math.min(1, segment.effectIntensity ?? 0.6)))
+      : "";
+    const postLook = [vignette, effect].filter(Boolean).join(",");
+    const preText = [before, preLook].filter(Boolean).join(",");
+    const postText = [postLook, after].filter(Boolean).join(",");
+    const base = `${options.outputLabel}_base`;
+    const lutIn = `${options.outputLabel}_lutin`;
+    const lutOut = `${options.outputLabel}_lutout`;
+    const blendOut = postText ? `${options.outputLabel}_blend` : options.outputLabel;
+    const statements = [
+      `[${options.inputLabel}]${preText ? `${preText},` : ""}format=yuv444p,split=2[${base}][${lutIn}]`,
+      `[${lutIn}]lut3d=file='${escapeLutFilterPath(lutPath)}':interp=tetrahedral,format=yuv444p[${lutOut}]`,
+      `[${base}][${lutOut}]blend=all_mode=normal:all_opacity=${intensity.toFixed(3)}[${blendOut}]`,
+    ];
+    if (postText) statements.push(`[${blendOut}]${postText}[${options.outputLabel}]`);
+    return statements;
+  }
+
+  let linearSegment = segment;
+  if (grade?.lut && intensity <= 0) {
+    const { lut: _lut, ...gradeWithoutLut } = grade;
+    linearSegment = { ...segment, grade: gradeWithoutLut };
+  }
+  const lookFilters = buildSegmentLookFilters(linearSegment, { lutPaths: options.lutPaths });
+  const all = [before, lookFilters, after].filter(Boolean).join(",");
+  return [`[${options.inputLabel}]${all || "null"}[${options.outputLabel}]`];
+}
+
 export const VideoEditTrackClipSchema = z.object({
   clipNumber: z.number().int().min(1).max(5),
   sourceStartSeconds: z.number().finite().min(0),
@@ -1444,6 +1524,8 @@ export const VideoEditPlanSchema = z.object({
     z.literal(60),
   ]).default(30),
   quality: z.enum(["preview", "high", "4k"]).default("preview"),
+  /** Preview renders may decode proxies; high and 4k always decode originals. */
+  renderSource: z.enum(["proxy", "original"]).optional(),
   framing: z.enum(["fit", "fill"]).default("fit"),
   style: z.enum(["natural", "warm", "cinematic"]),
   /** Camera profile applied to the sequence; its values are materialised into segment grades. */
@@ -1454,6 +1536,17 @@ export const VideoEditPlanSchema = z.object({
     slug: z.string().trim().min(1).max(120),
     definition: z.record(z.string(), z.json()),
   }).strict()).max(20).optional(),
+  /** Multi-camera colour match report (docs/editor-production-gaps.md Gap 2). */
+  matchReport: z.object({
+    referenceClipNumber: z.number().int().min(1).max(5),
+    strength: z.number().finite().min(0).max(1),
+    generatedAt: z.string(),
+    targets: z.array(z.object({
+      clipNumber: z.number().int().min(1).max(5),
+      confidence: z.number().finite().min(0).max(1),
+      warnings: z.array(z.string()),
+    }).strict()).max(5),
+  }).strict().optional(),
   audio: z.enum(["original", "mute", "music", "mix"]).default("original"),
   musicVolume: z.number().finite().min(0).max(2).default(0.25),
   transition: z.enum(VIDEO_EDIT_TRANSITIONS).default("cut"),
@@ -2356,6 +2449,8 @@ export function buildFfmpegArgs(
     lutPaths?: Record<string, string>;
     /** HDR mode of each source input, in inputPaths order. */
     sourceHdr?: VideoEditHdrMode[];
+    /** Optional collector for colour/LUT warnings. */
+    warnings?: string[];
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2396,7 +2491,6 @@ export function buildFfmpegArgs(
     const framingFilters = plan.framing === "fill"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`;
-    const lookFilters = buildSegmentLookFilters(segment, { lutPaths: options.lutPaths });
     const motionFilters = buildSegmentMotionFilters(
       segment.motion,
       [width, height],
@@ -2408,13 +2502,22 @@ export function buildFfmpegArgs(
     const animatedOpacity = buildSegmentOpacityFilter(segment.keyframes);
     const fadesOpacity = Boolean(animatedOpacity) || opacity < 1 - 1e-6;
     const alphaTail = animatedOpacity || `format=rgba,colorchannelmixer=aa=${opacity.toFixed(3)}`;
-    filters.push(
-      `[${inputIndex}:v]trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)/${speed},` +
+    const beforeLook =
+      `trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)/${speed},` +
       `${framingFilters}setsar=1,fps=${getFfmpegFrameRate(plan.frameRate)},` +
       `settb=${getFfmpegTimebase(plan.frameRate)},` +
       `${motionFilters ? `${motionFilters},` : ""}` +
-      `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
-      `${fadesOpacity ? `${alphaTail}[vs${index}]` : `format=${outputPixFmt}[v${index}]`}`
+      `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
+    const afterLook = fadesOpacity ? alphaTail : `format=${outputPixFmt}`;
+    filters.push(
+      ...buildSegmentLookFilterChain(segment, {
+        lutPaths: options.lutPaths,
+        beforeFilters: beforeLook,
+        afterFilters: afterLook,
+        inputLabel: `${inputIndex}:v`,
+        outputLabel: fadesOpacity ? `vs${index}` : `v${index}`,
+        warnings: options.warnings,
+      })
     );
     if (fadesOpacity) {
       filters.push(
@@ -2567,19 +2670,26 @@ export function buildFfmpegArgs(
         clipDuration,
         plan.frameRate
       );
-      const lookFilters = buildSegmentLookFilters(clip, { lutPaths: options.lutPaths });
       const label = `tv${trackIndex}_${clipIndex}`;
       const compositedLabel = `tvo${trackIndex}_${clipIndex}`;
       const startSeconds = clip.timelineStartSeconds;
       const endSeconds = startSeconds + clipDuration;
-      filters.push(
-        `[${inputIndex}:v]trim=start=${clip.sourceStartSeconds.toFixed(6)}:end=${clip.sourceEndSeconds.toFixed(6)},` +
+      const beforeLook =
+        `trim=start=${clip.sourceStartSeconds.toFixed(6)}:end=${clip.sourceEndSeconds.toFixed(6)},` +
         `setpts=(PTS-STARTPTS)/${clip.speed.toFixed(3)},${framingFilters},setsar=1,` +
         `fps=${getFfmpegFrameRate(plan.frameRate)},settb=${getFfmpegTimebase(plan.frameRate)},` +
         `setpts=PTS+${startSeconds.toFixed(6)}/TB,` +
         `${motionFilters ? `${motionFilters},` : ""}` +
-        `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}${lookFilters ? `,${lookFilters}` : ""},` +
-        `format=yuva420p,colorchannelmixer=aa=${Math.max(0, Math.min(1, opacity)).toFixed(3)}[${label}]`
+        `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
+      filters.push(
+        ...buildSegmentLookFilterChain(clip, {
+          lutPaths: options.lutPaths,
+          beforeFilters: beforeLook,
+          afterFilters: `format=yuva420p,colorchannelmixer=aa=${Math.max(0, Math.min(1, opacity)).toFixed(3)}`,
+          inputLabel: `${inputIndex}:v`,
+          outputLabel: label,
+          warnings: options.warnings,
+        })
       );
       filters.push(
         `[${videoOutput}][${label}]overlay=0:0:eof_action=pass:repeatlast=0:shortest=0:` +

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
 import { generateR2PreviewUrl } from "@/lib/r2";
 import { streamLocalMedia } from "@/lib/video-editor-storage";
+import { getReadyProxyKey } from "@/lib/video-proxy-jobs";
 
 export const runtime = "nodejs";
 
@@ -25,24 +26,39 @@ export async function GET(
 
   const asset = await prisma.mediaAsset.findUnique({
     where: { id: assetId },
-    select: { kind: true, storageProvider: true, originalKey: true, filename: true, mimeType: true },
+    select: { id: true, kind: true, storageProvider: true, originalKey: true, filename: true, mimeType: true },
   });
   if (!asset || asset.kind !== "VIDEO") {
     return NextResponse.json({ error: "Source video not found." }, { status: 404 });
   }
 
-  if (asset.storageProvider === "LOCAL") {
+  // Playback switching: use a READY proxy by default when one exists.
+  // Pass ?source=original to force the full-resolution original.
+  const forceOriginal = request.nextUrl.searchParams.get("source") === "original";
+  let storageProvider: "LOCAL" | "R2" | "S3" = asset.storageProvider;
+  let storageKey: string = asset.originalKey;
+  let mimeType = asset.mimeType;
+  if (!forceOriginal) {
+    const proxy = await getReadyProxyKey(asset.id).catch(() => null);
+    if (proxy) {
+      storageProvider = proxy.storageProvider as "LOCAL" | "R2" | "S3";
+      storageKey = proxy.storageKey;
+      mimeType = "video/mp4";
+    }
+  }
+
+  if (storageProvider === "LOCAL") {
     return streamLocalMedia(
-      asset.originalKey,
-      asset.mimeType,
+      storageKey,
+      mimeType,
       request.headers.get("range"),
       asset.filename
     );
   }
 
-  const preview = asset.storageProvider === "R2"
-    ? await generateR2PreviewUrl(asset.originalKey, 900)
-    : await generateS3PreviewUrl(asset.originalKey, 900);
+  const preview = storageProvider === "R2"
+    ? await generateR2PreviewUrl(storageKey, 900)
+    : await generateS3PreviewUrl(storageKey, 900);
   if (!preview.success || !preview.previewUrl) {
     return NextResponse.json(
       { error: preview.error ?? "Could not open the source video." },

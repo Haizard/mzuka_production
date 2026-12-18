@@ -46,7 +46,8 @@ import {
   parseStoredCameraProfile,
   type CameraProfile,
 } from "@/lib/camera-profiles";
-import { getCameraLutPaths } from "@/lib/camera-luts";
+import { loadCameraLutLibrary } from "@/lib/camera-luts";
+import { enqueueProxyIfNeeded, getReadyProxyKey, processNextMediaProxy } from "@/lib/video-proxy-jobs";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { isLocalWhisperAvailable, isWhisperEnabled, transcribeVideoSourcesWithWhisper } from "@/lib/video-whisper";
@@ -58,11 +59,13 @@ import {
 } from "@/lib/video-transcript";
 import {
   createVideoEditQualityReport,
+  describeVideoColorSpace,
   parseFfmpegVisualDefects,
   parseEbuR128Summary,
   VideoEditEditorialReviewSchema,
   type VideoEditEditorialReview,
 } from "@/lib/video-edit-quality";
+import { measureRenderedVideoScopes } from "@/lib/video-edit-scopes-server";
 import {
   deleteGeminiVideoInteraction,
   deleteGeminiVideoFile,
@@ -1511,6 +1514,10 @@ async function processClaimedJob(jobId: string) {
 
   const workspace = await mkdtemp(join(tmpdir(), "mg-video-edit-"));
   try {
+    const planObject = job.plan && typeof job.plan === "object" && !Array.isArray(job.plan)
+      ? job.plan as { quality?: unknown; renderSource?: unknown }
+      : null;
+    const allowProxySources = planObject?.quality === "preview" && planObject?.renderSource === "proxy";
     const inputPaths: string[] = [];
     let downloadedBytes = BigInt(0);
     for (let index = 0; index < orderedAssets.length; index += 1) {
@@ -1518,15 +1525,25 @@ async function processClaimedJob(jobId: string) {
       const remainingBytes = Number(sourceLimitBytes - downloadedBytes);
       const asset = orderedAssets[index];
       await assertJobProcessing(job.id);
-      const bytes = asset.storageProvider === "LOCAL"
-        ? await copyLocalMediaToFile(asset.originalKey, inputPath, remainingBytes)
-        : asset.storageProvider === "R2"
-          ? await downloadR2ObjectToFile(asset.originalKey, inputPath, remainingBytes)
-          : await downloadS3ObjectToFile(asset.originalKey, inputPath, remainingBytes);
+      let storageProvider: "LOCAL" | "R2" | "S3" = asset.storageProvider;
+      let storageKey: string = asset.originalKey;
+      if (allowProxySources) {
+        const readyProxy = await getReadyProxyKey(asset.id).catch(() => null);
+        if (readyProxy) {
+          storageProvider = readyProxy.storageProvider as "LOCAL" | "R2" | "S3";
+          storageKey = readyProxy.storageKey;
+        }
+      }
+      const bytes = storageProvider === "LOCAL"
+        ? await copyLocalMediaToFile(storageKey, inputPath, remainingBytes)
+        : storageProvider === "R2"
+          ? await downloadR2ObjectToFile(storageKey, inputPath, remainingBytes)
+          : await downloadS3ObjectToFile(storageKey, inputPath, remainingBytes);
       await assertJobProcessing(job.id);
       downloadedBytes += BigInt(bytes);
       inputPaths.push(inputPath);
     }
+    await Promise.all(orderedAssets.map((asset) => enqueueProxyIfNeeded(asset.id).catch(() => null)));
 
     if (job.sourceWindowStartSeconds !== null && job.sourceWindowStartSeconds !== undefined
       && job.sourceWindowEndSeconds !== null && job.sourceWindowEndSeconds !== undefined) {
@@ -1757,7 +1774,10 @@ async function processClaimedJob(jobId: string) {
 
     const renderDuration = getVideoEditExportDuration(plan);
     const outputExtension = getVideoEditOutputExtension(plan);
-    const lutPaths = getCameraLutPaths();
+    const lutLibrary = loadCameraLutLibrary();
+    const lutPaths = lutLibrary.paths;
+    const lutWarnings = lutLibrary.issues.map((issue) => `LUT "${issue.id}": ${issue.reason}`);
+    const renderWarnings: string[] = [];
     const cacheKey = computeVideoEditCacheKey({
       plan,
       sources: orderedAssets.map((asset) => ({
@@ -1779,7 +1799,7 @@ async function processClaimedJob(jobId: string) {
             inputPaths,
             mediaInfo.map((item) => item.hasAudio),
             outputPath,
-            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths, sourceHdr }
+            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths, sourceHdr, warnings: renderWarnings }
           ),
           {
             timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
@@ -1824,6 +1844,17 @@ async function processClaimedJob(jobId: string) {
         console.warn(`[video-edit-worker] Loudness analysis unavailable for job ${job.id}:`, error);
       }
     }
+    let renderedScopes: Awaited<ReturnType<typeof measureRenderedVideoScopes>>;
+    try {
+      renderedScopes = await measureRenderedVideoScopes(outputPath, outputProbe.duration);
+    } catch (error) {
+      console.warn(`[video-edit-worker] Rendered-file scopes unavailable for job ${job.id}:`, error);
+    }
+    const colorPolicy = {
+      ...hdrPolicy,
+      sourceSpaces: mediaInfo.map((item) => describeVideoColorSpace(item)),
+      warnings: [...hdrPolicy.warnings, ...lutWarnings, ...renderWarnings],
+    };
     const qualityReportBase = createVideoEditQualityReport({
       probe: outputProbe,
       expectedDuration: renderDuration,
@@ -1836,7 +1867,8 @@ async function processClaimedJob(jobId: string) {
       ...(audioLoudness ? { audioLoudness } : {}),
       ...(visualDefects ? { visualDefects } : {}),
       ...(transcript ? { speechBoundaryIssues: findSpeechBoundaryIssues(plan, transcript) } : {}),
-      colorPolicy: hdrPolicy,
+      ...(renderedScopes ? { scopes: renderedScopes } : {}),
+      colorPolicy,
     });
     let editorialReview: VideoEditEditorialReview | undefined;
     let reviewNotice: string | undefined;
@@ -2377,7 +2409,7 @@ export async function runVideoEditWorker() {
     while (!stopping) {
       try {
         workerActivity = "polling queues";
-        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob, processNextSocialPublishingJob];
+        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob, processNextSocialPublishingJob, processNextMediaProxy];
         let processed = false;
         for (let offset = 0; offset < queues.length && !processed; offset += 1) {
           const index = (queueTurn + offset) % queues.length;
