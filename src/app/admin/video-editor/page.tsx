@@ -6808,6 +6808,7 @@ export default function AdminVideoEditorPage() {
                   jobId={jobDetail.id}
                   clipCount={jobDetail.sourceAssetIds?.length ?? selectedVideoIds.length ?? 1}
                   onApply={handleColourMatchApply}
+                  onPlanUpdated={(plan) => updatePlanDraft(plan as EditPlan)}
                   savedReport={(jobDetail.matchReport as ColourMatchJobReport | null) ?? null}
                 />
               )}

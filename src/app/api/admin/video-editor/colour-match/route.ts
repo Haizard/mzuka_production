@@ -5,6 +5,8 @@ import { prisma } from "@/lib/db";
 import { getLocalMediaPath } from "@/lib/video-editor-storage";
 import { colourMatchClips } from "@/lib/video-edit-frame-stats";
 import type { Prisma } from "@prisma/client";
+import { mergeColorMatchIntoGrade } from "@/lib/video-color-match";
+import { VideoEditPlanSchema } from "@/lib/video-edit-plan";
 
 export const runtime = "nodejs";
 
@@ -35,7 +37,7 @@ export async function POST(request: NextRequest) {
 
   const job = await prisma.videoEditJob.findUnique({
     where: { id: parsed.data.jobId },
-    select: { sourceAssetIds: true },
+    select: { sourceAssetIds: true, plan: true },
   });
   if (!job || !Array.isArray(job.sourceAssetIds)) {
     return NextResponse.json({ error: "Job or sources not found." }, { status: 404 });
@@ -89,9 +91,37 @@ export async function POST(request: NextRequest) {
     createdAt: new Date().toISOString(),
     results,
   };
+
+  // Persist the matched grades into the stored plan so they survive a reload
+  // and are used by the next render.
+  const parsedPlan = job.plan ? VideoEditPlanSchema.safeParse(job.plan) : null;
+  let nextPlan = parsedPlan?.success ? parsedPlan.data : null;
+  if (nextPlan) {
+    const appliedByClip = new Map<number, { exposure: number; temperature: number; tint: number; contrast: number; saturation: number; whites: number; blacks: number }>();
+    for (const result of results) {
+      if (result.applied && result.deltas) {
+        appliedByClip.set(result.clipNumber, result.deltas as { exposure: number; temperature: number; tint: number; contrast: number; saturation: number; whites: number; blacks: number });
+      }
+    }
+    nextPlan = {
+      ...nextPlan,
+      segments: nextPlan.segments.map((segment) => {
+        const deltas = appliedByClip.get(segment.clipNumber);
+        if (!deltas) return segment;
+        return { ...segment, grade: mergeColorMatchIntoGrade(segment.grade, deltas, 1) };
+      }),
+    };
+  }
+
   await prisma.videoEditJob
-    .update({ where: { id: parsed.data.jobId }, data: { matchReport: report as unknown as Prisma.InputJsonValue } })
+    .update({
+      where: { id: parsed.data.jobId },
+      data: {
+        matchReport: report as unknown as Prisma.InputJsonValue,
+        ...(nextPlan ? { plan: nextPlan as unknown as Prisma.InputJsonValue } : {}),
+      },
+    })
     .catch(() => null);
 
-  return NextResponse.json({ referenceClipNumber: parsed.data.referenceClipNumber, results, report });
+  return NextResponse.json({ referenceClipNumber: parsed.data.referenceClipNumber, results, report, plan: nextPlan });
 }

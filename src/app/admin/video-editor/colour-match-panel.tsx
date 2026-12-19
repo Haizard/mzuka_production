@@ -21,11 +21,13 @@ export function ColourMatchPanel({
   jobId,
   clipCount,
   onApply,
+  onPlanUpdated,
   savedReport,
 }: Readonly<{
   jobId: string;
   clipCount: number;
   onApply: (targetClipNumber: number, deltas: ColourMatchDeltas) => void;
+  onPlanUpdated?: (plan: unknown) => void;
   savedReport?: ColourMatchJobReport | null;
 }>) {
   const [reference, setReference] = useState(savedReport?.referenceClipNumber ?? 1);
@@ -60,19 +62,21 @@ export function ColourMatchPanel({
       const payload = await response.json().catch(() => null) as {
         results?: ColourMatchJobReport["results"];
         report?: ColourMatchJobReport;
+        plan?: unknown;
         error?: string;
       } | null;
       if (!response.ok) {
         setMessage(payload?.error ?? "Colour match failed.");
         return;
       }
-      let appliedCount = 0;
-      for (const result of payload?.results ?? []) {
-        if (result.applied && result.deltas) {
-          onApply(result.clipNumber, result.deltas);
-          appliedCount++;
+      if (payload?.plan && onPlanUpdated) {
+        onPlanUpdated(payload.plan);
+      } else {
+        for (const result of payload?.results ?? []) {
+          if (result.applied && result.deltas) onApply(result.clipNumber, result.deltas);
         }
       }
+      const appliedCount = (payload?.results ?? []).filter((r) => r.applied && r.deltas).length;
       if (payload?.report) setReport(payload.report);
       const warnings = (payload?.results ?? []).flatMap((r) => r.warnings);
       setMessage(`Applied to ${appliedCount} clip(s).${warnings.length ? " " + warnings.join(" ") : ""}`);
