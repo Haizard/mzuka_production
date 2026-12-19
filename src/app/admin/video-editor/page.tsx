@@ -80,6 +80,8 @@ import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from 
 import { applySyncOffsets } from "@/lib/video-edit-sync";
 import { savePlanRecovery, loadPlanRecovery, clearPlanRecovery } from "@/lib/video-edit-recovery";
 import { buildPublishRequest } from "@/lib/video-edit-publish";
+import { createVersion, branchFromVersion, type PlanVersion } from "@/lib/video-edit-versions";
+import { buildLivePreviewFilters } from "@/lib/video-edit-live-preview";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -610,6 +612,7 @@ export default function AdminVideoEditorPage() {
   const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [editedPlan, setEditedPlan] = useState<EditPlan | null>(null);
   const [planCheckpoints, setPlanCheckpoints] = useState<PlanCheckpoint[]>([]);
+  const [planVersions, setPlanVersions] = useState<PlanVersion[]>([]);
   const [checkpointName, setCheckpointName] = useState("");
   const [captionDraft, setCaptionDraft] = useState("");
   const [planSaveStatus, setPlanSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
@@ -2580,6 +2583,19 @@ export default function AdminVideoEditorPage() {
     }
   };
 
+  const handleCreateVersion = (name: string) => {
+    if (!editedPlan) return;
+    const version = createVersion(name.trim() || `Version ${planVersions.length + 1}`, editedPlan);
+    setPlanVersions((current) => [...current, version]);
+    setPageError(null);
+  };
+
+  const handleRestoreVersion = (version: PlanVersion) => {
+    if (!version.plan) return;
+    updatePlanDraft(version.plan);
+    setPageError(`Restored version “${version.name}”.`);
+  };
+
   const handleBatchExport = async () => {
     const plan = editedPlan ?? jobDetail?.plan;
     if (!activeJobId || !plan || batchQualities.length === 0) return;
@@ -3694,6 +3710,9 @@ export default function AdminVideoEditorPage() {
                             planSaveStatus === "saved" ? "Draft saved" :
                               planSaveStatus === "error" ? "Save failed" : "Unsaved changes"}
                         </span>
+                        <span className="hidden text-[10px] text-zinc-600 sm:inline" title="Live preview filters">
+                          {buildLivePreviewFilters(editedPlan).join(" · ") || "no filters"}
+                        </span>
                         <span className="hidden h-4 border-l border-zinc-700 sm:block" />
                         <input
                           type="text"
@@ -3730,6 +3749,27 @@ export default function AdminVideoEditorPage() {
                           ))}
                         </div>
                       )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-zinc-500">Versions:</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateVersion(checkpointName || `Version ${planVersions.length + 1}`)}
+                          disabled={!editedPlan}
+                          className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                        >
+                          Save version
+                        </button>
+                        {planVersions.map((version) => (
+                          <button
+                            key={version.id}
+                            type="button"
+                            onClick={() => handleRestoreVersion(version)}
+                            className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                          >
+                            {version.name}
+                          </button>
+                        ))}
+                      </div>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <div className="space-y-3 rounded border border-amber-900/60 bg-amber-950/10 p-3 sm:col-span-2">
                           <div>

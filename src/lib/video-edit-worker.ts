@@ -14,6 +14,7 @@ import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR
 import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
+import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import {
   generatePlannerTextWithFallback,
   generateGeminiVideoText,
@@ -2437,6 +2438,7 @@ export async function processNextVideoEditJob(): Promise<boolean> {
     console.info(`[video-edit-worker] Edit job ${candidate.id} processing finished.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown video edit failure.";
+    recordRenderFailure(candidate.id, error, { stage: "processNextVideoEditJob" });
     const failed = await prisma.videoEditJob.updateMany({
       where: { id: candidate.id, status: "PROCESSING" },
       data: { status: "FAILED", error: message.slice(0, 2000) },
