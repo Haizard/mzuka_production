@@ -74,6 +74,7 @@ import { MulticamSyncPanel } from "./multicam-sync-panel";
 import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
 import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
+import { ProductionToolsPanel } from "./production-tools-panel";
 import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
@@ -6761,6 +6762,16 @@ export default function AdminVideoEditorPage() {
                   canManage={Boolean(workspace?.canApprove)}
                   monitorTimeSeconds={() => programVideoRef.current?.currentTime ?? 0}
                   onQueued={() => { void loadWorkspace(); }}
+                />
+              )}
+
+              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ProductionToolsPanel
+                  editedPlan={editedPlan}
+                  planVersions={planVersions}
+                  onCreateVersion={handleCreateVersion}
+                  onRestoreVersion={handleRestoreVersion}
+                  onScanWatchFolder={handleScanWatchFolder}
                 />
               )}
 
