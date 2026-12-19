@@ -83,6 +83,8 @@ import { buildPublishRequest } from "@/lib/video-edit-publish";
 import { createVersion, branchFromVersion, type PlanVersion } from "@/lib/video-edit-versions";
 import { buildLivePreviewFilters } from "@/lib/video-edit-live-preview";
 import { serializeProject, deserializeProject } from "@/lib/video-edit-cloud-sync";
+import { buildVoiceCloneRequest } from "@/lib/video-edit-voice";
+import { buildObjectRemovalRequest } from "@/lib/video-edit-object-removal";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -1938,6 +1940,20 @@ export default function AdminVideoEditorPage() {
     }
     downloadTextFile(`${plan.title || "publish"}-${platform}.json`, JSON.stringify(req, null, 2), "application/json");
     setPageError(null);
+  };
+
+  const handleVoiceClonePayload = () => {
+    const plan = planRef.current ?? editedPlan;
+    if (!plan) return;
+    const req = buildVoiceCloneRequest("", { targetLanguage: "Swahili", outputFormat: "mp3" });
+    downloadTextFile(`${plan.title || "voice"}-voice-clone.json`, JSON.stringify(req, null, 2), "application/json");
+  };
+
+  const handleObjectRemovalPayload = () => {
+    const plan = planRef.current ?? editedPlan;
+    if (!plan) return;
+    const req = buildObjectRemovalRequest("", { mode: "remove", outputFormat: "png" });
+    downloadTextFile(`${plan.title || "object"}-removal.json`, JSON.stringify(req, null, 2), "application/json");
   };
 
   const handleExportProjectJson = () => {
@@ -6665,6 +6681,20 @@ export default function AdminVideoEditorPage() {
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
                         Import project JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleVoiceClonePayload}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Voice clone payload
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleObjectRemovalPayload}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Object removal payload
                       </button>
                       <input
                         ref={projectJsonInputRef}
