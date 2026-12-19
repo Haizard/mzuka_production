@@ -110,7 +110,8 @@ export async function uploadMediaAssetAction(
   mediaKind: "PHOTO" | "VIDEO",
   width?: number,
   height?: number,
-  sizeBytes?: number
+  sizeBytes?: number,
+  contentHash?: string
 ) {
   try {
     const user = await requireGalleriesUpload();
@@ -128,6 +129,15 @@ export async function uploadMediaAssetAction(
       return { success: false, error: "File type does not match the selected media kind" };
     }
 
+    let duplicateWarning: { id: string; filename: string } | null = null;
+    if (contentHash) {
+      const dup = await prisma.mediaAsset.findFirst({
+        where: { galleryId, contentHash },
+        select: { id: true, filename: true },
+      });
+      if (dup) duplicateWarning = dup;
+    }
+
     if (mediaKind === "VIDEO" && getVideoEditStorageProvider() === "LOCAL") {
       const originalKey = createLocalMediaKey("uploads", `${randomUUID()}.source`);
       const mediaAsset = await prisma.mediaAsset.create({
@@ -141,6 +151,7 @@ export async function uploadMediaAssetAction(
           width,
           height,
           sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+          contentHash: contentHash ?? null,
           releaseStatus: "DRAFT",
           uploadedByStaffId: user.id,
         },
@@ -160,6 +171,7 @@ export async function uploadMediaAssetAction(
         success: true,
         mediaAsset,
         uploadUrl: `/api/admin/video-editor/uploads/${mediaAsset.id}`,
+        duplicateWarning,
       };
     }
 
@@ -182,6 +194,7 @@ export async function uploadMediaAssetAction(
         width,
         height,
         sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+        contentHash: contentHash ?? null,
         releaseStatus: "DRAFT",
         uploadedByStaffId: user.id,
       },
@@ -201,6 +214,7 @@ export async function uploadMediaAssetAction(
       success: true,
       mediaAsset,
       uploadUrl: uploadResult.uploadUrl,
+      duplicateWarning,
     };
   } catch (error) {
     console.error("Failed to upload media asset:", error);

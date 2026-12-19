@@ -166,6 +166,23 @@ export async function listR2BookingFiles(bookingId: string, folder?: MediaFolder
   return results;
 }
 
+export async function listR2Objects(prefix: string): Promise<Array<{ key: string; size: number; lastModified: Date }>> {
+  const bucket = getR2BucketName();
+  const results: Array<{ key: string; size: number; lastModified: Date }> = [];
+  let continuationToken: string | undefined;
+  do {
+    const response = await getR2Client().send(new ListObjectsV2Command({
+      Bucket: bucket, Prefix: prefix, ContinuationToken: continuationToken, MaxKeys: 1000,
+    }));
+    for (const item of response.Contents ?? []) {
+      if (!item.Key || item.Key.endsWith("/")) continue;
+      results.push({ key: item.Key, size: item.Size ?? 0, lastModified: item.LastModified ?? new Date() });
+    }
+    continuationToken = response.NextContinuationToken;
+  } while (continuationToken);
+  return results;
+}
+
 export async function getR2ObjectStream(key: string, range?: { start: number; end: number }): Promise<{ body: Readable; contentLength: number } | null> {
   try {
     const response = await getR2Client().send(new GetObjectCommand({

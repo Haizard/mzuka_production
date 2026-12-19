@@ -72,6 +72,7 @@ import { SpeedRampEditor } from "./speed-ramp-editor";
 import { BrandKitPanel } from "./brand-kit-panel";
 import { MulticamSyncPanel } from "./multicam-sync-panel";
 import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
+import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
@@ -2764,6 +2765,7 @@ export default function AdminVideoEditorPage() {
         </div>
         <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
       </header>
+      <QueueHealthBanner />
 
       <AdvancedAiPanel
         jobId={activeJobId}

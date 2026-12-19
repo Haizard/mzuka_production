@@ -1473,3 +1473,29 @@ Built 2026-12-19. This closes `docs/editor-production-gaps.md` Gap 10.
 - UI: `src/app/admin/video-editor/export-presets-panel.tsx` ("Platform export presets") shows the preset list, the chosen preset values and source link, caption mode select, cover frame time with "Use monitor time", a package preview list, QC gate rules and the queue button. It also shows the saved package with download links, or the blocking reasons and QC checks when blocked.
 - Tests (`src/tests/video-export-presets.test.ts`, 9 tests): preset table, 16:9 to 9:16 Reel fill, 90 s limit rejection, 4K source/aspect/caption/cover rules, encode arg overrides, skipped burn-in caption inputs, sidecar and package file naming, QC pass/block cases, manifest and readme builders. Worker check on a local FFmpeg render: an Instagram Reel job from a 16:9 source produced 1080×1920 output, and both the burn-in job and the sidecar-srt job produced `READY` packages with matching SHA-256 on the output, video entry, manifest and every stored file; `captions.srt` held the plan cues.
 - Remaining limits: preset values are built-in code only; admin-editable preset copies were not added, and applying a preset creates a new job rather than editing an existing job in place. Thumbnail "asset" source uses brand-kit assets; there is no separate image picker for other gallery images. QC uses the existing quality report data (loudness, black detection, scopes) and does not add a separate picture freeze block to the gate. Package files download one by one; there is no single ZIP file. The worker CLI test ran in a non-production local storage setup; R2 and S3 package upload/download paths were type-checked but not exercised here because R2 credentials are not present. The panel was not clicked in a browser.
+
+## Media lifecycle (Gap 11)
+
+- Schema: `MediaAsset.contentHash`, `archivedAt`, `replacedByAssetId`; index on `contentHash` (migration `20261219180000_media_lifecycle`).
+- Pure helpers in `src/lib/media-lifecycle.ts`: `sha256Stream`, `decideRenderRetention`, `isOrphanStorageObject`, `findDuplicateByHash`, `computeStorageUsage`, `formatBytes`; retention rules in `MEDIA_RETENTION_RULES`.
+- Actions in `src/app/admin/galleries/media-lifecycle-actions.ts`: usage totals, duplicate check, content-hash recording, archive, relink, dry-run/live cleanup with audit entries.
+- Upload action accepts optional `contentHash` and returns `duplicateWarning`.
+- Admin page `/admin/media-lifecycle` shows usage and cleanup panel.
+
+## Worker operations (Gap 12)
+
+- Schema: `VideoEditJob.priority`, `priorityReason`, `workerId`, `heartbeatAt`, `runReport`; `AiUsageEvent` table; index `[status, priority, createdAt]` (migration `20261219200000_worker_operations`).
+- Claim order uses priority desc then createdAt asc; heartbeat updated every 30s during processing; stuck jobs recoverable via `recoverStuckVideoEditJobs`.
+- Pure helpers in `src/lib/video-worker-ops.ts`: `resolveEncoder`, `isStuckJob`, `buildQueueHealth`, `computeAgedPriority`, `makeRunReport`.
+- Queue health action and banner in the video editor.
+
+## Text-based editing upgrades (Gap 13)
+
+- Schema: `VideoCaptionTranslation` table (migration `20261219220000_text_editing`).
+- Pure helpers in `src/lib/video-text-editing.ts`: `removeRangesFromPlan`, language-aware `getFillerWords`/`isFillerWord`, `intersectSilenceRanges`, `findSilenceCandidates`.
+
+## Delivery protection (Gap 14)
+
+- Schema: `VideoDelivery` table (migration `20261219240000_delivery_protection`) and audit actions (migration `20261219240001_delivery_audit`).
+- Module `src/lib/video-forensic-watermark.ts`: delivery code generation, tile pattern, majority-vote decode, visible watermark filter builder.
+- Actions in `src/app/admin/galleries/delivery-protection-actions.ts`: create delivery, trace, revoke, download tracking.

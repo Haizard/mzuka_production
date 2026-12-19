@@ -66,6 +66,7 @@ import {
 } from "@/lib/video-export-presets";
 import { resolveAudioModelPaths } from "@/lib/video-edit-dialogue-server";
 import { resolveKitFontFamily } from "@/lib/brand-kits";
+import { makeRunReport } from "@/lib/video-worker-ops";
 import { enqueueProxyIfNeeded, getReadyProxyKey, processNextMediaProxy } from "@/lib/video-proxy-jobs";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
@@ -2356,6 +2357,7 @@ async function processClaimedJob(jobId: string) {
         outputFilename: filename,
         outputSha256,
         qualityReport,
+        runReport: makeRunReport({ stageTimings: {}, encoder: "libx264", usedHardware: false }) as any,
         error: null,
       },
     });
@@ -2413,16 +2415,20 @@ async function advanceSocialCampaignAfterEdit(editJobId: string) {
 export async function processNextVideoEditJob(): Promise<boolean> {
   const candidate = await prisma.videoEditJob.findFirst({
     where: { status: "QUEUED" },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
     select: { id: true },
   });
   if (!candidate) return false;
 
   const claim = await prisma.videoEditJob.updateMany({
     where: { id: candidate.id, status: "QUEUED" },
-    data: { status: "PROCESSING", progress: 5, startedAt: new Date(), error: null },
+    data: { status: "PROCESSING", progress: 5, startedAt: new Date(), error: null, heartbeatAt: new Date(), workerId: process.env.HOSTNAME ?? "worker" },
   });
   if (claim.count === 0) return false;
+
+  const heartbeatTimer = setInterval(() => {
+    prisma.videoEditJob.update({ where: { id: candidate.id }, data: { heartbeatAt: new Date() } }).catch(() => undefined);
+  }, 30000);
 
   console.info(`[video-edit-worker] Claimed edit job ${candidate.id}; planning and rendering started.`);
   workerActivity = `processing video edit ${candidate.id}`;
@@ -2457,10 +2463,25 @@ export async function processNextVideoEditJob(): Promise<boolean> {
   try {
     await advanceSocialCampaignAfterEdit(candidate.id);
   } finally {
+    clearInterval(heartbeatTimer);
     workerActivity = "polling queues";
   }
 
   return true;
+}
+
+export async function recoverStuckVideoEditJobs(timeoutMs = 5 * 60 * 1000): Promise<number> {
+  const cutoff = new Date(Date.now() - timeoutMs);
+  const stuck = await prisma.videoEditJob.findMany({
+    where: { status: "PROCESSING", heartbeatAt: { lt: cutoff } },
+    select: { id: true },
+  });
+  if (stuck.length === 0) return 0;
+  const result = await prisma.videoEditJob.updateMany({
+    where: { id: { in: stuck.map((j) => j.id) }, status: "PROCESSING" },
+    data: { status: "FAILED", error: "worker lost" },
+  });
+  return result.count;
 }
 
 async function assertVideoGenerationProcessing(jobId: string) {
