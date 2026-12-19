@@ -31,6 +31,24 @@ import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities"
 import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
 import { decidePlatformBrain } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { copyLocalMediaToFile } from "@/lib/video-editor-storage";
+import { downloadS3ObjectToFile } from "@/lib/s3";
+import { downloadR2ObjectToFile } from "@/lib/r2";
+import { analyzeMulticamSync } from "@/lib/video-edit-sync-server";
+import {
+  BrandKitWriteSchema,
+  createBrandKitSnapshot,
+  isKitFieldLocked,
+  sharedVisibilityWhere,
+  validateBrandFontFile,
+  validateBrandLogoFile,
+  type BrandKitFont,
+  type BrandKitLogoPlacement,
+  type BrandKitTokens,
+} from "@/lib/brand-kits";
 import {
   BUILT_IN_CAMERA_PROFILES,
   CameraProfileAiSchema,
@@ -147,6 +165,9 @@ type VideoEditorPresetSettings = z.infer<typeof VideoEditorPresetSettingsSchema>
 const CreateVideoEditorPresetSchema = z.object({
   name: z.string().trim().min(2).max(60),
   settings: VideoEditorPresetSettingsSchema,
+  scope: z.enum(["private", "studio"]).default("private"),
+  clientId: z.string().trim().min(1).max(120).optional(),
+  brandKitId: z.string().trim().min(1).max(120).optional(),
 });
 
 const CameraProfileWriteSchema = z.object({
@@ -162,6 +183,13 @@ const CameraProfileWriteSchema = z.object({
   output: CameraProfileOutputSchema.optional(),
   audio: CameraProfileAudioSchema.optional(),
   ai: CameraProfileAiSchema.optional(),
+  lensCorrection: z.object({
+    k1: z.number().finite().min(-1).max(1),
+    k2: z.number().finite().min(-1).max(1),
+    k3: z.number().finite().min(-1).max(1).optional(),
+    aspect: z.number().finite().min(0.25).max(4).optional(),
+    chromatic: z.number().finite().min(-1).max(1).optional(),
+  }).strict().optional(),
 }).strict();
 
 function isBuiltInCameraProfileSlug(slug: string) {
@@ -186,6 +214,7 @@ function buildStoredCameraProfileDefinition(
     ...(data.output ? { output: data.output } : {}),
     ...(data.audio ? { audio: data.audio } : {}),
     ...(data.ai ? { ai: data.ai } : {}),
+    ...(data.lensCorrection ? { lensCorrection: data.lensCorrection } : {}),
   });
 }
 
@@ -229,10 +258,36 @@ async function isAiProviderConfigured() {
   return Boolean(await getGeminiApiKey()) || isOpenRouterConfigured();
 }
 
+async function loadVisiblePresets(userId: string) {
+  try {
+    return await prisma.videoEditorPreset.findMany({
+      where: sharedVisibilityWhere(userId),
+      take: 50,
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, name: true, settings: true, scope: true, clientId: true, brandKitId: true, version: true, createdById: true, updatedAt: true },
+    });
+  } catch {
+    // Migration not applied yet: fall back to legacy private presets so the editor still opens.
+    const rows = await prisma.videoEditorPreset.findMany({
+      take: 30,
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, name: true, settings: true, updatedAt: true },
+    });
+    return rows.map((row) => ({
+      ...row,
+      scope: "private",
+      clientId: null as string | null,
+      brandKitId: null as string | null,
+      version: 1,
+      createdById: "",
+    }));
+  }
+}
+
 export async function getVideoEditWorkspaceAction() {
   const user = await requireAdminAccess("/admin/video-editor");
 
-  const [galleries, jobs, generatedShots, presets, cameraProfileStore] = await Promise.all([
+  const [galleries, jobs, generatedShots, presets, cameraProfileStore, brandKits] = await Promise.all([
     prisma.gallery.findMany({
       where: { mediaAssets: { some: { kind: "VIDEO" } } },
       select: {
@@ -276,12 +331,13 @@ export async function getVideoEditWorkspaceAction() {
         gallery: { select: { title: true } },
       },
     }),
-    prisma.videoEditorPreset.findMany({
-      take: 30,
-      orderBy: { updatedAt: "desc" },
-      select: { id: true, name: true, settings: true, updatedAt: true },
-    }),
+    loadVisiblePresets(user.id),
     loadStoredCameraProfiles(),
+    prisma.brandKit.findMany({
+      where: { isActive: true },
+      orderBy: { updatedAt: "desc" },
+      include: { assets: { orderBy: { createdAt: "asc" } } },
+    }).catch(() => []),
   ]);
 
   return {
@@ -325,10 +381,32 @@ export async function getVideoEditWorkspaceAction() {
       id: preset.id,
       name: preset.name,
       settings: VideoEditorPresetSettingsSchema.parse(preset.settings),
+      scope: preset.scope === "studio" ? "studio" as const : "private" as const,
+      clientId: preset.clientId,
+      brandKitId: preset.brandKitId,
+      version: preset.version,
+      createdById: preset.createdById,
       updatedAt: preset.updatedAt.toISOString(),
     })),
     cameraProfiles: cameraProfileStore.profiles,
     cameraProfileStorageAvailable: cameraProfileStore.storageAvailable,
+    brandKits: brandKits.map((kit) => ({
+      id: kit.id,
+      name: kit.name,
+      version: kit.version,
+      clientId: kit.clientId,
+      lockedFields: arrayOfStrings(kit.lockedFields),
+      tokens: parseBrandTokens(kit.tokens),
+      assets: kit.assets.map((asset) => ({
+        id: asset.id,
+        kind: asset.kind,
+        name: asset.name,
+        mimeType: asset.mimeType,
+        storageProvider: asset.storageProvider,
+        storageKey: asset.storageKey,
+        meta: asset.meta && typeof asset.meta === "object" && !Array.isArray(asset.meta) ? asset.meta as Record<string, unknown> : {},
+      })),
+    })),
   };
 }
 
@@ -485,8 +563,15 @@ export async function createVideoEditorPresetAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid video editor preset." };
   }
   const preset = await prisma.videoEditorPreset.create({
-    data: { createdById: user.id, name: parsed.data.name, settings: parsed.data.settings as Prisma.InputJsonValue },
-    select: { id: true, name: true, settings: true, updatedAt: true },
+    data: {
+      createdById: user.id,
+      name: parsed.data.name,
+      settings: parsed.data.settings as Prisma.InputJsonValue,
+      scope: parsed.data.scope,
+      clientId: parsed.data.clientId ?? null,
+      brandKitId: parsed.data.brandKitId ?? null,
+    },
+    select: { id: true, name: true, settings: true, updatedAt: true, scope: true, version: true },
   });
   return { success: true as const, preset: { ...preset, settings: VideoEditorPresetSettingsSchema.parse(preset.settings), updatedAt: preset.updatedAt.toISOString() } };
 }
@@ -495,7 +580,12 @@ export async function deleteVideoEditorPresetAction(presetId: string) {
   const user = await requireAdminAccess("/admin/video-editor");
   const parsed = z.string().cuid().safeParse(presetId);
   if (!parsed.success) return { success: false as const, error: "Invalid preset." };
-  await prisma.videoEditorPreset.deleteMany({ where: { id: parsed.data, createdById: user.id } });
+  await prisma.videoEditorPreset.deleteMany({
+    where: {
+      id: parsed.data,
+      OR: [{ createdById: user.id }, { scope: "studio" }],
+    },
+  });
   return { success: true as const };
 }
 
@@ -759,14 +849,262 @@ export async function getVideoRevisionComparisonAction(jobId: string) {
   return { success: true as const, current: { id: job.id, prompt: job.prompt, status: job.status, mediaAssetId: job.outputMediaAssetId }, previous: job.revisionOfJob ? { id: job.revisionOfJob.id, prompt: job.revisionOfJob.prompt, status: job.revisionOfJob.status, mediaAssetId: job.revisionOfJob.outputMediaAssetId } : null };
 }
 
-const TemplateSchema = z.object({ name: z.string().trim().min(2).max(60), description: z.string().trim().max(500).optional(), settings: z.record(z.string(), z.unknown()) });
+const TemplateSchema = z.object({
+  name: z.string().trim().min(2).max(60),
+  description: z.string().trim().max(500).optional(),
+  settings: z.record(z.string(), z.unknown()),
+  scope: z.enum(["private", "studio"]).default("private"),
+  clientId: z.string().trim().min(1).max(120).optional(),
+  brandKitId: z.string().trim().min(1).max(120).optional(),
+});
 export async function createVideoEditorTemplateAction(input: unknown) {
   const user = await requireAdminAccess("/admin/video-editor");
   const parsed = TemplateSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Enter a template name and valid settings." };
-  const template = await prisma.videoEditorTemplate.create({ data: { createdById: user.id, name: parsed.data.name, description: parsed.data.description || null, settings: parsed.data.settings as Prisma.InputJsonValue }, select: { id: true, name: true, description: true, settings: true, updatedAt: true } });
-  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_TEMPLATE_CREATED", entity: "VideoEditorTemplate", entityId: template.id, metadata: { name: template.name } } });
+  const template = await prisma.videoEditorTemplate.create({
+    data: {
+      createdById: user.id,
+      name: parsed.data.name,
+      description: parsed.data.description || null,
+      settings: parsed.data.settings as Prisma.InputJsonValue,
+      scope: parsed.data.scope,
+      clientId: parsed.data.clientId ?? null,
+      brandKitId: parsed.data.brandKitId ?? null,
+    },
+    select: { id: true, name: true, description: true, settings: true, updatedAt: true, scope: true, version: true },
+  });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_TEMPLATE_CREATED", entity: "VideoEditorTemplate", entityId: template.id, metadata: { name: template.name, scope: template.scope } } });
   return { success: true as const, template };
+}
+
+export async function listSharedVideoEditorTemplatesAction() {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const templates = await prisma.videoEditorTemplate.findMany({
+    where: sharedVisibilityWhere(user.id),
+    orderBy: { updatedAt: "desc" },
+    take: 50,
+    select: { id: true, name: true, description: true, settings: true, scope: true, clientId: true, brandKitId: true, version: true, createdById: true, updatedAt: true },
+  });
+  return {
+    success: true as const,
+    templates: templates.map((template) => ({ ...template, updatedAt: template.updatedAt.toISOString() })),
+  };
+}
+
+// ── Gap 7: multicam audio sync ───────────────────────────────────────────────
+
+const AnalyzeMulticamSyncSchema = z.object({
+  jobId: z.string().cuid(),
+  referenceClipNumber: z.number().int().min(1).max(5),
+  windowStartSeconds: z.number().finite().min(0).optional(),
+  windowDurationSeconds: z.number().finite().min(5).max(180).optional(),
+});
+
+export async function analyzeMulticamSyncAction(input: unknown) {
+  await requireAdminAccess("/admin/video-editor");
+  const parsed = AnalyzeMulticamSyncSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid sync request." };
+  const job = await prisma.videoEditJob.findUnique({
+    where: { id: parsed.data.jobId },
+    select: { id: true, galleryId: true, sourceAssetIds: true, sourceDurations: true, transcript: true },
+  });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const sourceIds = Array.isArray(job.sourceAssetIds) ? job.sourceAssetIds.filter((id): id is string => typeof id === "string") : [];
+  const durations = Array.isArray(job.sourceDurations) ? job.sourceDurations.map((value) => Number(value)) : [];
+  const assets = await prisma.mediaAsset.findMany({
+    where: { id: { in: sourceIds }, galleryId: job.galleryId, kind: "VIDEO" },
+    select: { id: true, storageProvider: true, originalKey: true, sizeBytes: true },
+  });
+  const byId = new Map(assets.map((asset) => [asset.id, asset]));
+  const ordered = sourceIds.map((id) => byId.get(id));
+  if (ordered.some((asset) => !asset)) return { success: false as const, error: "One or more source videos are no longer available." };
+  const transcript = VideoTranscriptSchema.safeParse(job.transcript);
+  const wordsByClip = new Map<number, Array<{ text: string; startSeconds: number; endSeconds: number }>>();
+  if (transcript.success) {
+    for (const clip of transcript.data.clips) {
+      wordsByClip.set(clip.clipNumber, clip.words.map((word) => ({ text: word.text, startSeconds: word.startSeconds, endSeconds: word.endSeconds })));
+    }
+  }
+  const workspace = await mkdtemp(join(tmpdir(), "mg-multicam-sync-"));
+  try {
+    const clips: Array<{ clipNumber: number; path: string; durationSeconds: number; transcriptWords?: Array<{ text: string; startSeconds: number; endSeconds: number }> }> = [];
+    for (let index = 0; index < ordered.length; index += 1) {
+      const asset = ordered[index]!;
+      const path = join(workspace, `source-${index}`);
+      const limit = 2 * 1024 * 1024 * 1024;
+      if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, path, limit);
+      else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, path, limit);
+      else await downloadS3ObjectToFile(asset.originalKey, path, limit);
+      const words = wordsByClip.get(index + 1);
+      clips.push({
+        clipNumber: index + 1,
+        path,
+        durationSeconds: durations[index] ?? 0,
+        ...(words ? { transcriptWords: words } : {}),
+      });
+    }
+    const report = await analyzeMulticamSync({
+      clips,
+      referenceClipNumber: parsed.data.referenceClipNumber,
+      ...(parsed.data.windowStartSeconds !== undefined ? { windowStartSeconds: parsed.data.windowStartSeconds } : {}),
+      ...(parsed.data.windowDurationSeconds !== undefined ? { windowDurationSeconds: parsed.data.windowDurationSeconds } : {}),
+    });
+    await prisma.videoEditJob.update({ where: { id: job.id }, data: { syncReport: report as unknown as Prisma.InputJsonValue } }).catch(() => null);
+    return { success: true as const, report };
+  } catch (error) {
+    return { success: false as const, error: error instanceof Error ? error.message : "Could not analyze audio sync." };
+  } finally {
+    await rm(workspace, { recursive: true, force: true }).catch(() => null);
+  }
+}
+
+// ── Gap 8: brand kits ────────────────────────────────────────────────────────
+
+function arrayOfStrings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function parseBrandTokens(value: unknown): BrandKitTokens {
+  const parsed = z.object({
+    primary: z.string().default("#111827"),
+    secondary: z.string().default("#374151"),
+    accent: z.string().default("#f59e0b"),
+    background: z.string().default("#000000"),
+    text: z.string().default("#ffffff"),
+    headingFontId: z.string().optional(),
+    bodyFontId: z.string().optional(),
+  }).parse(value ?? {});
+  return parsed;
+}
+
+const AddBrandKitAssetSchema = z.object({
+  brandKitId: z.string().cuid(),
+  kind: z.enum(["LOGO", "FONT", "LOWER_THIRD", "CARD"]),
+  name: z.string().trim().min(1).max(120),
+  filename: z.string().trim().min(1).max(200),
+  mimeType: z.string().trim().min(1).max(120),
+  sizeBytes: z.number().int().positive(),
+  storageProvider: z.enum(["LOCAL", "R2", "S3"]).default("S3"),
+  storageKey: z.string().trim().min(1).max(500),
+  meta: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+
+export async function addBrandKitAssetAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = AddBrandKitAssetSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid brand asset." };
+  if (parsed.data.kind === "FONT") {
+    const check = validateBrandFontFile({ filename: parsed.data.filename, mimeType: parsed.data.mimeType, sizeBytes: parsed.data.sizeBytes });
+    if (!check.ok) return { success: false as const, error: check.error };
+  } else if (parsed.data.kind === "LOGO") {
+    const check = validateBrandLogoFile({ filename: parsed.data.filename, sizeBytes: parsed.data.sizeBytes });
+    if (!check.ok) return { success: false as const, error: check.error };
+  }
+  const kit = await prisma.brandKit.findUnique({ where: { id: parsed.data.brandKitId }, select: { id: true, lockedFields: true } });
+  if (!kit) return { success: false as const, error: "Brand kit not found." };
+  const meta = { ...(parsed.data.meta ?? {}), filename: parsed.data.filename, licenceAcceptedAt: parsed.data.kind === "FONT" ? new Date().toISOString() : undefined, licenceAcceptedBy: parsed.data.kind === "FONT" ? user.id : undefined };
+  const asset = await prisma.brandKitAsset.create({
+    data: {
+      brandKitId: kit.id,
+      kind: parsed.data.kind,
+      name: parsed.data.name,
+      storageProvider: parsed.data.storageProvider,
+      storageKey: parsed.data.storageKey,
+      mimeType: parsed.data.mimeType,
+      sizeBytes: BigInt(parsed.data.sizeBytes),
+      meta: meta as Prisma.InputJsonValue,
+    },
+    select: { id: true, kind: true, name: true, mimeType: true, storageKey: true },
+  });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_BRAND_KIT_ASSET_ADDED", entity: "BrandKitAsset", entityId: asset.id, metadata: { brandKitId: kit.id, kind: asset.kind, name: asset.name } } });
+  return { success: true as const, asset };
+}
+
+export async function createBrandKitAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = BrandKitWriteSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid brand kit." };
+  const kit = await prisma.brandKit.create({
+    data: {
+      name: parsed.data.name,
+      clientId: parsed.data.clientId ?? null,
+      isActive: parsed.data.isActive,
+      tokens: parsed.data.tokens as Prisma.InputJsonValue,
+      lockedFields: parsed.data.lockedFields as unknown as Prisma.InputJsonValue,
+      createdById: user.id,
+    },
+  });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_BRAND_KIT_CREATED", entity: "BrandKit", entityId: kit.id, metadata: { name: kit.name } } });
+  return { success: true as const, kit: { id: kit.id, name: kit.name, version: kit.version, tokens: parsed.data.tokens, lockedFields: parsed.data.lockedFields } };
+}
+
+export async function updateBrandKitAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = BrandKitWriteSchema.extend({ id: z.string().cuid(), adminOverride: z.boolean().optional() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid brand kit." };
+  const existing = await prisma.brandKit.findUnique({ where: { id: parsed.data.id }, select: { id: true, tokens: true, lockedFields: true } });
+  if (!existing) return { success: false as const, error: "Brand kit not found." };
+  const existingTokens = parseBrandTokens(existing.tokens);
+  if (!parsed.data.adminOverride && isKitFieldLocked({ id: existing.id, name: "", version: 1, tokens: existingTokens, logos: [], fonts: [], lockedFields: arrayOfStrings(existing.lockedFields) as Array<"tokens" | "logo" | "font"> }, "tokens")) {
+    return { success: false as const, error: "Brand colours are locked for this kit. An admin override is required." };
+  }
+  const updated = await prisma.brandKit.update({
+    where: { id: existing.id },
+    data: {
+      name: parsed.data.name,
+      clientId: parsed.data.clientId ?? null,
+      isActive: parsed.data.isActive,
+      tokens: parsed.data.tokens as Prisma.InputJsonValue,
+      lockedFields: parsed.data.lockedFields as unknown as Prisma.InputJsonValue,
+      version: { increment: 1 },
+    },
+  });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_BRAND_KIT_UPDATED", entity: "BrandKit", entityId: updated.id, metadata: { name: updated.name, version: updated.version, adminOverride: parsed.data.adminOverride ?? false } } });
+  return { success: true as const, kit: { id: updated.id, name: updated.name, version: updated.version, tokens: parsed.data.tokens, lockedFields: parsed.data.lockedFields } };
+}
+
+export async function deleteBrandKitAction(kitId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.string().cuid().safeParse(kitId);
+  if (!parsed.success) return { success: false as const, error: "Invalid brand kit." };
+  await prisma.brandKit.deleteMany({ where: { id: parsed.data } });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_BRAND_KIT_DELETED", entity: "BrandKit", entityId: parsed.data } }).catch(() => null);
+  return { success: true as const };
+}
+
+/** Returns the snapshot an editor stores on a plan when applying a kit. */
+export async function getBrandKitSnapshotAction(brandKitInput: unknown) {
+  await requireAdminAccess("/admin/video-editor");
+  const parsed = z.string().cuid().safeParse(brandKitInput);
+  if (!parsed.success) return { success: false as const, error: "Invalid brand kit." };
+  const kit = await prisma.brandKit.findUnique({ where: { id: parsed.data }, include: { assets: { orderBy: { createdAt: "asc" } } } });
+  if (!kit) return { success: false as const, error: "Brand kit not found." };
+  const tokens = parseBrandTokens(kit.tokens);
+  const logos: BrandKitLogoPlacement[] = kit.assets.filter((asset) => asset.kind === "LOGO").map((asset) => {
+    const meta = asset.meta && typeof asset.meta === "object" && !Array.isArray(asset.meta) ? asset.meta as Record<string, unknown> : {};
+    const placement = z.object({ position: z.enum(["top-left", "top-right", "bottom-left", "bottom-right", "custom"]).default("top-right"), x: z.number().optional(), y: z.number().optional(), widthRatio: z.number().default(0.12), opacity: z.number().default(1), marginRatio: z.number().default(0.04), safeAreaLock: z.boolean().default(true) }).safeParse(meta);
+    const p = placement.success ? placement.data : { position: "top-right" as const, widthRatio: 0.12, opacity: 1, marginRatio: 0.04, safeAreaLock: true };
+    const base = { assetKey: asset.id, widthRatio: p.widthRatio, opacity: p.opacity, marginRatio: p.marginRatio, safeAreaLock: p.safeAreaLock };
+    return p.position === "custom" && p.x !== undefined && p.y !== undefined
+      ? { ...base, position: "custom" as const, x: p.x, y: p.y }
+      : { ...base, position: p.position === "custom" ? "top-right" as const : p.position };
+  });
+  const fonts: BrandKitFont[] = kit.assets.filter((asset) => asset.kind === "FONT").flatMap((asset) => {
+    const meta = asset.meta && typeof asset.meta === "object" && !Array.isArray(asset.meta) ? asset.meta as Record<string, unknown> : {};
+    const id = typeof meta.fontId === "string" ? meta.fontId : asset.id.toLowerCase().replace(/[^a-z0-9-]/g, "-");
+    const family = typeof meta.family === "string" ? meta.family : asset.name;
+    return [{ id, family, assetKey: asset.id, cssStack: `'${family.replace(/'/g, "")}', Arial, sans-serif` }];
+  });
+  const snapshot = createBrandKitSnapshot({
+    id: kit.id,
+    name: kit.name,
+    version: kit.version,
+    tokens,
+    logos,
+    fonts,
+    lockedFields: arrayOfStrings(kit.lockedFields).filter((field): field is "tokens" | "logo" | "font" => field === "tokens" || field === "logo" || field === "font"),
+  });
+  return { success: true as const, snapshot };
 }
 
 export async function createVideoEditJobAction(input: unknown) {

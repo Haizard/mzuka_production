@@ -68,6 +68,21 @@ import { CameraProfileManager } from "./camera-profile-manager";
 import { VideoScopes } from "./video-scopes";
 import { RenderedScopes } from "./rendered-scopes";
 import { TimelineOverview } from "./timeline-overview";
+import { SpeedRampEditor } from "./speed-ramp-editor";
+import { BrandKitPanel } from "./brand-kit-panel";
+import { MulticamSyncPanel } from "./multicam-sync-panel";
+import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
+import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
+import { applySyncOffsets } from "@/lib/video-edit-sync";
+import {
+  KEEP_AUDIO_NATURAL_BELOW_SPEED,
+  getEffectiveSpeedAtSourceTime,
+  getMinimumSpeed,
+  getOutputTimeForSourceTime,
+  getSegmentOutputDuration,
+  type VideoEditFreezeFrame,
+  type VideoEditSpeedCurve,
+} from "@/lib/video-edit-speed";
 import {
   NEUTRAL_VIDEO_EDIT_GRADE,
   NEUTRAL_VIDEO_EDIT_MOTION,
@@ -79,6 +94,7 @@ import {
   formatCaptions,
   getFramesPerSecond,
   getMinimumSegmentDuration,
+  getTrackClipDuration,
   getVideoEditDuration,
   getVideoEditOutputSize,
   getVideoSegmentStartSeconds,
@@ -176,6 +192,17 @@ interface VideoEditWorkspace {
   presets: VideoEditorPresetSummary[];
   cameraProfiles: CameraProfile[];
   cameraProfileStorageAvailable: boolean;
+  brandKits?: BrandKitSummary[];
+}
+
+interface BrandKitSummary {
+  id: string;
+  name: string;
+  version: number;
+  clientId: string | null;
+  lockedFields: string[];
+  tokens: { primary: string; secondary: string; accent: string; background: string; text: string; headingFontId?: string; bodyFontId?: string };
+  assets: Array<{ id: string; kind: string; name: string; mimeType: string; storageProvider: "LOCAL" | "R2" | "S3"; storageKey: string; meta: Record<string, unknown> }>;
 }
 
 interface VideoEditorPresetSummary {
@@ -191,6 +218,11 @@ interface VideoEditorPresetSummary {
     captionStyle?: VideoEditCaptionStyle | null;
     branding?: { overlays: Array<Record<string, unknown>> };
   };
+  scope?: "private" | "studio";
+  clientId?: string | null;
+  brandKitId?: string | null;
+  version?: number;
+  createdById?: string;
   updatedAt: string;
 }
 
@@ -200,6 +232,9 @@ type EditTrackClip = {
   sourceEndSeconds: number;
   timelineStartSeconds: number;
   speed: number;
+  speedCurve?: VideoEditSpeedCurve;
+  freezeFrame?: VideoEditFreezeFrame;
+  keepAudioNatural?: boolean;
   volume: number;
   pan?: number;
   muted?: boolean;
@@ -208,6 +243,7 @@ type EditTrackClip = {
   effectIntensity?: number;
   cameraProfileId?: string;
   motion?: VideoEditMotion;
+  lensCorrection?: { k1: number; k2: number; k3?: number; aspect?: number; chromatic?: number };
 };
 
 type EditTrack = {
@@ -284,17 +320,30 @@ interface EditPlan {
     eq?: Array<{ frequency: number; gain: number; width?: number }>;
     compressor?: boolean;
     limiter?: boolean;
-    deEsser?: boolean;
+    deEsser?: boolean | { frequencyHz: number; thresholdDb: number };
     denoise?: boolean;
     denoiseStrength?: number;
+    voiceIsolation?: { mode: "off" | "arnndn" | "cloud"; strength: number; model?: "bd" | "mp" | "slr" };
+    deReverb?: { strength: number };
+    noisePrint?: { assetKey: string; reductionDb: number; noiseFloorDb?: number };
+    loudnessTarget?: { lufs: number; truePeakDb: number; lra: number };
   };
   duckMusic?: boolean;
   duckAmountDb?: number;
+  brandKitId?: string;
+  brandKitVersion?: number;
+  brandKitSnapshot?: BrandKitSnapshot;
+  images?: Array<{ assetKey: string; x: number; y: number; widthRatio: number; opacity: number; startSeconds?: number; endSeconds?: number }>;
   segments: Array<{
     clipNumber: number;
     startSeconds: number;
     endSeconds: number;
     speed: number;
+    speedCurve?: VideoEditSpeedCurve;
+    freezeFrame?: VideoEditFreezeFrame;
+    keepAudioNatural?: boolean;
+    stabilize?: { mode: "none" | "standard" | "strong"; cropMode: "crop" | "pad" | "none" };
+    lensCorrection?: { k1: number; k2: number; k3?: number; aspect?: number; chromatic?: number };
     volume: number;
     hardCutAfter: boolean;
     grade?: VideoEditGrade;
@@ -327,7 +376,7 @@ interface EditPlan {
     startSeconds: number;
     endSeconds: number;
     position: "top" | "center" | "bottom";
-    fontFamily?: "sans" | "serif" | "mono";
+    fontFamily?: string;
     fontSizeRatio?: number;
     fontWeight?: 400 | 600 | 700 | 900;
     color?: string;
@@ -535,6 +584,7 @@ export default function AdminVideoEditorPage() {
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
   const [cameraProfileId, setCameraProfileId] = useState<string>(BUILT_IN_CAMERA_PROFILES[0]!.id);
   const [presetName, setPresetName] = useState("");
+  const [presetScope, setPresetScope] = useState<"private" | "studio">("private");
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [generationDuration, setGenerationDuration] = useState(6);
@@ -798,6 +848,7 @@ export default function AdminVideoEditorPage() {
     try {
       const result = await createVideoEditorPresetAction({
         name: presetName,
+        scope: presetScope,
         settings: {
           stylePreset,
           aspectRatio: editedPlan.aspectRatio,
@@ -1522,11 +1573,11 @@ export default function AdminVideoEditorPage() {
         if (sourceEnd - sourceStart < 0.08) continue;
 
         const startSeconds = snapSecondsToFrame(
-          Math.max(0, timelineStart + (sourceStart - segment.startSeconds) / segment.speed),
+          Math.max(0, timelineStart + getOutputTimeForSourceTime(segment, sourceStart - segment.startSeconds)),
           current.frameRate,
         );
         const endSeconds = snapSecondsToFrame(
-          Math.min(duration, timelineStart + (sourceEnd - segment.startSeconds) / segment.speed),
+          Math.min(duration, timelineStart + getOutputTimeForSourceTime(segment, sourceEnd - segment.startSeconds)),
           current.frameRate,
         );
         const text = cue.text.trim();
@@ -1754,7 +1805,7 @@ export default function AdminVideoEditorPage() {
     if (!current || !segment) return;
     const existing = segment.keyframes ?? [];
     if (existing.length >= 12) return;
-    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const duration = getSegmentOutputDuration(segment);
     const previousAt = existing.length === 0 ? 0 : existing[existing.length - 1].atSeconds;
     const nextAt = existing.length === 0
       ? 0
@@ -3647,7 +3698,7 @@ export default function AdminVideoEditorPage() {
                           <div className="flex flex-wrap gap-2">
                             {workspace?.presets.map((preset) => (
                               <div key={preset.id} className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1">
-                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}</button>
+                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}{preset.scope === "studio" ? " · shared" : ""}</button>
                                 <button type="button" onClick={() => void deleteProductionPreset(preset.id)} aria-label={`Delete ${preset.name}`} className="text-zinc-600 hover:text-red-300"><Trash2 className="h-3 w-3" /></button>
                               </div>
                             ))}
@@ -3655,10 +3706,26 @@ export default function AdminVideoEditorPage() {
                           </div>
                           <div className="flex flex-wrap gap-2">
                             <input value={presetName} onChange={(event) => setPresetName(event.target.value)} maxLength={60} placeholder="Preset name, e.g. Wedding social package" className="min-w-56 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" />
+                            <select value={presetScope} onChange={(event) => setPresetScope(event.target.value === "studio" ? "studio" : "private")} aria-label="Preset visibility" className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                              <option value="private">Private to me</option>
+                              <option value="studio">Shared with studio</option>
+                            </select>
                             <button type="button" onClick={() => void saveProductionPreset()} disabled={isSavingPreset || !presetName.trim()} className="rounded border border-amber-700 px-2.5 py-1.5 text-xs text-amber-200 disabled:opacity-40">{isSavingPreset ? "Saving…" : "Save current profile"}</button>
                           </div>
                           {presetNotice && <p role="status" className="text-[10px] text-sky-200">{presetNotice}</p>}
                         </div>
+                        {editedPlan && (
+                          <BrandKitPanel
+                            brandKits={workspace?.brandKits ?? []}
+                            durationSeconds={getVideoEditDuration(editedPlan as never)}
+                            onRefresh={() => loadWorkspace()}
+                            onApply={(snapshot, insertLowerThirdAtSeconds) => updatePlanDraft((current) => {
+                              if (!current) return current;
+                              const withDuration = { ...current, duration: getVideoEditDuration(current as never) };
+                              return applyBrandKitToPlan(withDuration, snapshot, { addLowerThirdAtSeconds: insertLowerThirdAtSeconds }) as unknown as EditPlan;
+                            })}
+                          />
+                        )}
                         <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3 sm:col-span-2">
                           <label className="block space-y-1 text-xs text-zinc-400">
                             <span>Production treatment preset</span>
@@ -4207,6 +4274,111 @@ export default function AdminVideoEditorPage() {
                                 />
                               </label>
                             )}
+                            <div className="col-span-full space-y-2 rounded border border-emerald-900/50 bg-emerald-950/10 p-2">
+                              <span className="text-[11px] font-medium text-emerald-200">Speech cleanup</span>
+                              <div className="flex flex-wrap items-end gap-2">
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Auto speech chain preset</span>
+                                  <select
+                                    defaultValue=""
+                                    onChange={(event) => {
+                                      const kind = event.target.value as "camera-mic" | "lav" | "room-mic" | "";
+                                      if (!kind) return;
+                                      const preset = buildSpeechChainPreset(kind);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, ...preset },
+                                      } : current);
+                                      event.target.value = "";
+                                    }}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="">Choose mic type…</option>
+                                    <option value="camera-mic">Camera mic</option>
+                                    <option value="lav">Lav mic</option>
+                                    <option value="room-mic">Room mic (with de-reverb)</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Voice isolation</span>
+                                  <select
+                                    value={editedPlan.audioChain?.voiceIsolation?.mode ?? "off"}
+                                    onChange={(event) => updatePlanDraft((current) => current ? {
+                                      ...current,
+                                      audioChain: {
+                                        ...current.audioChain,
+                                        voiceIsolation: event.target.value === "off" ? undefined : {
+                                          mode: event.target.value as "arnndn" | "cloud",
+                                          strength: current.audioChain?.voiceIsolation?.strength ?? 0.6,
+                                        },
+                                      },
+                                    } : current)}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="off">Off</option>
+                                    <option value="arnndn">Noise model (arnndn)</option>
+                                    <option value="cloud">Cloud (opt-in, if configured)</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>De-reverb ({(editedPlan.audioChain?.deReverb?.strength ?? 0).toFixed(2)})</span>
+                                  <input
+                                    type="range" min={0} max={1} step={0.05}
+                                    value={editedPlan.audioChain?.deReverb?.strength ?? 0}
+                                    onChange={(event) => {
+                                      const strength = Number(event.target.value);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, deReverb: strength > 0 ? { strength } : undefined },
+                                      } : current);
+                                    }}
+                                    className="w-28 accent-emerald-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Noise print reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB)</span>
+                                  <input
+                                    type="range" min={0} max={30} step={1}
+                                    value={editedPlan.audioChain?.noisePrint?.reductionDb ?? 12}
+                                    onChange={(event) => {
+                                      const reductionDb = Number(event.target.value);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, noisePrint: reductionDb > 0 ? { ...(current.audioChain?.noisePrint ?? { assetKey: "room-tone" }), reductionDb } : undefined },
+                                      } : current);
+                                    }}
+                                    className="w-28 accent-emerald-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Loudness target</span>
+                                  <select
+                                    value={editedPlan.audioChain?.loudnessTarget ? Object.entries(LOUDNESS_PRESETS).find(([, preset]) => Math.abs(preset.lufs - editedPlan.audioChain!.loudnessTarget!.lufs) < 0.01)?.[0] ?? "custom" : editedPlan.normalizeLoudness ? "web" : "off"}
+                                    onChange={(event) => {
+                                      const id = event.target.value as LoudnessPresetId | "off";
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        normalizeLoudness: id === "off" ? false : current.normalizeLoudness,
+                                        audioChain: {
+                                          ...current.audioChain,
+                                          loudnessTarget: id === "off" ? undefined : { ...LOUDNESS_PRESETS[id] },
+                                        },
+                                      } : current);
+                                    }}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="off">Off</option>
+                                    <option value="social">Social — −14 LUFS, −1 dBTP</option>
+                                    <option value="web">Web — −16 LUFS, −1.5 dBTP</option>
+                                    <option value="broadcast">Broadcast — −23 LUFS, −1 dBTP</option>
+                                    <option value="cinema">Cinema — −27 LUFS, −1.5 dBTP</option>
+                                  </select>
+                                </label>
+                              </div>
+                              <p className="text-[10px] text-zinc-500">
+                                Order: high-pass → noise print / denoise → voice isolation → de-reverb → EQ → de-esser → compressor → limiter → loudness target. Voice isolation and de-reverb models are optional; a missing model adds a job warning and falls back.
+                              </p>
+                            </div>
                           </div>
                         </details>
                       </div>
@@ -4339,6 +4511,188 @@ export default function AdminVideoEditorPage() {
                                 </label>
                               )}
                             </div>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Speed ramp and freeze frame
+                                {segment.speedCurve ? " · ramp on" : ""}
+                                {segment.freezeFrame ? ` · freeze ${segment.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                              </summary>
+                              <div className="mt-2 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
+                                  <span>
+                                    Output duration {getSegmentOutputDuration(segment).toFixed(2)}s from {(segment.endSeconds - segment.startSeconds).toFixed(2)}s of source.
+                                    {segment.speedCurve ? " The speed value above is ignored while a ramp is set." : ""}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const span = segment.endSeconds - segment.startSeconds;
+                                      const playhead = programPlayheadSeconds();
+                                      const atSourceSeconds = playhead >= segment.startSeconds && playhead <= segment.endSeconds
+                                        ? snapSecondsToFrame(Math.min(segment.endSeconds, playhead), editedPlan.frameRate)
+                                        : snapSecondsToFrame(segment.startSeconds + span / 2, editedPlan.frameRate);
+                                      updateSegment(index, {
+                                        freezeFrame: { atSourceSeconds, durationSeconds: 2 },
+                                        speedCurve: undefined,
+                                      });
+                                    }}
+                                    disabled={Boolean(segment.freezeFrame)}
+                                    className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                    title="Hold one frame of this clip at the playhead for two seconds"
+                                  >
+                                    Freeze frame at playhead
+                                  </button>
+                                </div>
+                                {segment.freezeFrame ? (
+                                  <div className="flex flex-wrap items-end gap-2">
+                                    <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                      <span>Hold frame at source (s)</span>
+                                      <input
+                                        type="number"
+                                        min={segment.startSeconds}
+                                        max={segment.endSeconds}
+                                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                        value={segment.freezeFrame.atSourceSeconds}
+                                        onChange={(event) => updateSegment(index, {
+                                          freezeFrame: {
+                                            ...segment.freezeFrame!,
+                                            atSourceSeconds: Math.max(0, Number(event.target.value)),
+                                          },
+                                        })}
+                                        className="w-28 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                      <span>Hold for (s)</span>
+                                      <input
+                                        type="number"
+                                        min={0.1}
+                                        max={60}
+                                        step={0.1}
+                                        value={segment.freezeFrame.durationSeconds}
+                                        onChange={(event) => updateSegment(index, {
+                                          freezeFrame: {
+                                            ...segment.freezeFrame!,
+                                            durationSeconds: Number(event.target.value),
+                                          },
+                                        })}
+                                        className="w-24 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateSegment(index, { freezeFrame: undefined })}
+                                      className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                    >
+                                      Remove freeze frame
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <SpeedRampEditor
+                                    curve={segment.speedCurve}
+                                    sourceDuration={segment.endSeconds - segment.startSeconds}
+                                    onChange={(curve) => updateSegment(index, {
+                                      speedCurve: curve,
+                                      ...(curve ? { freezeFrame: undefined } : {}),
+                                    })}
+                                  />
+                                )}
+                                {getMinimumSpeed(segment) < KEEP_AUDIO_NATURAL_BELOW_SPEED - 1e-9 && (
+                                  <label className="flex items-start gap-2 text-[10px] text-zinc-400">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(segment.keepAudioNatural)}
+                                      onChange={(event) => updateSegment(index, {
+                                        keepAudioNatural: event.currentTarget.checked || undefined,
+                                      })}
+                                      className="mt-0.5 accent-amber-500"
+                                    />
+                                    <span>
+                                      Keep audio natural (slow motion below 0.5x sounds robotic when stretched; audio then stays at normal speed and the rest of the slowed clip is silent).
+                                    </span>
+                                  </label>
+                                )}
+                              </div>
+                            </details>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Stabilization and lens correction
+                                {segment.stabilize && segment.stabilize.mode !== "none" ? ` · stabilize ${segment.stabilize.mode}` : ""}
+                                {segment.lensCorrection && (Math.abs(segment.lensCorrection.k1) > 1e-6 || Math.abs(segment.lensCorrection.k2) > 1e-6) ? " · lens fix on" : ""}
+                              </summary>
+                              <div className="mt-2 space-y-2 text-[10px] text-zinc-400">
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <label className="space-y-0.5">
+                                    <span>Stabilization</span>
+                                    <select
+                                      value={segment.stabilize?.mode ?? "none"}
+                                      onChange={(event) => {
+                                        const mode = event.target.value as "none" | "standard" | "strong";
+                                        updateSegment(index, { stabilize: mode === "none" ? undefined : { mode, cropMode: segment.stabilize?.cropMode ?? "crop" } });
+                                      }}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                    >
+                                      <option value="none">Off</option>
+                                      <option value="standard">Standard (crop about 5%)</option>
+                                      <option value="strong">Strong (crop about 15%)</option>
+                                    </select>
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span>Border handling</span>
+                                    <select
+                                      value={segment.stabilize?.cropMode ?? "crop"}
+                                      disabled={!segment.stabilize || segment.stabilize.mode === "none"}
+                                      onChange={(event) => updateSegment(index, { stabilize: { mode: segment.stabilize?.mode === "strong" ? "strong" : "standard", cropMode: event.target.value as "crop" | "pad" | "none" } })}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white disabled:opacity-40"
+                                    >
+                                      <option value="crop">Crop / scale to hide borders</option>
+                                      <option value="pad">Pad with black</option>
+                                      <option value="none">Leave borders (preview only)</option>
+                                    </select>
+                                  </label>
+                                  <div className="ml-auto w-28 rounded border border-zinc-700 bg-zinc-950 p-1" aria-label="Crop preview">
+                                    <div className="relative h-14 w-full rounded bg-zinc-800">
+                                      <div
+                                        className="absolute rounded border border-emerald-400/80"
+                                        style={{ inset: `${segment.stabilize?.mode === "strong" ? 7.5 : segment.stabilize?.mode === "standard" ? 2.5 : 0}%` }}
+                                      />
+                                    </div>
+                                    <p className="mt-1 text-center text-[9px] text-zinc-500">Crop preview</p>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <span className="pb-1">Lens correction (negative k1 fixes barrel, positive fixes pincushion)</span>
+                                  {(["k1", "k2"] as const).map((key) => (
+                                    <label key={key} className="space-y-0.5">
+                                      <span>{key} ({(segment.lensCorrection?.[key] ?? 0).toFixed(2)})</span>
+                                      <input
+                                        type="range" min={-0.6} max={0.6} step={0.01}
+                                        value={segment.lensCorrection?.[key] ?? 0}
+                                        onChange={(event) => updateSegment(index, {
+                                          lensCorrection: {
+                                            k1: segment.lensCorrection?.k1 ?? 0,
+                                            k2: segment.lensCorrection?.k2 ?? 0,
+                                            [key]: Number(event.target.value),
+                                          },
+                                        })}
+                                        className="w-40 accent-emerald-500"
+                                      />
+                                    </label>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => updateSegment(index, { lensCorrection: undefined })}
+                                    disabled={!segment.lensCorrection}
+                                    className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 disabled:opacity-40"
+                                  >
+                                    Reset to neutral
+                                  </button>
+                                </div>
+                                <p className="text-[10px] text-zinc-500">
+                                  Order: lens correction → stabilization → log conversion → grade → effect → motion. Stabilization needs spare pixels and does not fix rolling shutter. Very short clips (under 1 s) are skipped.
+                                </p>
+                              </div>
+                            </details>
                             <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
                               <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
                                 Color grade and effect
@@ -5737,6 +6091,24 @@ export default function AdminVideoEditorPage() {
                             No extra tracks yet. V1 and A1 keep rendering exactly as before.
                           </p>
                         )}
+                        {activeJobId && jobDetail?.sourceDurations && jobDetail.sourceDurations.length > 1 && (
+                          <MulticamSyncPanel
+                            jobId={activeJobId}
+                            clipNumbers={jobDetail.sourceDurations.map((_, index) => index + 1)}
+                            onApply={(offsets) => updatePlanDraft((current) => {
+                              if (!current?.tracks) return current;
+                              const sourceDurations: Record<number, number> = {};
+                              jobDetail.sourceDurations?.forEach((duration, index) => { sourceDurations[index + 1] = duration; });
+                              return {
+                                ...current,
+                                tracks: current.tracks.map((track) => ({
+                                  ...track,
+                                  clips: applySyncOffsets(track.clips, offsets, sourceDurations),
+                                })),
+                              };
+                            })}
+                          />
+                        )}
                         {(editedPlan.tracks ?? []).map((track) => (
                           <div key={track.id} className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-2">
                             <div className="flex flex-wrap items-center gap-2">
@@ -6000,6 +6372,40 @@ export default function AdminVideoEditorPage() {
                                         <Trash2 className="h-3.5 w-3.5" />
                                       </button>
                                     </div>
+                                    <details className="col-span-full rounded border border-zinc-800 bg-zinc-950/40 p-1.5">
+                                      <summary className="cursor-pointer text-[10px] font-medium text-zinc-300">
+                                        Speed ramp · output {getTrackClipDuration(clip).toFixed(2)}s from {(clip.sourceEndSeconds - clip.sourceStartSeconds).toFixed(2)}s of source
+                                        {clip.speedCurve ? " · ramp on" : ""}
+                                        {clip.freezeFrame ? ` · freeze ${clip.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                                      </summary>
+                                      <div className="mt-2 space-y-2">
+                                        <SpeedRampEditor
+                                          curve={clip.speedCurve}
+                                          sourceDuration={clip.sourceEndSeconds - clip.sourceStartSeconds}
+                                          disabled={track.locked}
+                                          onChange={(curve) => updateTrackClip(track.id, index, {
+                                            speedCurve: curve,
+                                            ...(curve ? { freezeFrame: undefined } : {}),
+                                          })}
+                                        />
+                                        {track.kind === "audio" && getMinimumSpeed(clip) < KEEP_AUDIO_NATURAL_BELOW_SPEED - 1e-9 && (
+                                          <label className="flex items-start gap-2 text-[10px] text-zinc-400">
+                                            <input
+                                              type="checkbox"
+                                              checked={Boolean(clip.keepAudioNatural)}
+                                              disabled={track.locked}
+                                              onChange={(event) => updateTrackClip(track.id, index, {
+                                                keepAudioNatural: event.currentTarget.checked || undefined,
+                                              })}
+                                              className="mt-0.5 accent-amber-500"
+                                            />
+                                            <span>
+                                              Keep audio natural (audio stays at normal speed; the rest of the slowed clip is silent).
+                                            </span>
+                                          </label>
+                                        )}
+                                      </div>
+                                    </details>
                                   </div>
                                 ))}
                               </div>
@@ -6306,6 +6712,13 @@ export default function AdminVideoEditorPage() {
                         if (trimLooping && video.currentTime >= segment.endSeconds - 1e-3) {
                           video.currentTime = segment.startSeconds;
                         }
+                        if (segment.speedCurve) {
+                          const span = segment.endSeconds - segment.startSeconds;
+                          const localSource = Math.max(0, Math.min(span, video.currentTime - segment.startSeconds));
+                          video.playbackRate = getEffectiveSpeedAtSourceTime(segment, localSource, span);
+                        } else {
+                          video.playbackRate = segment.speed;
+                        }
                       }}
                       className="aspect-video w-full rounded-sm border border-black bg-black"
                     />
@@ -6436,7 +6849,7 @@ export default function AdminVideoEditorPage() {
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
                   <span>Timeline in: {formatTimecode(clip.timelineStartSeconds, editedPlan.frameRate)}</span>
                   <span>Selected: {formatTimecode(clip.sourceStartSeconds, editedPlan.frameRate)}–{formatTimecode(clip.sourceEndSeconds, editedPlan.frameRate)}</span>
-                  <span>Duration: {((clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed).toFixed(2)}s</span>
+                  <span>Duration: {getSegmentOutputDuration(clip).toFixed(2)}s</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button

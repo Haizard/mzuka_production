@@ -4,6 +4,7 @@ import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent
 import {
   getFramesPerSecond,
   getMinimumSegmentDuration,
+  getSegmentOutputDuration,
   getVideoEditDuration,
   snapVideoLayerTimelineStart,
   snapSecondsToFrame,
@@ -86,9 +87,9 @@ export function TimelineOverview({
       : segment
   );
   const clips = segments.map((segment, index) => {
-    const clipDuration = Math.max(0.1, (segment.endSeconds - segment.startSeconds) / segment.speed);
+    const clipDuration = Math.max(0.1, getSegmentOutputDuration(segment));
     const start = segments.slice(0, index).reduce((total, previous) => {
-      const previousDuration = (previous.endSeconds - previous.startSeconds) / previous.speed;
+      const previousDuration = getSegmentOutputDuration(previous);
       const overlap = plan.transition !== "cut" && !previous.hardCutAfter
         ? plan.transitionDurationSeconds
         : 0;
@@ -140,8 +141,10 @@ export function TimelineOverview({
     if (!trimPreview || trimPreview.pointerId !== event.pointerId) return;
     const segment = plan.segments[trimPreview.index];
     if (!segment) return;
+    const segmentOutput = Math.max(0.001, getSegmentOutputDuration(segment));
+    const sourceSecondsPerOutput = (segment.endSeconds - segment.startSeconds) / segmentOutput;
     const delta = snapSecondsToFrame(
-      ((event.clientX - trimPreview.startX) / trimPreview.trackWidth) * duration * segment.speed,
+      ((event.clientX - trimPreview.startX) / trimPreview.trackWidth) * duration * sourceSecondsPerOutput,
       plan.frameRate
     );
     const sourceDuration = sourceDurations[segment.clipNumber - 1] ?? trimPreview.initialEnd;
@@ -286,9 +289,18 @@ export function TimelineOverview({
           />
         )}
         <div className="min-w-0 flex-1 truncate">
-          <span className="block truncate">V1 · Clip {segment.clipNumber}</span>
+          <span className="block truncate">
+            V1 · Clip {segment.clipNumber}
+            {segment.speedCurve && (
+              <span className="ml-1 rounded bg-amber-400/90 px-1 text-[9px] font-semibold text-zinc-950" title="Speed ramp">RAMP</span>
+            )}
+            {segment.freezeFrame && (
+              <span className="ml-1 rounded bg-cyan-300/90 px-1 text-[9px] font-semibold text-zinc-950" title={`Freeze frame ${segment.freezeFrame.durationSeconds.toFixed(1)}s`}>FREEZE</span>
+            )}
+          </span>
           <span className="block truncate text-[10px] text-sky-100/70">
             {formatTimecode(segment.startSeconds, plan.frameRate)}–{formatTimecode(segment.endSeconds, plan.frameRate)}
+            {"(output "}{getSegmentOutputDuration(segment).toFixed(2)}s{")"}
           </span>
         </div>
         {profileLabel && (

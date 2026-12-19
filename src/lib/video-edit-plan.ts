@@ -1,5 +1,51 @@
 import { z } from "zod";
 import { VIDEO_LOG_MODES, getLogConversionCurvePoints } from "@/lib/video-log-conversion";
+import {
+  VideoLensCorrectionSchema,
+  VideoStabilizeSchema,
+  buildLensAspectFilter,
+  buildLensCorrectionFilter,
+  getLensCorrectionWarnings,
+  getStabilizeWarnings,
+  isStabilizeActive,
+  resolveLensCorrection,
+  shouldStabilizeSegment,
+  type VideoLensCorrection,
+} from "@/lib/video-edit-lens";
+import {
+  VideoDeEsserSettingsSchema,
+  VideoDeReverbSchema,
+  VideoLoudnessTargetSchema,
+  VideoNoisePrintSchema,
+  VideoVoiceIsolationSchema,
+  buildAudioChainFilters,
+  buildLoudnormFilter,
+  resolveLoudnessTarget,
+  type AudioModelPaths,
+} from "@/lib/video-edit-dialogue";
+import {
+  BrandKitImageOverlaySchema,
+  BrandKitSnapshotSchema,
+} from "@/lib/brand-kits";
+
+/** Title/caption font: the three built-ins or a kit font id such as `kit:display-1`. */
+export const VIDEO_EDIT_FONT_FAMILY_PATTERN = /^(sans|serif|mono|kit:[a-z0-9-]+)$/;
+import {
+  VideoEditFreezeFrameSchema,
+  VideoEditSpeedCurveSchema,
+  buildAtempoChainFilter,
+  shouldKeepAudioNatural,
+  buildSpeedCurveSetptsFilter,
+  curveHasSlowMotion,
+  getSegmentOutputDuration,
+  getSourceTimeForOutputTime,
+  getSpeedCurvePieces,
+  validateSpeedTiming,
+  type VideoEditSpeedCurve,
+  type VideoEditSpeedTiming,
+} from "@/lib/video-edit-speed";
+
+export { getSegmentOutputDuration } from "@/lib/video-edit-speed";
 
 export const MAX_VIDEO_EDIT_DURATION_SECONDS = 60 * 60;
 
@@ -671,6 +717,8 @@ export function resolveVideoEditHdrPolicy(
 /** Structural subset of a camera profile that affects the encode. */
 export interface VideoEditEncodeProfile {
   identity?: { colorGamut?: "rec709" | "dci_p3" | "rec2020" };
+  /** Gap 5: lens correction defaults from a camera profile. */
+  lensCorrection?: VideoLensCorrection;
   output?: {
     codec?: VideoEditCodec;
     crf?: number;
@@ -1398,6 +1446,12 @@ export const VideoEditTrackClipSchema = z.object({
   sourceEndSeconds: z.number().finite().positive(),
   timelineStartSeconds: z.number().finite().min(0),
   speed: z.number().finite().min(0.25).max(2).default(1),
+  /** Optional speed ramp over the clip's source time (Gap 4). */
+  speedCurve: VideoEditSpeedCurveSchema.optional(),
+  /** Optional held frame, exclusive with speedCurve (Gap 4). */
+  freezeFrame: VideoEditFreezeFrameSchema.optional(),
+  /** Keep audio at normal speed when part of the clip runs below 0.5x (Gap 4). */
+  keepAudioNatural: z.boolean().optional(),
   volume: z.number().finite().min(0).max(2).default(1),
   pan: z.number().finite().min(-1).max(1).optional(),
   muted: z.boolean().optional(),
@@ -1406,6 +1460,8 @@ export const VideoEditTrackClipSchema = z.object({
   effectIntensity: z.number().finite().min(0).max(1).optional(),
   cameraProfileId: z.string().trim().min(1).max(120).optional(),
   motion: VideoEditMotionSchema.optional(),
+  /** Gap 5: per-clip lens correction override. */
+  lensCorrection: VideoLensCorrectionSchema.optional(),
 }).strict();
 
 /**
@@ -1556,6 +1612,16 @@ export const VideoEditPlanSchema = z.object({
     startSeconds: z.number().finite().min(0),
     endSeconds: z.number().finite().positive(),
     speed: z.number().finite().min(0.25).max(2).default(1),
+    /** Optional speed ramp over the segment's source time (Gap 4). */
+    speedCurve: VideoEditSpeedCurveSchema.optional(),
+    /** Optional held frame, exclusive with speedCurve (Gap 4). */
+    freezeFrame: VideoEditFreezeFrameSchema.optional(),
+    /** Keep audio at normal speed when part of the clip runs below 0.5x (Gap 4). */
+    keepAudioNatural: z.boolean().optional(),
+    /** Gap 5: two-pass video stabilization. Omit or mode "none" for no stabilization. */
+    stabilize: VideoStabilizeSchema.optional(),
+    /** Gap 5: per-clip lens correction override (wins over the camera profile). */
+    lensCorrection: VideoLensCorrectionSchema.optional(),
     volume: z.number().finite().min(0).max(2).default(1),
     hardCutAfter: z.boolean().default(false),
     grade: VideoEditGradeSchema.optional(),
@@ -1596,7 +1662,7 @@ export const VideoEditPlanSchema = z.object({
     startSeconds: z.number().finite().min(0),
     endSeconds: z.number().finite().positive(),
     position: z.enum(["top", "center", "bottom"]),
-    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontFamily: z.string().regex(VIDEO_EDIT_FONT_FAMILY_PATTERN, "Unsupported font family.").optional(),
     fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
     fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -1652,7 +1718,7 @@ export const VideoEditPlanSchema = z.object({
   }).strict()).max(200).optional(),
   captionStyle: z.object({
     position: z.enum(["top", "center", "bottom"]).optional(),
-    fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
+    fontFamily: z.string().regex(VIDEO_EDIT_FONT_FAMILY_PATTERN, "Unsupported font family.").optional(),
     fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
     fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
     color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
@@ -1683,13 +1749,24 @@ export const VideoEditPlanSchema = z.object({
     }).strict()).max(5).optional(),
     compressor: z.boolean().optional(),
     limiter: z.boolean().optional(),
-    deEsser: z.boolean().optional(),
+    deEsser: z.union([z.boolean(), VideoDeEsserSettingsSchema]).optional(),
     denoise: z.boolean().optional(),
     /** 0..1 denoise amount. Absent keeps the legacy fixed afftdn setting. */
     denoiseStrength: z.number().finite().min(0).max(1).optional(),
+    /** Gap 6: speech cleanup stages. Old plans without these fields behave as before. */
+    voiceIsolation: VideoVoiceIsolationSchema.optional(),
+    deReverb: VideoDeReverbSchema.optional(),
+    noisePrint: VideoNoisePrintSchema.optional(),
+    loudnessTarget: VideoLoudnessTargetSchema.optional(),
   }).strict().optional(),
   duckMusic: z.boolean().optional(),
   duckAmountDb: z.number().finite().min(-30).max(0).optional(),
+  /** Gap 8: brand kit reference plus the snapshot taken when it was applied. */
+  brandKitId: z.string().trim().min(1).max(120).optional(),
+  brandKitVersion: z.number().int().min(1).optional(),
+  brandKitSnapshot: BrandKitSnapshotSchema.optional(),
+  /** Image overlays (logos, corner bugs) drawn above the program video. */
+  images: z.array(BrandKitImageOverlaySchema).max(6).optional(),
 }).strict();
 
 export type VideoEditPlan = z.infer<typeof VideoEditPlanSchema>;
@@ -1800,7 +1877,7 @@ const STYLE_FILTERS: Record<VideoEditPlan["style"], string> = {
 
 export function getVideoEditDuration(plan: VideoEditPlan): number {
   const segmentDuration = plan.segments.reduce(
-    (total, segment) => total + (segment.endSeconds - segment.startSeconds) / segment.speed,
+    (total, segment) => total + getSegmentOutputDuration(segment),
     0
   );
   const transitionOverlap = plan.transition === "cut"
@@ -1823,7 +1900,7 @@ export function getVideoSegmentStartSeconds(plan: VideoEditPlan, index: number):
     throw new Error("The requested timeline segment does not exist.");
   }
   return plan.segments.slice(0, index).reduce((start, segment) => {
-    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const duration = getSegmentOutputDuration(segment);
     const overlap = plan.transition !== "cut" && !segment.hardCutAfter
       ? plan.transitionDurationSeconds
       : 0;
@@ -1832,9 +1909,9 @@ export function getVideoSegmentStartSeconds(plan: VideoEditPlan, index: number):
 }
 
 export function getTrackClipDuration(
-  clip: { sourceStartSeconds: number; sourceEndSeconds: number; speed: number }
+  clip: { sourceStartSeconds: number; sourceEndSeconds: number; speed: number } & VideoEditSpeedTiming
 ): number {
-  return (clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed;
+  return getSegmentOutputDuration(clip);
 }
 
 /**
@@ -1877,7 +1954,7 @@ export function splitVideoEditPlanAtTime(plan: VideoEditPlan, requestedTimeSecon
     const start = getVideoSegmentStartSeconds(plan, index);
     const segment = plan.segments[index];
     if (!segment) continue;
-    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const duration = getSegmentOutputDuration(segment);
     if (timeSeconds >= start && timeSeconds < start + duration) {
       segmentIndex = index;
       segmentStart = start;
@@ -1888,9 +1965,12 @@ export function splitVideoEditPlanAtTime(plan: VideoEditPlan, requestedTimeSecon
   if (!segment) {
     throw new Error("Place the playhead inside a clip before splitting.");
   }
+  if (segment.speedCurve || segment.freezeFrame) {
+    throw new Error("Clear the speed ramp or freeze frame before splitting this clip.");
+  }
 
   const splitSourceSeconds = snapSecondsToFrame(
-    segment.startSeconds + (timeSeconds - segmentStart) * segment.speed,
+    segment.startSeconds + getSourceTimeForOutputTime(segment, timeSeconds - segmentStart),
     plan.frameRate
   );
   const minimumDuration = getMinimumSegmentDuration(plan.frameRate);
@@ -2013,7 +2093,9 @@ export function validateVideoEditPlan(
     if (segment.endSeconds - segment.startSeconds < 0.5) {
       throw new Error(`Clip ${segment.clipNumber} edit range must be at least 0.5 seconds.`);
     }
-    const segmentDuration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const speedIssue = validateSpeedTiming(segment, segment.startSeconds, segment.endSeconds);
+    if (speedIssue) throw new Error(speedIssue);
+    const segmentDuration = getSegmentOutputDuration(segment);
     segmentDurations.push(segmentDuration);
 
     if (segment.keyframes) {
@@ -2154,6 +2236,8 @@ export function validateVideoEditPlan(
       if (clip.sourceEndSeconds - clip.sourceStartSeconds < 0.5) {
         throw new Error(`Track ${track.name} clips must be at least 0.5 seconds.`);
       }
+      const clipSpeedIssue = validateSpeedTiming(clip, clip.sourceStartSeconds, clip.sourceEndSeconds);
+      if (clipSpeedIssue) throw new Error(clipSpeedIssue);
       if (clip.timelineStartSeconds + getTrackClipDuration(clip) > outputDuration + 1e-3) {
         throw new Error(`Track ${track.name} clips must stay within the rendered video.`);
       }
@@ -2299,8 +2383,20 @@ export const VIDEO_EDIT_FONT_STACKS: Record<"sans" | "serif" | "mono", string> =
   mono: "'Courier New', monospace",
 };
 
+export function resolveTextFontStack(style: Pick<VideoEditTextStyle, "fontFamily" | "fontFamilyStack">): string {
+  if (style.fontFamily?.startsWith("kit:")) {
+    return style.fontFamilyStack ?? VIDEO_EDIT_FONT_STACKS.sans;
+  }
+  if (style.fontFamily && style.fontFamily in VIDEO_EDIT_FONT_STACKS) {
+    return VIDEO_EDIT_FONT_STACKS[style.fontFamily as keyof typeof VIDEO_EDIT_FONT_STACKS];
+  }
+  return VIDEO_EDIT_FONT_STACKS.sans;
+}
+
 export interface VideoEditTextStyle {
-  fontFamily?: "sans" | "serif" | "mono";
+  fontFamily?: string;
+  /** Resolved CSS stack for a kit font; falls back to the sans stack when omitted. */
+  fontFamilyStack?: string;
   fontSizeRatio?: number;
   fontWeight?: 400 | 600 | 700 | 900;
   color?: string;
@@ -2375,7 +2471,7 @@ export function buildTextOverlaySvg(
 
   return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${shadowDefs}` +
     `${background}<text x="${x}" y="${y}" text-anchor="${textAnchor}" dominant-baseline="middle" ` +
-    `font-family="${VIDEO_EDIT_FONT_STACKS[style.fontFamily ?? "sans"]}" font-size="${fontSize}"` +
+    `font-family="${escapeXmlText(resolveTextFontStack(style))}" font-size="${fontSize}"` +
     `${letterSpacing}${fontStyle}${fontVariant} ` +
     `font-weight="${style.fontWeight ?? 600}" fill="${style.color ?? "#ffffff"}"${outline}${shadowAttribute}>` +
     `${safeText}</text></svg>`;
@@ -2451,6 +2547,12 @@ export function buildFfmpegArgs(
     sourceHdr?: VideoEditHdrMode[];
     /** Optional collector for colour/LUT warnings. */
     warnings?: string[];
+    /** Gap 5: pre-rendered stabilized+lens-corrected segment videos, keyed by segment index. */
+    stabilizedSegmentVideoInputs?: Record<number, string>;
+    /** Gap 6: resolved server-side .rnnn model files for arnndn. Missing files warn. */
+    arnndnModels?: AudioModelPaths;
+    /** Gap 8: PNG paths for plan.images, in the same order. */
+    imagePaths?: string[];
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2471,6 +2573,20 @@ export function buildFfmpegArgs(
   if (shapePaths.length !== (plan.shapes?.length ?? 0)) {
     throw new Error("Shape images do not match the edit plan.");
   }
+  const imagePaths = options.imagePaths ?? [];
+  const imageOverlays = plan.images ?? [];
+  if (imagePaths.length !== imageOverlays.length) {
+    throw new Error("Image overlays do not match the edit plan.");
+  }
+  const stabilizedSegmentPaths = Object.entries(options.stabilizedSegmentVideoInputs ?? {})
+    .map(([key, value]) => [Number(key), value] as const)
+    .sort((left, right) => left[0] - right[0]);
+  const fixedInputCount = inputPaths.length + (options.musicPath ? 1 : 0) + overlayPaths.length
+    + captionPaths.length + shapePaths.length + (options.logoPath ? 1 : 0);
+  const stabilizedVideoIndexBySegment = new Map<number, number>(
+    stabilizedSegmentPaths.map(([segmentIndex], order) => [segmentIndex, fixedInputCount + order])
+  );
+  const imageInputBase = fixedInputCount + stabilizedSegmentPaths.length;
 
   const [width, height] = getOutputSize(plan.aspectRatio, plan.quality);
   const filters: string[] = [];
@@ -2482,11 +2598,51 @@ export function buildFfmpegArgs(
 
   plan.segments.forEach((segment, index) => {
     const inputIndex = segment.clipNumber - 1;
-    const start = segment.startSeconds.toFixed(3);
-    const end = segment.endSeconds.toFixed(3);
-    const segmentDuration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const stabilizedInputIndex = stabilizedVideoIndexBySegment.get(index);
+    const videoInputLabel = stabilizedInputIndex !== undefined ? `${stabilizedInputIndex}:v` : `${inputIndex}:v`;
+    const start = (stabilizedInputIndex !== undefined ? 0 : segment.startSeconds).toFixed(3);
+    const end = (stabilizedInputIndex !== undefined ? segment.endSeconds - segment.startSeconds : segment.endSeconds).toFixed(3);
+    const segmentDuration = getSegmentOutputDuration(segment);
     const duration = segmentDuration.toFixed(3);
     const speed = segment.speed.toFixed(3);
+    const sourceSpan = segment.endSeconds - segment.startSeconds;
+    const frameRateFfmpeg = getFfmpegFrameRate(plan.frameRate);
+    const timebase = getFfmpegTimebase(plan.frameRate);
+    if (isStabilizeActive(segment.stabilize)) {
+      for (const warning of getStabilizeWarnings(segment.stabilize, sourceSpan)) options.warnings?.push(warning);
+    }
+    for (const warning of getLensCorrectionWarnings(resolveLensCorrection(segment.lensCorrection, options.cameraProfile?.lensCorrection))) {
+      options.warnings?.push(warning);
+    }
+
+    let timeRemapFilters: string;
+    let interpolationFilter = "";
+    if (segment.freezeFrame) {
+      const exactFrameRate = getFramesPerSecond(plan.frameRate);
+      const heldSeconds = stabilizedInputIndex !== undefined
+        ? segment.freezeFrame.atSourceSeconds - segment.startSeconds
+        : segment.freezeFrame.atSourceSeconds;
+      const heldFrame = Math.max(0, Math.round(heldSeconds * exactFrameRate));
+      const padSeconds = Math.max(0, segment.freezeFrame.durationSeconds - 1 / exactFrameRate);
+      timeRemapFilters =
+        `trim=start_frame=${heldFrame}:end_frame=${heldFrame + 1},` +
+        `setpts=PTS-STARTPTS,fps=${frameRateFfmpeg},` +
+        `tpad=stop_mode=clone:stop_duration=${padSeconds.toFixed(6)}`;
+    } else if (segment.speedCurve) {
+      timeRemapFilters =
+        `trim=start=${start}:end=${end},` +
+        `${buildSpeedCurveSetptsFilter(segment.speedCurve, sourceSpan)}`;
+      if (curveHasSlowMotion(segment.speedCurve, sourceSpan) && segment.speedCurve.interpolation !== "nearest") {
+        interpolationFilter = `${buildInterpolationFilter(segment.speedCurve.interpolation, frameRateFfmpeg)},`;
+        if (segment.speedCurve.interpolation === "motion") {
+          options.warnings?.push(
+            `Smooth slow motion (motion interpolation) is on for segment ${index + 1}; it adds render time and can add artifacts.`
+          );
+        }
+      }
+    } else {
+      timeRemapFilters = `trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)/${speed}`;
+    }
 
     const framingFilters = plan.framing === "fill"
       ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},`
@@ -2502,10 +2658,17 @@ export function buildFfmpegArgs(
     const animatedOpacity = buildSegmentOpacityFilter(segment.keyframes);
     const fadesOpacity = Boolean(animatedOpacity) || opacity < 1 - 1e-6;
     const alphaTail = animatedOpacity || `format=rgba,colorchannelmixer=aa=${opacity.toFixed(3)}`;
+    // Lens correction runs before stabilization (handled in the pre-render), then framing, log, grade, effect, motion.
+    const inlineLens = stabilizedInputIndex !== undefined
+      ? ""
+      : [
+        buildLensCorrectionFilter(resolveLensCorrection(segment.lensCorrection, options.cameraProfile?.lensCorrection)),
+        buildLensAspectFilter(resolveLensCorrection(segment.lensCorrection, options.cameraProfile?.lensCorrection)),
+      ].filter(Boolean).join(",");
     const beforeLook =
-      `trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)/${speed},` +
-      `${framingFilters}setsar=1,fps=${getFfmpegFrameRate(plan.frameRate)},` +
-      `settb=${getFfmpegTimebase(plan.frameRate)},` +
+      `${timeRemapFilters},` +
+      `${inlineLens ? `${inlineLens},` : ""}${framingFilters}setsar=1,fps=${frameRateFfmpeg},` +
+      `settb=${timebase},${interpolationFilter}` +
       `${motionFilters ? `${motionFilters},` : ""}` +
       `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
     const afterLook = fadesOpacity ? alphaTail : `format=${outputPixFmt}`;
@@ -2514,7 +2677,7 @@ export function buildFfmpegArgs(
         lutPaths: options.lutPaths,
         beforeFilters: beforeLook,
         afterFilters: afterLook,
-        inputLabel: `${inputIndex}:v`,
+        inputLabel: videoInputLabel,
         outputLabel: fadesOpacity ? `vs${index}` : `v${index}`,
         warnings: options.warnings,
       })
@@ -2547,10 +2710,35 @@ export function buildFfmpegArgs(
         const fadeOutStart = Math.max(0, segmentDuration - segment.fadeOutSeconds);
         audioTail.push(`afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${segment.fadeOutSeconds.toFixed(3)}`);
       }
-      filters.push(
-        `[${inputIndex}:a]atrim=start=${start}:end=${end},` +
-        `asetpts=PTS-STARTPTS,${tempoFilters(segment.speed)},${audioTail.join(",")}[a${index}]`
-      );
+      if (segment.freezeFrame) {
+        filters.push(
+          `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${duration},` +
+          `asetpts=PTS-STARTPTS,${audioTail.join(",")}[a${index}]`
+        );
+      } else if (shouldKeepAudioNatural(segment)) {
+        options.warnings?.push(
+          `Segment ${index + 1}: keep audio natural is on. Audio plays at normal speed; the rest of the slowed clip is silent.`
+        );
+        filters.push(
+          `[${inputIndex}:a]atrim=start=${segment.startSeconds.toFixed(6)}:end=${segment.endSeconds.toFixed(6)},` +
+          `asetpts=PTS-STARTPTS,apad,atrim=duration=${duration},${audioTail.join(",")}[a${index}]`
+        );
+      } else if (segment.speedCurve) {
+        pushCurveAudioFilters(
+          filters,
+          inputIndex,
+          segment.startSeconds,
+          segment.endSeconds,
+          segment.speedCurve,
+          audioTail,
+          `a${index}`
+        );
+      } else {
+        filters.push(
+          `[${inputIndex}:a]atrim=start=${start}:end=${end},` +
+          `asetpts=PTS-STARTPTS,${tempoFilters(segment.speed)},${audioTail.join(",")}[a${index}]`
+        );
+      }
     } else {
       filters.push(
         `anullsrc=channel_layout=stereo:sample_rate=48000,` +
@@ -2563,11 +2751,11 @@ export function buildFfmpegArgs(
   let audioOutput = "a0";
   if (plan.segments.length > 1) {
     const transition = plan.transition;
-    let accumulatedDuration = (plan.segments[0].endSeconds - plan.segments[0].startSeconds) / plan.segments[0].speed;
+    let accumulatedDuration = getSegmentOutputDuration(plan.segments[0]);
     let currentVideo = "v0";
     let currentAudio = "a0";
     for (let index = 1; index < plan.segments.length; index += 1) {
-      const duration = (plan.segments[index].endSeconds - plan.segments[index].startSeconds) / plan.segments[index].speed;
+      const duration = getSegmentOutputDuration(plan.segments[index]);
       const previousSegment = plan.segments[index - 1];
       if (plan.transition === "cut" || previousSegment.hardCutAfter) {
         const concatVideoLabel = `vcr${index}`;
@@ -2674,13 +2862,54 @@ export function buildFfmpegArgs(
       const compositedLabel = `tvo${trackIndex}_${clipIndex}`;
       const startSeconds = clip.timelineStartSeconds;
       const endSeconds = startSeconds + clipDuration;
-      const beforeLook =
-        `trim=start=${clip.sourceStartSeconds.toFixed(6)}:end=${clip.sourceEndSeconds.toFixed(6)},` +
-        `setpts=(PTS-STARTPTS)/${clip.speed.toFixed(3)},${framingFilters},setsar=1,` +
-        `fps=${getFfmpegFrameRate(plan.frameRate)},settb=${getFfmpegTimebase(plan.frameRate)},` +
-        `setpts=PTS+${startSeconds.toFixed(6)}/TB,` +
-        `${motionFilters ? `${motionFilters},` : ""}` +
-        `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
+      const clipFrameRate = getFfmpegFrameRate(plan.frameRate);
+      const clipTimebase = getFfmpegTimebase(plan.frameRate);
+      const clipSpan = clip.sourceEndSeconds - clip.sourceStartSeconds;
+      const trackLens = [
+        buildLensCorrectionFilter(resolveLensCorrection(clip.lensCorrection, options.cameraProfile?.lensCorrection)),
+        buildLensAspectFilter(resolveLensCorrection(clip.lensCorrection, options.cameraProfile?.lensCorrection)),
+      ].filter(Boolean).join(",");
+      const trackLensPrefix = trackLens ? `${trackLens},` : "";
+      let beforeLook: string;
+      if (clip.freezeFrame || clip.speedCurve) {
+        let clipRemap: string;
+        let clipInterpolation = "";
+        if (clip.freezeFrame) {
+          const exactFrameRate = getFramesPerSecond(plan.frameRate);
+          const heldFrame = Math.max(0, Math.round(clip.freezeFrame.atSourceSeconds * exactFrameRate));
+          const padSeconds = Math.max(0, clip.freezeFrame.durationSeconds - 1 / exactFrameRate);
+          clipRemap =
+            `trim=start_frame=${heldFrame}:end_frame=${heldFrame + 1},` +
+            `setpts=PTS-STARTPTS,fps=${clipFrameRate},` +
+            `tpad=stop_mode=clone:stop_duration=${padSeconds.toFixed(6)}`;
+        } else {
+          clipRemap =
+            `trim=start=${clip.sourceStartSeconds.toFixed(6)}:end=${clip.sourceEndSeconds.toFixed(6)},` +
+            `${buildSpeedCurveSetptsFilter(clip.speedCurve!, clipSpan)}`;
+          if (curveHasSlowMotion(clip.speedCurve!, clipSpan) && clip.speedCurve!.interpolation !== "nearest") {
+            clipInterpolation = `${buildInterpolationFilter(clip.speedCurve!.interpolation, clipFrameRate)},`;
+            if (clip.speedCurve!.interpolation === "motion") {
+              options.warnings?.push(
+                `Smooth slow motion (motion interpolation) is on for a clip on track ${track.name}; it adds render time and can add artifacts.`
+              );
+            }
+          }
+        }
+        beforeLook =
+          `${clipRemap},${trackLensPrefix}${framingFilters},setsar=1,` +
+          `fps=${clipFrameRate},settb=${clipTimebase},${clipInterpolation}` +
+          `setpts=PTS+${startSeconds.toFixed(6)}/TB,` +
+          `${motionFilters ? `${motionFilters},` : ""}` +
+          `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
+      } else {
+        beforeLook =
+          `trim=start=${clip.sourceStartSeconds.toFixed(6)}:end=${clip.sourceEndSeconds.toFixed(6)},` +
+          `setpts=(PTS-STARTPTS)/${clip.speed.toFixed(3)},${trackLensPrefix}${framingFilters},setsar=1,` +
+          `fps=${clipFrameRate},settb=${clipTimebase},` +
+          `setpts=PTS+${startSeconds.toFixed(6)}/TB,` +
+          `${motionFilters ? `${motionFilters},` : ""}` +
+          `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
+      }
       filters.push(
         ...buildSegmentLookFilterChain(clip, {
           lutPaths: options.lutPaths,
@@ -2706,6 +2935,8 @@ export function buildFfmpegArgs(
   for (const captionPath of captionPaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", captionPath);
   for (const shapePath of shapePaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", shapePath);
   if (options.logoPath) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", options.logoPath);
+  for (const [, stabilizedPath] of stabilizedSegmentPaths) args.push("-i", stabilizedPath);
+  for (const imagePath of imagePaths) args.push("-loop", "1", "-framerate", getFfmpegFrameRate(plan.frameRate), "-i", imagePath);
 
   let outputAudio = audioOutput;
   const audioBuses = plan.audioBuses ?? [];
@@ -2755,15 +2986,47 @@ export function buildFfmpegArgs(
       const inputIndex = clip.clipNumber - 1;
       if (!audioPresence[inputIndex]) continue;
       const label = `ta${trackIndex}_${clipIndex}`;
+      const clipDuration = getTrackClipDuration(clip);
       const volume = Math.max(0, Math.min(2, clip.volume));
       const panFilter = panFilterFor(Math.max(-1, Math.min(1, clip.pan ?? 0)));
-      filters.push(
-        `[${inputIndex}:a]atrim=start=${clip.sourceStartSeconds.toFixed(6)}:` +
-        `end=${clip.sourceEndSeconds.toFixed(6)},asetpts=PTS-STARTPTS,${tempoFilters(clip.speed)},` +
-        `volume=${volume.toFixed(3)},${panFilter ? `${panFilter},` : ""}` +
-        `aformat=sample_rates=48000:channel_layouts=stereo,` +
-        `adelay=delays=${Math.round(clip.timelineStartSeconds * 1000)}:all=1[${label}]`
-      );
+      const clipAudioTail = [
+        `volume=${volume.toFixed(3)}`,
+        ...(panFilter ? [panFilter] : []),
+        "aformat=sample_rates=48000:channel_layouts=stereo",
+        `adelay=delays=${Math.round(clip.timelineStartSeconds * 1000)}:all=1`,
+      ];
+      if (clip.freezeFrame) {
+        filters.push(
+          `anullsrc=channel_layout=stereo:sample_rate=48000,` +
+          `atrim=duration=${clipDuration.toFixed(6)},asetpts=PTS-STARTPTS,` +
+          `${clipAudioTail.join(",")}[${label}]`
+        );
+      } else if (shouldKeepAudioNatural(clip)) {
+        options.warnings?.push(
+          `Track ${track.name} clip ${clipIndex + 1}: keep audio natural is on. Audio plays at normal speed; the rest of the slowed clip is silent.`
+        );
+        filters.push(
+          `[${inputIndex}:a]atrim=start=${clip.sourceStartSeconds.toFixed(6)}:` +
+          `end=${clip.sourceEndSeconds.toFixed(6)},asetpts=PTS-STARTPTS,apad,` +
+          `atrim=duration=${clipDuration.toFixed(6)},${clipAudioTail.join(",")}[${label}]`
+        );
+      } else if (clip.speedCurve) {
+        pushCurveAudioFilters(
+          filters,
+          inputIndex,
+          clip.sourceStartSeconds,
+          clip.sourceEndSeconds,
+          clip.speedCurve,
+          clipAudioTail,
+          label
+        );
+      } else {
+        filters.push(
+          `[${inputIndex}:a]atrim=start=${clip.sourceStartSeconds.toFixed(6)}:` +
+          `end=${clip.sourceEndSeconds.toFixed(6)},asetpts=PTS-STARTPTS,${tempoFilters(clip.speed)},` +
+          `${clipAudioTail.join(",")}[${label}]`
+        );
+      }
       clipLabels.push(label);
     }
     if (clipLabels.length === 0) continue;
@@ -2899,35 +3162,10 @@ export function buildFfmpegArgs(
 
   const audioChain = plan.audioChain;
   if (audioChain) {
-    const chainFilters: string[] = [];
-    if (audioChain.gainTrimDb && Math.abs(audioChain.gainTrimDb) > 1e-6) {
-      chainFilters.push(`volume=${dbToGain(audioChain.gainTrimDb).toFixed(4)}`);
-    }
-    if (audioChain.highpassHz) chainFilters.push(`highpass=f=${audioChain.highpassHz}`);
-    if (audioChain.lowpassHz) chainFilters.push(`lowpass=f=${audioChain.lowpassHz}`);
-    if (audioChain.humHz === "50" || audioChain.humHz === "60") {
-      const hum = Number(audioChain.humHz);
-      chainFilters.push(
-        `equalizer=f=${hum}:width_type=q:width=10:g=-30`,
-        `equalizer=f=${hum * 2}:width_type=q:width=10:g=-24`
-      );
-    }
-    for (const band of audioChain.eq ?? []) {
-      chainFilters.push(
-        `equalizer=f=${band.frequency}:width_type=q:width=${(band.width ?? 1).toFixed(2)}:g=${band.gain.toFixed(2)}`
-      );
-    }
-    if (audioChain.denoise) {
-      const strength = audioChain.denoiseStrength;
-      chainFilters.push(strength === undefined
-        ? "afftdn=nf=-25"
-        : `afftdn=nr=${Math.round(6 + Math.max(0, Math.min(1, strength)) * 18)}:nf=-25`);
-    }
-    if (audioChain.deEsser) chainFilters.push("deesser");
-    if (audioChain.compressor) {
-      chainFilters.push("acompressor=threshold=-18dB:ratio=4:attack=10:release=200:makeup=2");
-    }
-    if (audioChain.limiter) chainFilters.push("alimiter=limit=0.95:level=false");
+    const chainFilters = buildAudioChainFilters(audioChain, {
+      models: options.arnndnModels,
+      warnings: options.warnings,
+    });
     if (chainFilters.length > 0) {
       filters.push(`[${outputAudio}]${chainFilters.join(",")}[aproc]`);
       outputAudio = "aproc";
@@ -3002,11 +3240,34 @@ export function buildFfmpegArgs(
     videoOutput = "branded";
   }
 
+  // Gap 8: image overlays (brand logos). Width is a ratio of the output width.
+  for (let index = 0; index < imageOverlays.length; index += 1) {
+    const image = imageOverlays[index]!;
+    const imageInputIndex = imageInputBase + index;
+    const imageWidth = Math.max(2, Math.round(width * image.widthRatio));
+    const imageX = Math.round(width * image.x);
+    const imageY = Math.round(height * image.y);
+    const startSeconds = image.startSeconds ?? 0;
+    const endSeconds = image.endSeconds ?? getVideoEditDuration(plan);
+    const imageLabel = `im${index}`;
+    const nextLabel = `vimg${index}`;
+    filters.push(
+      `[${imageInputIndex}:v]scale=${imageWidth}:-2,format=rgba,` +
+      `colorchannelmixer=aa=${image.opacity.toFixed(3)}[${imageLabel}]`
+    );
+    filters.push(
+      `[${videoOutput}][${imageLabel}]overlay=x=${imageX}:y=${imageY}:eof_action=pass:` +
+      `enable='between(t\\,${startSeconds.toFixed(3)}\\,${endSeconds.toFixed(3)})'[${nextLabel}]`
+    );
+    videoOutput = nextLabel;
+  }
+
   if (plan.audio !== "mute") {
     const masterFilters: string[] = [];
     const masterVolume = plan.masterVolume ?? 1;
     if (Math.abs(masterVolume - 1) > 1e-6) masterFilters.push(`volume=${masterVolume.toFixed(3)}`);
-    if (plan.normalizeLoudness) masterFilters.push("loudnorm=I=-16:TP=-1.5:LRA=11");
+    const loudnessTarget = resolveLoudnessTarget(plan);
+    if (loudnessTarget) masterFilters.push(buildLoudnormFilter(loudnessTarget));
     if (masterFilters.length > 0) {
       filters.push(`[${outputAudio}]${masterFilters.join(",")}[amaster]`);
       outputAudio = "amaster";
@@ -3098,6 +3359,70 @@ function audioInsertFilter(insert: VideoEditAudioInsert): string {
 function tempoFilters(speed: number): string {
   if (speed < 0.5) return `atempo=0.5,atempo=${(speed / 0.5).toFixed(3)}`;
   return `atempo=${speed.toFixed(3)}`;
+}
+
+/** Frame interpolation used only on slowed parts of a speed-curve clip. */
+export function buildInterpolationFilter(
+  mode: VideoEditSpeedCurve["interpolation"],
+  frameRateFfmpeg: string
+): string {
+  if (mode === "motion") {
+    return `minterpolate=fps=${frameRateFfmpeg}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`;
+  }
+  if (mode === "blend") return `minterpolate=fps=${frameRateFfmpeg}:mi_mode=blend`;
+  return "";
+}
+
+/**
+ * Audio for a speed-curve clip: each linear curve piece gets its own atempo
+ * stage with a short fade at the edges, then the pieces join end to end.
+ * Fades avoid clicks and keep the total audio length equal to the video length.
+ */
+function pushCurveAudioFilters(
+  filters: string[],
+  inputIndex: number,
+  sourceStartSeconds: number,
+  sourceEndSeconds: number,
+  curve: VideoEditSpeedCurve,
+  tail: string[],
+  outputLabel: string
+): void {
+  const sourceSpan = sourceEndSeconds - sourceStartSeconds;
+  const pieces = getSpeedCurvePieces(curve, sourceSpan);
+  const tailSuffix = tail.length > 0 ? tail.join(",") : "";
+  if (pieces.length <= 1) {
+    const outputDuration = pieces[0]?.outputDuration ?? sourceSpan;
+    const tempo = outputDuration > 0 ? sourceSpan / outputDuration : 1;
+    filters.push(
+      `[${inputIndex}:a]atrim=start=${sourceStartSeconds.toFixed(6)}:` +
+      `end=${sourceEndSeconds.toFixed(6)},asetpts=PTS-STARTPTS,${buildAtempoChainFilter(tempo)}` +
+      `${tailSuffix ? `,${tailSuffix}` : ""}[${outputLabel}]`
+    );
+    return;
+  }
+  const pieceLabels = pieces.map((_, index) => `${outputLabel}p${index}`);
+  filters.push(
+    `[${inputIndex}:a]atrim=start=${sourceStartSeconds.toFixed(6)}:` +
+    `end=${sourceEndSeconds.toFixed(6)},asetpts=PTS-STARTPTS,asplit=${pieces.length}` +
+    pieceLabels.map((label) => `[${label}in]`).join("")
+  );
+  pieces.forEach((piece, index) => {
+    const pieceSourceSpan = piece.sourceEnd - piece.sourceStart;
+    const tempo = piece.outputDuration > 0 ? pieceSourceSpan / piece.outputDuration : 1;
+    const edgeFades = piece.outputDuration > 0.02
+      ? `,afade=t=in:st=0:d=0.005,afade=t=out:st=${Math.max(0, piece.outputDuration - 0.005).toFixed(6)}:d=0.005`
+      : "";
+    filters.push(
+      `[${pieceLabels[index]}in]atrim=start=${piece.sourceStart.toFixed(6)}:` +
+      `end=${piece.sourceEnd.toFixed(6)},asetpts=PTS-STARTPTS,${buildAtempoChainFilter(tempo)}` +
+      `${edgeFades}[${pieceLabels[index]}out]`
+    );
+  });
+  const joinedLabel = tailSuffix ? `${outputLabel}joined` : outputLabel;
+  filters.push(
+    `${pieceLabels.map((label) => `[${label}out]`).join("")}concat=n=${pieces.length}:v=0:a=1[${joinedLabel}]`
+  );
+  if (tailSuffix) filters.push(`[${joinedLabel}]${tailSuffix}[${outputLabel}]`);
 }
 
 export interface VideoEditCaption {

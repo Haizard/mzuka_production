@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { histogramDistance, type VideoScopeReport } from "@/lib/video-scopes";
 
+
 export const VideoEditEditorialReviewSchema = z.object({
   summary: z.string().trim().min(1).max(1200),
   issues: z.array(z.object({
@@ -59,6 +60,14 @@ export const VideoEditQualityReportSchema = z.object({
   reviewNotice: z.string().trim().max(300).optional(),
   colorPipeline: VideoColorPipelineSchema.optional(),
   scopes: VideoScopeReportSchema.optional(),
+  /** Gap 6: measured loudness/true peak proof against the chosen target. */
+  loudness: z.object({
+    targetLufs: z.number(),
+    targetTruePeakDb: z.number(),
+    measuredLufs: z.number().nullable(),
+    truePeakDb: z.number().nullable(),
+    pass: z.boolean(),
+  }).strict().optional(),
 }).strict();
 
 export type VideoEditQualityReport = z.infer<typeof VideoEditQualityReportSchema>;
@@ -171,6 +180,8 @@ export function createVideoEditQualityReport(input: {
   audioExpected: boolean;
   outputBytes: number;
   audioLoudness?: VideoAudioLoudnessSummary;
+  /** Gap 6: chosen loudness target; omitted keeps the legacy −16 LUFS check. */
+  loudnessTarget?: { lufs: number; truePeakDb: number; lra: number };
   speechBoundaryIssues?: Array<{
     clipNumber: number;
     edge: "in" | "out";
@@ -201,23 +212,52 @@ export function createVideoEditQualityReport(input: {
       : `Expected ${input.expectedDuration.toFixed(2)} seconds; rendered ${input.probe.duration.toFixed(2)} seconds.`,
   });
 
+  let loudnessProof: VideoEditQualityReport["loudness"];
   if (input.audioExpected) {
     const integrated = input.audioLoudness?.integratedLufs;
     const peak = input.audioLoudness?.truePeakDbfs;
-    checks.push({
-      label: "Integrated loudness",
-      status: integrated !== undefined && Number.isFinite(integrated) && Math.abs(integrated + 16) <= 2 ? "PASS" : "WARN",
-      detail: integrated !== undefined && Number.isFinite(integrated)
-        ? `Measured ${integrated.toFixed(1)} LUFS; target is −16 LUFS ±2.`
-        : "Could not measure integrated loudness on the rendered audio.",
-    });
-    checks.push({
-      label: "True peak",
-      status: peak !== undefined && Number.isFinite(peak) && peak <= -1 ? "PASS" : "WARN",
-      detail: peak !== undefined && Number.isFinite(peak)
-        ? `Measured ${peak.toFixed(1)} dBFS; target is at or below −1 dBFS.`
-        : "Could not measure the rendered audio peak.",
-    });
+    const target = input.loudnessTarget;
+    if (target) {
+      const pass = integrated !== undefined && Number.isFinite(integrated)
+        && Math.abs(integrated - target.lufs) <= 1
+        && peak !== undefined && Number.isFinite(peak) && peak <= target.truePeakDb + 0.05;
+      loudnessProof = {
+        targetLufs: target.lufs,
+        targetTruePeakDb: target.truePeakDb,
+        measuredLufs: integrated !== undefined && Number.isFinite(integrated) ? integrated : null,
+        truePeakDb: peak !== undefined && Number.isFinite(peak) ? peak : null,
+        pass,
+      };
+      checks.push({
+        label: "Integrated loudness",
+        status: pass ? "PASS" : "WARN",
+        detail: integrated !== undefined && Number.isFinite(integrated)
+          ? `Measured ${integrated.toFixed(1)} LUFS; target is ${target.lufs} LUFS ±1.`
+          : "Could not measure integrated loudness on the rendered audio.",
+      });
+      checks.push({
+        label: "True peak",
+        status: peak !== undefined && Number.isFinite(peak) && peak <= target.truePeakDb + 0.05 ? "PASS" : "WARN",
+        detail: peak !== undefined && Number.isFinite(peak)
+          ? `Measured ${peak.toFixed(1)} dBFS; target is at or below ${target.truePeakDb} dBFS.`
+          : "Could not measure the rendered audio peak.",
+      });
+    } else {
+      checks.push({
+        label: "Integrated loudness",
+        status: integrated !== undefined && Number.isFinite(integrated) && Math.abs(integrated + 16) <= 2 ? "PASS" : "WARN",
+        detail: integrated !== undefined && Number.isFinite(integrated)
+          ? `Measured ${integrated.toFixed(1)} LUFS; target is −16 LUFS ±2.`
+          : "Could not measure integrated loudness on the rendered audio.",
+      });
+      checks.push({
+        label: "True peak",
+        status: peak !== undefined && Number.isFinite(peak) && peak <= -1 ? "PASS" : "WARN",
+        detail: peak !== undefined && Number.isFinite(peak)
+          ? `Measured ${peak.toFixed(1)} dBFS; target is at or below −1 dBFS.`
+          : "Could not measure the rendered audio peak.",
+      });
+    }
   }
 
   const dimensionsMatch = input.probe.width === input.expectedSize[0]
@@ -350,5 +390,6 @@ export function createVideoEditQualityReport(input: {
     checks,
     ...(colorPipeline ? { colorPipeline } : {}),
     ...(input.scopes ? { scopes: input.scopes } : {}),
+    ...(loudnessProof ? { loudness: loudnessProof } : {}),
   });
 }

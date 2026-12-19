@@ -23,12 +23,14 @@ import {
   buildShapeOverlaySvg,
   buildTextOverlaySvg,
   createManualVideoEditPlan,
+  getSegmentOutputDuration,
   getVideoEditDuration,
   getVideoEditExportDuration,
   getVideoEditOutputExtension,
   getVideoEditOutputSize,
   getVideoEditOutputMimeType,
   getVideoCaptionDisplayText,
+  getFfmpegFrameRate,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
   VIDEO_EDIT_TRANSITIONS,
   parseVideoColorProbe,
@@ -47,6 +49,10 @@ import {
   type CameraProfile,
 } from "@/lib/camera-profiles";
 import { loadCameraLutLibrary } from "@/lib/camera-luts";
+import { resolveLensCorrection, runStabilizeTwoPass, shouldStabilizeSegment } from "@/lib/video-edit-lens";
+import { resolveLoudnessTarget } from "@/lib/video-edit-dialogue";
+import { resolveAudioModelPaths } from "@/lib/video-edit-dialogue-server";
+import { resolveKitFontFamily } from "@/lib/brand-kits";
 import { enqueueProxyIfNeeded, getReadyProxyKey, processNextMediaProxy } from "@/lib/video-proxy-jobs";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
@@ -1120,7 +1126,21 @@ function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
     const start = typeof s.startSeconds === "number" ? s.startSeconds : 0;
     const end = typeof s.endSeconds === "number" ? s.endSeconds : start;
     const speed = typeof s.speed === "number" && s.speed > 0 ? s.speed : 1;
-    outputDuration += (end - start) / speed;
+    let segmentOutput = (end - start) / speed;
+    try {
+      const candidate = {
+        startSeconds: start,
+        endSeconds: end,
+        speed,
+        speedCurve: s.speedCurve && typeof s.speedCurve === "object" ? s.speedCurve as never : undefined,
+        freezeFrame: s.freezeFrame && typeof s.freezeFrame === "object" ? s.freezeFrame as never : undefined,
+      };
+      const computed = getSegmentOutputDuration(candidate);
+      if (Number.isFinite(computed) && computed > 0) segmentOutput = computed;
+    } catch {
+      // Keep the conservative constant-speed duration for malformed AI values.
+    }
+    outputDuration += segmentOutput;
   }
   const transition = typeof plan.transition === "string" ? plan.transition : "cut";
   const rawTransitionDuration = typeof plan.transitionDurationSeconds === "number" ? plan.transitionDurationSeconds : 0.3;
@@ -1722,9 +1742,11 @@ async function processClaimedJob(jobId: string) {
     for (let index = 0; index < plan.overlays.length; index += 1) {
       const overlay = plan.overlays[index];
       const overlayPath = join(workspace, `overlay-${index}.png`);
+      const isKitFont = overlay.fontFamily?.startsWith("kit:");
       await sharp(Buffer.from(
         buildTextOverlaySvg(overlay.text, overlay.position, plan.aspectRatio, plan.quality, {
           fontFamily: overlay.fontFamily,
+          ...(isKitFont ? { fontFamilyStack: resolveKitFontFamily(overlay.fontFamily, plan.brandKitSnapshot) } : {}),
           fontSizeRatio: overlay.fontSizeRatio,
           fontWeight: overlay.fontWeight,
           color: overlay.color,
@@ -1758,13 +1780,19 @@ async function processClaimedJob(jobId: string) {
       const caption = plan.captions?.[index];
       if (!caption) continue;
       const captionPath = join(workspace, `caption-${index}.png`);
+      const captionKitFont = plan.captionStyle?.fontFamily?.startsWith("kit:");
       await sharp(Buffer.from(
         buildTextOverlaySvg(
           getVideoCaptionDisplayText(caption),
           plan.captionStyle?.position ?? "bottom",
           plan.aspectRatio,
           plan.quality,
-          plan.captionStyle,
+          plan.captionStyle
+            ? {
+              ...plan.captionStyle,
+              ...(captionKitFont ? { fontFamilyStack: resolveKitFontFamily(plan.captionStyle.fontFamily, plan.brandKitSnapshot) } : {}),
+            }
+            : {},
         )
       )).png().toFile(captionPath);
       captionPaths.push(captionPath);
@@ -1778,6 +1806,85 @@ async function processClaimedJob(jobId: string) {
     const lutPaths = lutLibrary.paths;
     const lutWarnings = lutLibrary.issues.map((issue) => `LUT "${issue.id}": ${issue.reason}`);
     const renderWarnings: string[] = [];
+    const arnndnModels = resolveAudioModelPaths();
+
+    // Gap 8: download brand-kit image overlays (logos). Missing assets warn and
+    // get a transparent placeholder so later images keep their plan index.
+    const orderedImagePaths: string[] = [];
+    if ((plan.images ?? []).length > 0) {
+      const transparent = await sharp({ create: { width: 2, height: 2, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+      for (let index = 0; index < (plan.images ?? []).length; index += 1) {
+        const image = plan.images![index]!;
+        let asset: { storageProvider: "LOCAL" | "R2" | "S3"; storageKey: string } | null = null;
+        try {
+          asset = await prisma.brandKitAsset.findUnique({
+            where: { id: image.assetKey },
+            select: { storageProvider: true, storageKey: true },
+          });
+        } catch {
+          asset = null;
+        }
+        const pngPath = join(workspace, `brand-image-${index}.png`);
+        if (!asset) {
+          renderWarnings.push(`Brand logo image "${image.assetKey}" is not available; it was skipped.`);
+          await writeFile(pngPath, transparent);
+          orderedImagePaths.push(pngPath);
+          continue;
+        }
+        try {
+          const rawPath = join(workspace, `brand-image-${index}-source`);
+          if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.storageKey, rawPath, 30_000_000);
+          else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.storageKey, rawPath, 30_000_000);
+          else await downloadS3ObjectToFile(asset.storageKey, rawPath, 30_000_000);
+          await sharp(rawPath).png().toFile(pngPath);
+        } catch {
+          renderWarnings.push(`Brand logo image "${image.assetKey}" could not be read; it was skipped.`);
+          await writeFile(pngPath, transparent);
+        }
+        orderedImagePaths.push(pngPath);
+      }
+    }
+
+    // Gap 5: two-pass vidstab pre-render for segments with stabilization on.
+    const stabilizedSegmentVideoInputs: Record<number, string> = {};
+    const [renderWidth, renderHeight] = getVideoEditOutputSize(plan.aspectRatio, plan.quality);
+    for (let index = 0; index < plan.segments.length; index += 1) {
+      const segment = plan.segments[index]!;
+      const sourceSpan = segment.endSeconds - segment.startSeconds;
+      if (!shouldStabilizeSegment(segment.stabilize, sourceSpan)) {
+        if (segment.stabilize && segment.stabilize.mode !== "none" && sourceSpan < 1) {
+          renderWarnings.push(`Segment ${index + 1} is shorter than 1 second; stabilization was skipped.`);
+        }
+        continue;
+      }
+      const inputPath = inputPaths[segment.clipNumber - 1];
+      if (!inputPath) continue;
+      const trfPath = join(workspace, `stabilize-${index}.trf`);
+      const stabilizedPath = join(workspace, `stabilize-${index}.mp4`);
+      const result = await runStabilizeTwoPass({
+        run: async (args, timeoutMs) => {
+          const result = await runFfmpeg(args, { timeoutMs, jobId: job.id, acceptFailure: true });
+          return { exitCode: result.exitCode ?? 1, stderr: result.stderr };
+        },
+        inputPath,
+        outputPath: stabilizedPath,
+        trfPath,
+        sourceStartSeconds: segment.startSeconds,
+        sourceEndSeconds: segment.endSeconds,
+        outputSeconds: getSegmentOutputDuration(segment),
+        width: renderWidth,
+        height: renderHeight,
+        frameRate: getFfmpegFrameRate(plan.frameRate),
+        stabilize: segment.stabilize!,
+        lensCorrection: resolveLensCorrection(segment.lensCorrection, cameraProfile?.lensCorrection),
+        timeoutMs: Math.max(120_000, videoEditFfmpegTimeoutMs(sourceSpan * 2, 10)),
+      });
+      if (result.ok) stabilizedSegmentVideoInputs[index] = stabilizedPath;
+      else if (result.warning) renderWarnings.push(result.warning);
+    }
+    const hasStabilization = Object.keys(stabilizedSegmentVideoInputs).length > 0 || plan.segments.some((segment) =>
+      shouldStabilizeSegment(segment.stabilize, segment.endSeconds - segment.startSeconds)
+    );
     const cacheKey = computeVideoEditCacheKey({
       plan,
       sources: orderedAssets.map((asset) => ({
@@ -1788,32 +1895,37 @@ async function processClaimedJob(jobId: string) {
       musicKey: job.musicKey ?? null,
     });
     let lastProgress = 55;
-    const rendered = await withVideoEditRenderCache(
-      cacheKey,
-      outputExtension,
-      outputPath,
-      async () => {
-        await runFfmpeg(
-          buildFfmpegArgs(
-            plan,
-            inputPaths,
-            mediaInfo.map((item) => item.hasAudio),
-            outputPath,
-            { musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath, cameraProfile, lutPaths, sourceHdr, warnings: renderWarnings }
-          ),
+    const produceRender = async () => {
+      await runFfmpeg(
+        buildFfmpegArgs(
+          plan,
+          inputPaths,
+          mediaInfo.map((item) => item.hasAudio),
+          outputPath,
           {
-            timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
-            jobId: job.id,
-            onProgress: (outputSeconds) => {
-              const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
-              if (progress <= lastProgress) return;
-              lastProgress = progress;
-              return updateProcessingJob(job.id, { progress });
-            },
+            musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath,
+            cameraProfile, lutPaths, sourceHdr, warnings: renderWarnings,
+            ...(Object.keys(stabilizedSegmentVideoInputs).length > 0 ? { stabilizedSegmentVideoInputs } : {}),
+            arnndnModels,
+            ...(orderedImagePaths.length > 0 ? { imagePaths: orderedImagePaths } : {}),
           }
-        );
-      }
-    );
+        ),
+        {
+          timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
+          jobId: job.id,
+          onProgress: (outputSeconds) => {
+            const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
+            if (progress <= lastProgress) return;
+            lastProgress = progress;
+            return updateProcessingJob(job.id, { progress });
+          },
+        }
+      );
+    };
+    // The transform file depends on analysis of the trimmed segment; never reuse a cache for stabilized renders.
+    const rendered = hasStabilization
+      ? (await produceRender(), { hit: false })
+      : await withVideoEditRenderCache(cacheKey, outputExtension, outputPath, produceRender);
     if (rendered.hit) {
       await updateProcessingJob(job.id, { progress: 85 });
     }
@@ -1865,6 +1977,7 @@ async function processClaimedJob(jobId: string) {
       ),
       outputBytes: outputStats.size,
       ...(audioLoudness ? { audioLoudness } : {}),
+      ...(resolveLoudnessTarget(plan) ? { loudnessTarget: resolveLoudnessTarget(plan)! } : {}),
       ...(visualDefects ? { visualDefects } : {}),
       ...(transcript ? { speechBoundaryIssues: findSpeechBoundaryIssues(plan, transcript) } : {}),
       ...(renderedScopes ? { scopes: renderedScopes } : {}),

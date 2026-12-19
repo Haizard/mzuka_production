@@ -16,6 +16,10 @@ import {
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import { slipTrackClip, trimTrackClipSource } from "@/lib/video-edit-multitrack";
+import {
+  VideoEditFreezeFrameSchema,
+  VideoEditSpeedCurveSchema,
+} from "@/lib/video-edit-speed";
 
 /**
  * Command registry for the video editor.
@@ -100,7 +104,46 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       index: z.number().int().min(0).max(11),
       speed: z.number().finite().min(0.25).max(2),
     }).strict(),
-    (plan, params) => replaceSegment(plan, params.index, { speed: params.speed })
+    (plan, params) => replaceSegment(plan, params.index, {
+      speed: params.speed,
+      speedCurve: undefined,
+      freezeFrame: undefined,
+    })
+  ),
+  defineCommand(
+    "segment.speedCurve",
+    "Set a speed ramp on a segment (2-12 points over clip source time), or clear it with null.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      speedCurve: z.union([VideoEditSpeedCurveSchema, z.null()]),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, {
+      speedCurve: params.speedCurve ?? undefined,
+      freezeFrame: undefined,
+    })
+  ),
+  defineCommand(
+    "segment.freezeFrame",
+    "Hold one source frame for a set time (exclusive with a speed ramp), or clear it with null.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      freezeFrame: z.union([VideoEditFreezeFrameSchema, z.null()]),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, {
+      freezeFrame: params.freezeFrame ?? undefined,
+      speedCurve: undefined,
+    })
+  ),
+  defineCommand(
+    "segment.keepAudioNatural",
+    "Keep audio at normal speed when part of a segment runs slower than 0.5x.",
+    z.object({
+      index: z.number().int().min(0).max(11),
+      enabled: z.boolean(),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, {
+      keepAudioNatural: params.enabled ? true : undefined,
+    })
   ),
   defineCommand(
     "segment.trim",

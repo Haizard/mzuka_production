@@ -5,6 +5,7 @@ import {
   snapSecondsToFrame,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { getOutputTimeForSourceTime } from "@/lib/video-edit-speed";
 
 export const VIDEO_TRANSCRIPTION_MODELS = ["tiny", "base", "small"] as const;
 export const VideoTranscriptionModelSchema = z.enum(VIDEO_TRANSCRIPTION_MODELS);
@@ -141,7 +142,7 @@ export function findSpeechBoundaryIssues(
         && boundary.sourceSeconds < candidate.endSeconds - 0.08
       );
       if (!word) continue;
-      const sequenceSeconds = timelineStart + (boundary.sourceSeconds - segment.startSeconds) / segment.speed;
+      const sequenceSeconds = timelineStart + getOutputTimeForSourceTime(segment, boundary.sourceSeconds - segment.startSeconds);
       if (plan.exportRange && (
         sequenceSeconds < plan.exportRange.startSeconds
         || sequenceSeconds > plan.exportRange.endSeconds
@@ -211,8 +212,8 @@ export function buildWhisperCaptionCues(
       .filter((word) => word.startSeconds >= segment.startSeconds && word.endSeconds <= segment.endSeconds)
       .map((word) => ({
         ...word,
-        timelineStart: timelineStart + (word.startSeconds - segment.startSeconds) / segment.speed,
-        timelineEnd: timelineStart + (word.endSeconds - segment.startSeconds) / segment.speed,
+        timelineStart: timelineStart + getOutputTimeForSourceTime(segment, word.startSeconds - segment.startSeconds),
+        timelineEnd: timelineStart + getOutputTimeForSourceTime(segment, word.endSeconds - segment.startSeconds),
       }));
 
     let group: typeof mappedWords = [];

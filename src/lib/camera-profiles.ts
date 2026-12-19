@@ -154,6 +154,14 @@ export const CameraProfileSchema = z.object({
   output: CameraProfileOutputSchema.optional(),
   audio: CameraProfileAudioSchema.optional(),
   ai: CameraProfileAiSchema.optional(),
+  /** Gap 5: default lens correction for clips that use this camera profile. */
+  lensCorrection: z.object({
+    k1: z.number().finite().min(-1).max(1),
+    k2: z.number().finite().min(-1).max(1),
+    k3: z.number().finite().min(-1).max(1).optional(),
+    aspect: z.number().finite().min(0.25).max(4).optional(),
+    chromatic: z.number().finite().min(-1).max(1).optional(),
+  }).strict().optional(),
 }).strict();
 
 export type CameraProfile = z.infer<typeof CameraProfileSchema>;
@@ -522,6 +530,12 @@ export function applyCameraProfileToPlan(
     if (audio.humHz !== undefined && audioChain.humHz === undefined) audioChain.humHz = audio.humHz;
     if (audio.denoise !== undefined && audioChain.denoise === undefined) audioChain.denoise = audio.denoise;
     if (audio.deEsser !== undefined && audioChain.deEsser === undefined) audioChain.deEsser = audio.deEsser;
+    // A profile lens correction fills a missing clip value during apply.
+    if (profile.lensCorrection) {
+      segments.forEach((segment) => {
+        if (!segment.lensCorrection) segment.lensCorrection = profile.lensCorrection;
+      });
+    }
     if (audio.denoiseStrength !== undefined && audioChain.denoiseStrength === undefined) audioChain.denoiseStrength = audio.denoiseStrength;
     if (audio.compressor !== undefined && audioChain.compressor === undefined) audioChain.compressor = audio.compressor;
     if (audio.limiter !== undefined && audioChain.limiter === undefined) audioChain.limiter = audio.limiter;

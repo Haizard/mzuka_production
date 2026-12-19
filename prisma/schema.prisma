@@ -275,6 +275,10 @@ enum AuditAction {
   VIDEO_EDITOR_CAMERA_PROFILE_CREATED
   VIDEO_EDITOR_CAMERA_PROFILE_UPDATED
   VIDEO_EDITOR_CAMERA_PROFILE_DELETED
+  VIDEO_EDITOR_BRAND_KIT_CREATED
+  VIDEO_EDITOR_BRAND_KIT_UPDATED
+  VIDEO_EDITOR_BRAND_KIT_DELETED
+  VIDEO_EDITOR_BRAND_KIT_ASSET_ADDED
   VIDEO_EDITOR_CAMERA_MATCHED
   AI_FILM_SCRIPT_IMPORTED
   AI_FILM_COMMENT_CREATED
@@ -779,6 +783,7 @@ model VideoEditJob {
   galleryId                String
   createdById              String
   sourceAssetIds           Json
+  syncReport               Json?
   prompt                   String                @db.Text
   aiProvider               VideoEditAiProvider?
   planningMode             VideoEditPlanningMode @default(AI)
@@ -834,16 +839,63 @@ model VideoEditJob {
   @@index([revisionOfJobId])
 }
 
+enum BrandKitAssetKind {
+  LOGO
+  FONT
+  LOWER_THIRD
+  CARD
+}
+
+/// Gap 8: studio brand kit. Editing a kit increments `version`; plans keep a
+/// snapshot so existing jobs never pick up a new logo or colour.
+model BrandKit {
+  id           String          @id @default(cuid())
+  name         String
+  clientId     String?
+  isActive     Boolean         @default(true)
+  version      Int             @default(1)
+  tokens       Json
+  lockedFields Json            @default("[]")
+  createdById  String
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  assets       BrandKitAsset[]
+
+  @@index([isActive])
+  @@index([clientId])
+}
+
+model BrandKitAsset {
+  id              String                @id @default(cuid())
+  brandKitId      String
+  kind            BrandKitAssetKind
+  name            String
+  storageProvider MediaStorageProvider   @default(S3)
+  storageKey      String
+  mimeType        String
+  sizeBytes       BigInt?
+  meta            Json?
+  createdAt       DateTime              @default(now())
+  brandKit        BrandKit              @relation(fields: [brandKitId], references: [id], onDelete: Cascade)
+
+  @@index([brandKitId, kind])
+}
+
 model VideoEditorPreset {
   id          String   @id @default(cuid())
   createdById String
   name        String
   settings    Json
+  scope       String   @default("private")
+  clientId    String?
+  brandKitId  String?
+  version     Int      @default(1)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   createdBy   User     @relation("VideoEditorPresetCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
   @@index([createdById, updatedAt])
+  @@index([scope])
 }
 
 model VideoEditorTemplate {
@@ -852,11 +904,16 @@ model VideoEditorTemplate {
   name        String
   description String?  @db.Text
   settings    Json
+  scope       String   @default("private")
+  clientId    String?
+  brandKitId  String?
+  version     Int      @default(1)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   createdBy   User     @relation("VideoEditorTemplateCreator", fields: [createdById], references: [id], onDelete: Cascade)
 
   @@index([createdById, updatedAt])
+  @@index([scope])
 }
 
 /// Advanced camera profile. Built-in profiles live in src/lib/camera-profiles.ts;
