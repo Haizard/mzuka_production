@@ -131,12 +131,13 @@ export async function extractClipColourStats(
   inputArgs.push("-i", videoPath);
   if (end < duration) inputArgs.push("-t", String(span));
   const args = [...inputArgs, "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"];
-  const { stdout } = await runFfmpeg(args);
+  const { stdout, stderr } = await runFfmpeg(args);
 
-  const totalPixels = stdout.length / 3;
-  const pixelsPerFrame = totalPixels / frameCount;
-  const inferredHeight = Math.max(1, Math.round(pixelsPerFrame / width));
-  return computeColourStatsFromBuffer(stdout, width, inferredHeight, frameCount);
+  // Parse the actual output frame dimensions from FFmpeg stderr.
+  const dimMatch = stderr.match(/Stream #0:0: rawvideo[^,]*,\s*(\d+)x(\d+)/);
+  const outWidth = dimMatch ? Number(dimMatch[1]) : width;
+  const outHeight = dimMatch ? Number(dimMatch[2]) : Math.max(1, Math.round((stdout.length / 3 / frameCount) / width));
+  return computeColourStatsFromBuffer(stdout, outWidth, outHeight, frameCount);
 }
 
 export async function colourMatchClips(
