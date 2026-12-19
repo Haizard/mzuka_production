@@ -74,6 +74,7 @@ import { MulticamSyncPanel } from "./multicam-sync-panel";
 import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
 import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
+import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
@@ -117,6 +118,7 @@ import {
   type VideoEditGrade,
   type VideoEditMotion,
   type VideoEditMotionKeyframe,
+  type VideoEditPlan,
   type VideoEditPlanSnapshot,
   type VideoEditTransition,
 } from "@/lib/video-edit-plan";
@@ -6549,6 +6551,15 @@ export default function AdminVideoEditorPage() {
                   canManage={Boolean(workspace?.canApprove)}
                   monitorTimeSeconds={() => programVideoRef.current?.currentTime ?? 0}
                   onQueued={() => { void loadWorkspace(); }}
+                />
+              )}
+
+              {jobDetail?.transcript && (
+                <TranscriptPanel
+                  transcript={jobDetail.transcript}
+                  plan={editedPlan as unknown as VideoEditPlan | null}
+                  onPlanChange={(plan) => updatePlanDraft(plan as unknown as EditPlan)}
+                  onSeek={(seconds) => setSourceSeekTarget(seconds)}
                 />
               )}
 

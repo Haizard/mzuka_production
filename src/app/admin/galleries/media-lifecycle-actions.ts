@@ -204,3 +204,13 @@ export async function runStorageCleanupAction(dryRun: boolean, prefix?: string) 
 }
 
 export { formatBytes };
+
+export async function listMediaAssetsForRelinkAction() {
+  await requireAdminAccess("/admin/galleries");
+  const assets = await prisma.mediaAsset.findMany({
+    select: { id: true, filename: true, galleryId: true, archivedAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  });
+  return assets;
+}

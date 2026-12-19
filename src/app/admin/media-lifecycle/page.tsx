@@ -1,6 +1,7 @@
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { getStorageUsageAction } from "@/app/admin/galleries/media-lifecycle-actions";
 import CleanupPanel from "./cleanup-panel";
+import RelinkPicker from "./relink-picker";
 
 export default async function MediaLifecyclePage() {
   await requireAdminAccess("/admin/galleries");
@@ -26,6 +27,7 @@ export default async function MediaLifecyclePage() {
       </div>
 
       <CleanupPanel />
+      <RelinkPicker />
     </main>
   );
 }

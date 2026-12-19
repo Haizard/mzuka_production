@@ -4,6 +4,28 @@ import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateDeliveryCode, fingerprintCode, bitsToCode, codeToBits } from "@/lib/video-forensic-watermark";
 
+export async function listVideoDeliveriesAction() {
+  await requireAdminAccess("/admin/galleries");
+  return prisma.videoDelivery.findMany({
+    orderBy: { deliveredAt: "desc" },
+    take: 50,
+    select: {
+      id: true,
+      galleryAssetId: true,
+      clientId: true,
+      jobId: true,
+      outputSha256: true,
+      watermarkCode: true,
+      revoked: true,
+      revokedReason: true,
+      downloadCount: true,
+      lastDownloadAt: true,
+      expiresAt: true,
+      deliveredAt: true,
+    },
+  });
+}
+
 export async function createVideoDeliveryAction(input: {
   galleryAssetId?: string;
   clientId?: string;
