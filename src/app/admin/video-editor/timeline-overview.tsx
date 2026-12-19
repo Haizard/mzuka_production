@@ -26,6 +26,8 @@ interface TimelineOverviewProps {
   onRenameMarker?: (index: number, label: string) => void;
   onRemoveMarker?: (index: number) => void;
   onSeek?: (seconds: number) => void;
+  /** Open client review comments, drawn as markers at their timecodes. */
+  reviewComments?: Array<{ id: string; timeSeconds: number | null; body: string; authorName: string; resolved: boolean }>;
 }
 
 interface TrimPreview {
@@ -73,6 +75,7 @@ export function TimelineOverview({
   onRenameMarker,
   onRemoveMarker,
   onSeek,
+  reviewComments = [],
 }: TimelineOverviewProps) {
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
   const [videoLayerMovePreview, setVideoLayerMovePreview] = useState<VideoLayerMovePreview | null>(null);
@@ -113,6 +116,27 @@ export function TimelineOverview({
       }}
     >
       ◆
+    </button>
+  ));
+
+  const openReviewComments = reviewComments.filter(
+    (comment) => !comment.resolved && comment.timeSeconds !== null
+  );
+  const reviewCommentPins = openReviewComments.map((comment) => (
+    <button
+      key={comment.id}
+      type="button"
+      aria-label={`Seek to client comment at ${formatTimecode(comment.timeSeconds as number, plan.frameRate)}`}
+      title={`Client comment from ${comment.authorName}: ${comment.body}`}
+      className="absolute bottom-0 z-10 -translate-x-1/2 px-0.5 text-[10px] leading-none text-rose-400 hover:text-white"
+      style={{ left: `${Math.min(100, ((comment.timeSeconds as number) / duration) * 100)}%` }}
+      onClick={(event) => {
+        event.stopPropagation();
+        setPlayheadSeconds(comment.timeSeconds as number);
+        onSeek?.(comment.timeSeconds as number);
+      }}
+    >
+      ●
     </button>
   ));
 
@@ -455,7 +479,7 @@ export function TimelineOverview({
                   </span>
                 ))}
               </div>
-              <div className="absolute inset-x-0 bottom-0 h-3">{markerPins}</div>
+              <div className="absolute inset-x-0 bottom-0 h-3">{markerPins}{reviewCommentPins}</div>
             </div>
           </div>
 

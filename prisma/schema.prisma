@@ -280,6 +280,12 @@ enum AuditAction {
   VIDEO_EDITOR_BRAND_KIT_DELETED
   VIDEO_EDITOR_BRAND_KIT_ASSET_ADDED
   VIDEO_EDITOR_CAMERA_MATCHED
+  VIDEO_REVIEW_LINK_CREATED
+  VIDEO_REVIEW_LINK_REVOKED
+  VIDEO_REVIEW_COMMENT_ADDED
+  VIDEO_REVIEW_COMMENT_RESOLVED
+  VIDEO_REVIEW_VIEWED
+  VIDEO_REVIEW_APPROVED
   AI_FILM_SCRIPT_IMPORTED
   AI_FILM_COMMENT_CREATED
   AI_FILM_VOICE_RECORD_UPDATED
@@ -819,6 +825,7 @@ model VideoEditJob {
   musicMimeType            String?
   musicSizeBytes           BigInt?
   outputKey                String?
+  outputSha256             String?
   outputFilename           String?
   outputMediaAssetId       String?               @unique
   error                    String?               @db.Text
@@ -833,6 +840,7 @@ model VideoEditJob {
   outputMediaAsset         MediaAsset?           @relation("VideoEditOutput", fields: [outputMediaAssetId], references: [id], onDelete: SetNull)
   generatedVideoJobs       VideoGenerationJob[]
   longFormSections         LongFormEditSection[]
+  reviewLinks              VideoReviewLink[]     @relation("VideoReviewLinks")
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
@@ -933,6 +941,63 @@ model CameraProfile {
   updatedAt     DateTime @updatedAt
 
   @@index([isBuiltIn, isActive])
+}
+
+/// Gap 9: client review link. Only the SHA-256 hash of the share token is
+/// stored. `outputSha256` snapshots the render version the link was made for.
+model VideoReviewLink {
+  id            String                @id @default(cuid())
+  jobId         String
+  tokenHash     String                @unique
+  label         String?
+  allowDownload Boolean               @default(false)
+  allowComments Boolean               @default(true)
+  allowApprove  Boolean               @default(true)
+  passcodeHash  String?
+  expiresAt     DateTime
+  maxViews      Int?
+  viewCount     Int                   @default(0)
+  revokedAt     DateTime?
+  outputSha256  String?
+  createdById   String
+  createdAt     DateTime              @default(now())
+  job           VideoEditJob          @relation("VideoReviewLinks", fields: [jobId], references: [id], onDelete: Cascade)
+  comments      VideoReviewComment[]
+  approvals     VideoReviewApproval[]
+
+  @@index([jobId])
+}
+
+/// Gap 9: time-stamped comment from a reviewer or staff member.
+model VideoReviewComment {
+  id           String    @id @default(cuid())
+  linkId       String
+  timeSeconds  Float?
+  body         String    @db.Text
+  authorName   String
+  isStaff      Boolean   @default(false)
+  parentId     String?
+  resolvedAt   DateTime?
+  resolvedById String?
+  createdAt    DateTime  @default(now())
+  link         VideoReviewLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId, createdAt])
+}
+
+/// Gap 9: approval record tied to one render version (output SHA-256).
+model VideoReviewApproval {
+  id             String            @id @default(cuid())
+  linkId         String
+  jobId          String
+  outputSha256   String
+  approvedByName String
+  approvedAt     DateTime          @default(now())
+  note           String?           @db.Text
+  link           VideoReviewLink   @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId, approvedAt])
+  @@index([jobId])
 }
 
 model VideoGenerationJob {

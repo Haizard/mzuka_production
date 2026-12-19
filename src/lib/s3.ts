@@ -334,6 +334,29 @@ export async function listBookingFiles(
 
 // ── Server-side download (for watermarking) ───────────────────────────────────
 
+export async function getS3ObjectInfo(key: string): Promise<{ size: number } | null> {
+  try {
+    const head = await getS3Client().send(new HeadObjectCommand({ Bucket: getBucket(), Key: key }));
+    return { size: head.ContentLength ?? 0 };
+  } catch {
+    return null;
+  }
+}
+
+export async function getS3ObjectStream(key: string, range?: { start: number; end: number }): Promise<{ body: Readable; contentLength: number } | null> {
+  try {
+    const response = await getS3Client().send(new GetObjectCommand({
+      Bucket: getBucket(),
+      Key: key,
+      ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+    }));
+    if (!response.Body) return null;
+    return { body: response.Body as Readable, contentLength: Number(response.ContentLength ?? 0) };
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadS3Object(
   bucketOrKey: string,
   keyOrUndefined?: string

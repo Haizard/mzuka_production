@@ -71,6 +71,7 @@ import { TimelineOverview } from "./timeline-overview";
 import { SpeedRampEditor } from "./speed-ramp-editor";
 import { BrandKitPanel } from "./brand-kit-panel";
 import { MulticamSyncPanel } from "./multicam-sync-panel";
+import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
@@ -594,6 +595,7 @@ export default function AdminVideoEditorPage() {
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
+  const [reviewComments, setReviewComments] = useState<ReviewCommentMarker[]>([]);
   const [matchReferenceClip, setMatchReferenceClip] = useState(1);
   const [matchTargetClips, setMatchTargetClips] = useState<number[]>([2]);
   const [matchStrength, setMatchStrength] = useState(1);
@@ -6536,6 +6538,16 @@ export default function AdminVideoEditorPage() {
                 </div>
               )}
 
+              {["AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ReviewLinksPanel
+                  jobId={jobDetail.id}
+                  status={jobDetail.status}
+                  canManage={Boolean(workspace?.canApprove)}
+                  onCommentsChange={setReviewComments}
+                  onUseNotes={(notes) => setRevisionPrompt(notes)}
+                />
+              )}
+
               {jobDetail.status === "AWAITING_REVIEW" && workspace?.canApprove && (
                 <button
                   type="button"
@@ -6640,6 +6652,7 @@ export default function AdminVideoEditorPage() {
               : jobDetail.plan}
             editable={jobDetail.status === "AWAITING_PLAN_REVIEW" && Boolean(editedPlan)}
             sourceDurations={jobDetail.sourceDurations ?? []}
+            reviewComments={reviewComments}
             profileLabels={timelineProfileLabels}
             onReorder={reorderSegments}
             onTrim={trimSegment}

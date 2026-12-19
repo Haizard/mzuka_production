@@ -1935,6 +1935,8 @@ async function processClaimedJob(jobId: string) {
     if (outputStats.size <= 0 || outputStats.size > MAX_OUTPUT_BYTES) {
       throw new Error("The rendered video is empty or exceeds the 20 GB output limit.");
     }
+    // Gap 9: store the output fingerprint so review links and approvals point at one version.
+    const outputSha256 = await hashFileSha256(outputPath);
 
     const outputProbe = await probeVideo(outputPath, job.id);
     let visualDefects: ReturnType<typeof parseFfmpegVisualDefects> | undefined;
@@ -2038,6 +2040,7 @@ async function processClaimedJob(jobId: string) {
         plan,
         outputKey,
         outputFilename: filename,
+        outputSha256,
         qualityReport,
         error: null,
       },

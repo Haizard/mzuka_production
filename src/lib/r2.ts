@@ -166,6 +166,20 @@ export async function listR2BookingFiles(bookingId: string, folder?: MediaFolder
   return results;
 }
 
+export async function getR2ObjectStream(key: string, range?: { start: number; end: number }): Promise<{ body: Readable; contentLength: number } | null> {
+  try {
+    const response = await getR2Client().send(new GetObjectCommand({
+      Bucket: getR2BucketName(),
+      Key: key,
+      ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+    }));
+    if (!response.Body) return null;
+    return { body: response.Body as Readable, contentLength: Number(response.ContentLength ?? 0) };
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadR2Object(key: string): Promise<Buffer> {
   const response = await getR2Client().send(new GetObjectCommand({ Bucket: getR2BucketName(), Key: key }));
   if (!response.Body) throw new Error(`Empty body for r2://${getR2BucketName()}/${key}`);
