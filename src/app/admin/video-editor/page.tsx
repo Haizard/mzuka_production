@@ -78,6 +78,7 @@ import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
+import { savePlanRecovery } from "@/lib/video-edit-recovery";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -965,6 +966,11 @@ export default function AdminVideoEditorPage() {
     }, 700);
     return () => clearTimeout(timer);
   }, [activeJobId, editedPlan, jobDetail?.status]);
+
+  useEffect(() => {
+    if (!activeJobId || !editedPlan) return;
+    savePlanRecovery(activeJobId, editedPlan, planHistoryRef.current);
+  }, [activeJobId, editedPlan]);
 
   useEffect(() => {
     if (!activeJobId || ["PAUSED", "CANCELLED", "AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED", "FAILED"].includes(jobDetail?.status ?? "")) {
