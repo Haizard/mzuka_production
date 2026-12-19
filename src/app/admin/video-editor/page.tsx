@@ -78,7 +78,8 @@ import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
-import { savePlanRecovery } from "@/lib/video-edit-recovery";
+import { savePlanRecovery, loadPlanRecovery, clearPlanRecovery } from "@/lib/video-edit-recovery";
+import { buildPublishRequest } from "@/lib/video-edit-publish";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -139,6 +140,7 @@ import { parseTimelineFile } from "@/lib/video-edit-import";
 import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
 import { buildWhisperCaptionCues, findSpeechBoundaryIssues, findTranscriptReviewSuggestions, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
 import {
+  buildAafXml,
   buildEdl,
   buildFcpxml,
   buildOtio,
@@ -1324,7 +1326,9 @@ export default function AdminVideoEditorPage() {
       void getVideoEditJobAction(job.id).then((result) => {
         if (result.success) {
           setJobDetail(result.job);
-          resetPlanDraft(result.job.plan, result.job.checkpoints ?? []);
+          const recovered = (!result.job.plan) ? loadPlanRecovery(result.job.id) : null;
+          resetPlanDraft(recovered?.plan ?? result.job.plan, result.job.checkpoints ?? []);
+          if (recovered) setPageError("Restored an unsaved draft from this browser. Review before rendering.");
         }
         else setPageError(result.error);
       }).catch((error: unknown) => {
@@ -1871,11 +1875,20 @@ export default function AdminVideoEditorPage() {
     });
   };
 
-  const handleInterchangeExport = (format: "edl" | "fcpxml" | "xmeml" | "otio" | "scc") => {
+  const handleInterchangeExport = (format: "edl" | "fcpxml" | "xmeml" | "otio" | "scc" | "aaf") => {
     const plan = planRef.current ?? jobDetail?.plan;
     if (!plan) return;
     const sources = buildInterchangeSources(plan);
     const safeTitle = (plan.title || "timeline").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "timeline";
+    if (format === "aaf") {
+      try {
+        downloadTextFile(`${safeTitle}.aaf.xml`, buildAafXml(plan, sources), "application/xml");
+        setPageError(null);
+      } catch (error) {
+        setPageError(error instanceof Error ? error.message : "Could not export AAF.");
+      }
+      return;
+    }
     if (format === "scc") {
       try {
         downloadTextFile(`${safeTitle}.scc`, buildScc(plan), "text/plain");
@@ -1905,6 +1918,21 @@ export default function AdminVideoEditorPage() {
       `${JSON.stringify(buildOtio(plan, sources), null, 2)}\n`,
       "application/json"
     );
+  };
+
+  const handlePublishExport = (platform: "youtube" | "tiktok" | "instagram" | "vimeo" | "facebook") => {
+    const plan = planRef.current ?? jobDetail?.plan;
+    if (!plan) return;
+    const req = buildPublishRequest(
+      { id: jobDetail?.id ?? "job", title: plan.title, outputUrl: jobDetail?.previewUrl ?? null, summary: plan.summary },
+      platform
+    );
+    if (!req) {
+      setPageError("Render the edit first; no output URL is available yet.");
+      return;
+    }
+    downloadTextFile(`${plan.title || "publish"}-${platform}.json`, JSON.stringify(req, null, 2), "application/json");
+    setPageError(null);
   };
 
   const handleDownloadCaptions = (format: "srt" | "vtt") => {
@@ -6543,6 +6571,22 @@ export default function AdminVideoEditorPage() {
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
                       >
                         Export SCC captions
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("aaf")}
+                        title="AAF XML sidecar for Avid/Resolve (binary AAF needs the AAF SDK)"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export AAF XML
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePublishExport("youtube")}
+                        title="Build a social publish request payload (YouTube)"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Publish payload (YouTube)
                       </button>
                     </div>
                   </div>
