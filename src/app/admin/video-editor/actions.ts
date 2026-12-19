@@ -30,6 +30,12 @@ import { measureClipColorStatsForAsset } from "@/lib/video-color-match-server";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
 import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
 import { decidePlatformBrain } from "@/lib/platform-brain";
+import {
+  VIDEO_CAPTION_DELIVERY_MODES,
+  VIDEO_EXPORT_PRESET_IDS,
+  applyExportPreset,
+  validateExportPresetForPlan,
+} from "@/lib/video-export-presets";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -133,6 +139,13 @@ const BatchExportSchema = z.object({
   plan: VideoEditPlanSchema,
   qualities: z.array(z.enum(["preview", "high", "4k"])).min(1).max(3)
     .refine((qualities) => new Set(qualities).size === qualities.length, "Choose each export quality only once."),
+});
+const ExportPresetSchema = z.object({
+  jobId: z.string().cuid(),
+  plan: VideoEditPlanSchema,
+  presetId: z.enum(VIDEO_EXPORT_PRESET_IDS),
+  captionMode: z.enum(VIDEO_CAPTION_DELIVERY_MODES).optional(),
+  posterFrameSeconds: z.number().finite().min(0).max(60 * 60).optional(),
 });
 const ControlJobSchema = z.object({
   jobId: z.string().cuid(),
@@ -1473,6 +1486,164 @@ export async function createVideoEditBatchAction(input: unknown) {
   });
 
   return { success: true as const, jobs };
+}
+
+export async function createExportPresetJobAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = ExportPresetSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid export preset request." };
+  }
+
+  const source = await prisma.videoEditJob.findUnique({
+    where: { id: parsed.data.jobId },
+    select: {
+      id: true,
+      galleryId: true,
+      status: true,
+      sourceAssetIds: true,
+      prompt: true,
+      outputStorageProvider: true,
+      visualUnderstanding: true,
+      visualProvider: true,
+      visualAnalysis: true,
+      whisperTranscription: true,
+      whisperModel: true,
+      transcript: true,
+      sourceDurations: true,
+      musicStorageProvider: true,
+      musicKey: true,
+      musicFilename: true,
+      musicMimeType: true,
+      musicSizeBytes: true,
+    },
+  });
+  if (!source) return { success: false as const, error: "Edit job not found." };
+  if (!["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(source.status)) {
+    return { success: false as const, error: "Export presets can only be queued from an editable timeline or a rendered video." };
+  }
+
+  const sourceAssetIds = SourceAssetIdsSchema.safeParse(source.sourceAssetIds);
+  const durations = SourceDurationsSchema.safeParse(source.sourceDurations);
+  if (!sourceAssetIds.success || !durations.success) {
+    return { success: false as const, error: "The source edit is missing valid media or duration data." };
+  }
+  const availableSources = await prisma.mediaAsset.count({
+    where: { id: { in: sourceAssetIds.data }, galleryId: source.galleryId, kind: "VIDEO" },
+  });
+  if (availableSources !== sourceAssetIds.data.length) {
+    return { success: false as const, error: "One or more source videos are no longer available." };
+  }
+
+  let plan: VideoEditPlan;
+  try {
+    const basePlan = await capturePlanCameraProfiles(validateVideoEditPlan(parsed.data.plan, durations.data, {
+      hasMusicTrack: Boolean(source.musicKey && source.musicStorageProvider),
+    }));
+    const withPreset = applyExportPreset(basePlan, parsed.data.presetId, {
+      ...(parsed.data.captionMode ? { captionMode: parsed.data.captionMode } : {}),
+      ...(parsed.data.posterFrameSeconds !== undefined
+        ? { posterFrame: { source: "frame" as const, timeSeconds: parsed.data.posterFrameSeconds } }
+        : {}),
+    }) as VideoEditPlan;
+    plan = validateVideoEditPlan(withPreset, durations.data, {
+      hasMusicTrack: Boolean(source.musicKey && source.musicStorageProvider),
+    });
+    const presetCheck = validateExportPresetForPlan({
+      presetId: parsed.data.presetId,
+      aspectRatio: plan.aspectRatio,
+      codec: plan.codec,
+      captionDelivery: plan.captionDelivery,
+      posterFrame: plan.posterFrame,
+      exportDurationSeconds: plan.exportRange
+        ? plan.exportRange.endSeconds - plan.exportRange.startSeconds
+        : plan.segments.reduce((sum, segment) => sum + (segment.endSeconds - segment.startSeconds) / segment.speed, 0),
+    });
+    if (presetCheck.errors.length > 0) throw new Error(presetCheck.errors[0]);
+  } catch (error) {
+    return {
+      success: false as const,
+      error: error instanceof Error ? error.message : "The export preset could not be applied to this timeline.",
+    };
+  }
+
+  const created = await prisma.$transaction(async (transaction) => {
+    const job = await transaction.videoEditJob.create({
+      data: {
+        galleryId: source.galleryId,
+        createdById: user.id,
+        sourceAssetIds: sourceAssetIds.data,
+        prompt: source.prompt,
+        planningMode: "MANUAL",
+        visualUnderstanding: source.visualUnderstanding,
+        visualProvider: source.visualProvider,
+        visualAnalysis: source.visualAnalysis ?? undefined,
+        whisperTranscription: source.whisperTranscription,
+        whisperModel: source.whisperModel,
+        transcript: source.transcript ?? undefined,
+        outputStorageProvider: source.outputStorageProvider,
+        status: "QUEUED",
+        plan,
+        sourceDurations: durations.data,
+        musicStorageProvider: source.musicStorageProvider,
+        musicKey: source.musicKey,
+        musicFilename: source.musicFilename,
+        musicMimeType: source.musicMimeType,
+        musicSizeBytes: source.musicSizeBytes,
+      },
+      select: { id: true },
+    });
+    await transaction.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "VIDEO_EXPORT_QUEUED",
+        entity: "VideoEditJob",
+        entityId: job.id,
+        metadata: {
+          sourceJobId: source.id,
+          exportPresetId: parsed.data.presetId,
+          captionDelivery: plan.captionDelivery ?? null,
+        },
+      },
+    });
+    return job;
+  });
+
+  return { success: true as const, jobId: created.id };
+}
+
+export async function getVideoDeliveryPackageAction(jobId: string) {
+  await requireAdminAccess("/admin/video-editor");
+  const validId = z.string().cuid().safeParse(jobId);
+  if (!validId.success) return { success: false as const, error: "Invalid edit job." };
+  const pkg = await prisma.videoDeliveryPackage.findUnique({ where: { jobId: validId.data } });
+  if (!pkg) return { success: true as const, deliveryPackage: null };
+  const rawFiles = Array.isArray(pkg.files) ? pkg.files : [];
+  const files = rawFiles.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const record = entry as Record<string, unknown>;
+    if (typeof record.name !== "string" || typeof record.mimeType !== "string") return [];
+    return [{
+      name: record.name,
+      mimeType: record.mimeType,
+      sizeBytes: typeof record.sizeBytes === "number" ? record.sizeBytes : 0,
+      sha256: typeof record.sha256 === "string" ? record.sha256 : null,
+    }];
+  });
+  return {
+    success: true as const,
+    deliveryPackage: {
+      id: pkg.id,
+      jobId: pkg.jobId,
+      presetId: pkg.presetId,
+      status: pkg.status as "READY" | "BLOCKED",
+      reason: pkg.reason,
+      manifest: pkg.manifest,
+      qc: pkg.qc,
+      files,
+      createdAt: pkg.createdAt.toISOString(),
+    },
+  };
 }
 
 export async function controlVideoEditJobAction(input: unknown) {

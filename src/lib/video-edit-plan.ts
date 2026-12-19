@@ -27,6 +27,12 @@ import {
   BrandKitImageOverlaySchema,
   BrandKitSnapshotSchema,
 } from "@/lib/brand-kits";
+import {
+  VIDEO_CAPTION_DELIVERY_MODES,
+  getExportPreset,
+  resolvePresetEncodeArgs,
+  validateExportPresetForPlan,
+} from "@/lib/video-export-presets";
 
 /** Title/caption font: the three built-ins or a kit font id such as `kit:display-1`. */
 export const VIDEO_EDIT_FONT_FAMILY_PATTERN = /^(sans|serif|mono|kit:[a-z0-9-]+)$/;
@@ -1731,6 +1737,24 @@ export const VideoEditPlanSchema = z.object({
   codec: z.enum(VIDEO_EDIT_CODECS).optional(),
   masterVolume: z.number().finite().min(0).max(2).optional(),
   normalizeLoudness: z.boolean().optional(),
+  /** Gap 10: platform export preset applied to this render. */
+  exportPresetId: z.enum([
+    "youtube_1080p",
+    "youtube_4k",
+    "instagram_reel",
+    "tiktok",
+    "web_1080p",
+    "master_archive",
+    "broadcast_1080p",
+  ]).optional(),
+  /** Gap 10: caption delivery mode. Defaults to the preset caption mode. */
+  captionDelivery: z.enum(VIDEO_CAPTION_DELIVERY_MODES).optional(),
+  /** Gap 10: cover image. A frame time in seconds, or an asset key. */
+  posterFrame: z.object({
+    source: z.enum(["frame", "asset"]),
+    timeSeconds: z.number().finite().min(0).optional(),
+    assetKey: z.string().trim().min(1).max(120).optional(),
+  }).strict().optional(),
   /** Render only part of the sequence, measured on the finished timeline. */
   exportRange: z.object({
     startSeconds: z.number().finite().min(0),
@@ -2328,6 +2352,19 @@ export function validateVideoEditPlan(
     }
   }
 
+  // Gap 10: hard platform limits are checked here, before the job can render.
+  if (plan.exportPresetId) {
+    const presetCheck = validateExportPresetForPlan({
+      presetId: plan.exportPresetId,
+      aspectRatio: plan.aspectRatio,
+      codec: plan.codec,
+      captionDelivery: plan.captionDelivery,
+      posterFrame: plan.posterFrame,
+      exportDurationSeconds: getVideoEditExportDuration(plan),
+    });
+    if (presetCheck.errors.length > 0) throw new Error(presetCheck.errors[0]);
+  }
+
   return plan;
 }
 
@@ -2553,6 +2590,8 @@ export function buildFfmpegArgs(
     arnndnModels?: AudioModelPaths;
     /** Gap 8: PNG paths for plan.images, in the same order. */
     imagePaths?: string[];
+    /** Gap 10: false skips caption overlay images (sidecar, embedded or none). */
+    burnCaptions?: boolean;
   } = {}
 ): string[] {
   if (inputPaths.length !== audioPresence.length) {
@@ -2565,8 +2604,10 @@ export function buildFfmpegArgs(
   if (overlayPaths.length !== plan.overlays.length) {
     throw new Error("Text overlay images do not match the edit plan.");
   }
-  const captionPaths = options.captionPaths ?? [];
-  if (captionPaths.length !== (plan.captions?.length ?? 0)) {
+  const burnCaptions = options.burnCaptions !== false;
+  const burntCaptions = burnCaptions ? (plan.captions ?? []) : [];
+  const captionPaths = burnCaptions ? (options.captionPaths ?? []) : [];
+  if (captionPaths.length !== burntCaptions.length) {
     throw new Error("Caption images do not match the edit plan.");
   }
   const shapePaths = options.shapePaths ?? [];
@@ -3220,7 +3261,7 @@ export function buildFfmpegArgs(
     videoOutput = label;
   }
 
-  const captions = plan.captions ?? [];
+  const captions = burntCaptions;
   for (let index = 0; index < captions.length; index += 1) {
     const caption = captions[index];
     const captionInputIndex = inputPaths.length + (options.musicPath ? 1 : 0) +
@@ -3283,10 +3324,19 @@ export function buildFfmpegArgs(
   }
 
   const codec = resolveVideoEditEncodeArgs(plan, options.cameraProfile, options.sourceHdr);
+  // Gap 10: preset video/audio settings override the codec table defaults.
+  const exportPreset = getExportPreset(plan.exportPresetId);
+  const presetEncode = exportPreset
+    ? resolvePresetEncodeArgs({
+      preset: exportPreset,
+      videoArgs: codec.videoArgs,
+      audioArgs: codec.audioArgs,
+    })
+    : { videoArgs: codec.videoArgs, audioArgs: codec.audioArgs };
   args.push(
     "-filter_complex", filters.join(";"),
     "-map", `[${videoOutput}]`,
-    ...codec.videoArgs,
+    ...presetEncode.videoArgs,
     "-r", getFfmpegFrameRate(plan.frameRate),
     ...codec.containerArgs,
     "-progress", "pipe:1",
@@ -3294,7 +3344,7 @@ export function buildFfmpegArgs(
   );
 
   if (plan.audio !== "mute") {
-    args.push("-map", `[${outputAudio}]`, ...codec.audioArgs);
+    args.push("-map", `[${outputAudio}]`, ...presetEncode.audioArgs);
   } else {
     args.push("-an");
   }

@@ -264,6 +264,9 @@ enum AuditAction {
   VIDEO_EDIT_RESUMED
   VIDEO_EDIT_CANCELLED
   VIDEO_EDIT_APPROVED
+  VIDEO_EXPORT_QUEUED
+  VIDEO_DELIVERY_PACKAGE_BUILT
+  VIDEO_DELIVERY_PACKAGE_BLOCKED
   AI_IMAGE_REVIEW_REQUESTED
   AI_IMAGE_APPROVED
   AI_IMAGE_REJECTED
@@ -841,6 +844,7 @@ model VideoEditJob {
   generatedVideoJobs       VideoGenerationJob[]
   longFormSections         LongFormEditSection[]
   reviewLinks              VideoReviewLink[]     @relation("VideoReviewLinks")
+  deliveryPackage          VideoDeliveryPackage? @relation("VideoDeliveryPackages")
 
   @@index([status, createdAt])
   @@index([galleryId, createdAt])
@@ -998,6 +1002,27 @@ model VideoReviewApproval {
 
   @@index([linkId, approvedAt])
   @@index([jobId])
+}
+
+enum VideoDeliveryPackageStatus {
+  READY
+  BLOCKED
+}
+
+/// Gap 10: delivery package for a render made with an export preset. The
+/// manifest holds the video SHA-256, preset values and QC summary.
+model VideoDeliveryPackage {
+  id        String                     @id @default(cuid())
+  jobId     String                     @unique
+  presetId  String
+  status    VideoDeliveryPackageStatus
+  manifest  Json?
+  qc        Json?
+  files     Json?
+  reason    String?                    @db.Text
+  createdAt DateTime                   @default(now())
+  updatedAt DateTime                   @updatedAt
+  job       VideoEditJob                @relation("VideoDeliveryPackages", fields: [jobId], references: [id], onDelete: Cascade)
 }
 
 model VideoGenerationJob {

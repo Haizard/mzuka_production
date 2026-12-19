@@ -31,6 +31,7 @@ import {
   getVideoEditOutputMimeType,
   getVideoCaptionDisplayText,
   getFfmpegFrameRate,
+  formatCaptions,
   MAX_VIDEO_EDIT_DURATION_SECONDS,
   VIDEO_EDIT_TRANSITIONS,
   parseVideoColorProbe,
@@ -51,6 +52,18 @@ import {
 import { loadCameraLutLibrary } from "@/lib/camera-luts";
 import { resolveLensCorrection, runStabilizeTwoPass, shouldStabilizeSegment } from "@/lib/video-edit-lens";
 import { resolveLoudnessTarget } from "@/lib/video-edit-dialogue";
+import { buildScc } from "@/lib/video-edit-interchange";
+import {
+  buildDeliveryManifest,
+  buildDeliveryReadme,
+  createDeliveryQc,
+  getCaptionDeliveryFile,
+  getExportPreset,
+  validateExportPresetForPlan,
+  type DeliveryManifest,
+  type DeliveryManifestFile,
+  type VideoCaptionDeliveryMode,
+} from "@/lib/video-export-presets";
 import { resolveAudioModelPaths } from "@/lib/video-edit-dialogue-server";
 import { resolveKitFontFamily } from "@/lib/brand-kits";
 import { enqueueProxyIfNeeded, getReadyProxyKey, processNextMediaProxy } from "@/lib/video-proxy-jobs";
@@ -195,6 +208,26 @@ async function hashFileSha256(path: string) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
   return hash.digest("hex");
+}
+
+/** Gap 10: store a delivery package sidecar in the same provider as the output. */
+async function storeDeliverySidecar(input: {
+  jobId: string;
+  bookingId: string;
+  provider: "LOCAL" | "R2" | "S3";
+  filename: string;
+  filePath: string;
+  mimeType: string;
+}): Promise<{ storageKey: string; sizeBytes: number; sha256: string }> {
+  const filename = `ai-edit-${input.jobId}-${input.filename}`;
+  const key = input.provider === "LOCAL"
+    ? createLocalMediaKey("outputs", filename)
+    : buildS3Key(input.bookingId, "edited", filename);
+  if (input.provider === "LOCAL") await copyFileToLocalMedia(input.filePath, key, MAX_OUTPUT_BYTES);
+  else if (input.provider === "R2") await uploadFileToR2(key, input.filePath, input.mimeType);
+  else await uploadFileToS3(key, input.filePath, input.mimeType);
+  const stats = await stat(input.filePath);
+  return { storageKey: key, sizeBytes: stats.size, sha256: await hashFileSha256(input.filePath) };
 }
 
 async function storeAiFilmSidecar(projectId: string, filename: string, path: string, contentType: string) {
@@ -1705,7 +1738,33 @@ async function processClaimedJob(jobId: string) {
       }
     }
 
+    // Gap 10: resolve the export preset and check platform limits against the
+    // measured sources before any render work starts.
     const sourceHdr = mediaInfo.map((item) => item.hdrMode);
+    const exportPreset = getExportPreset(plan.exportPresetId);
+    if (plan.exportPresetId && !exportPreset) {
+      throw new Error(`Unknown export preset "${plan.exportPresetId}".`);
+    }
+    const captionDelivery: VideoCaptionDeliveryMode = exportPreset
+      ? (plan.captionDelivery ?? exportPreset.captionMode)
+      : "burn-in";
+    const presetWarnings: string[] = [];
+    if (exportPreset) {
+      const presetCheck = validateExportPresetForPlan({
+        presetId: exportPreset.id,
+        aspectRatio: plan.aspectRatio,
+        codec: plan.codec,
+        captionDelivery,
+        posterFrame: plan.posterFrame,
+        exportDurationSeconds: getVideoEditExportDuration(plan),
+        sourceSizes: mediaInfo.map((item) => ({ width: item.width, height: item.height })),
+      });
+      if (presetCheck.errors.length > 0) throw new Error(presetCheck.errors[0]);
+      presetWarnings.push(...presetCheck.warnings);
+      if (!exportPreset.hdrAllowed && sourceHdr.some((mode) => mode !== "sdr")) {
+        presetWarnings.push(`The ${exportPreset.label} preset expects SDR video; HDR sources are tone mapped to SDR.`);
+      }
+    }
     const hdrPolicy = resolveVideoEditHdrPolicy(cameraProfile, sourceHdr);
     if (hdrPolicy.warnings.length > 0) {
       console.warn(`[video-edit-worker] Job ${job.id}: ${hdrPolicy.warnings.join(" ")}`);
@@ -1776,26 +1835,29 @@ async function processClaimedJob(jobId: string) {
     }
 
     const captionPaths: string[] = [];
-    for (let index = 0; index < (plan.captions ?? []).length; index += 1) {
-      const caption = plan.captions?.[index];
-      if (!caption) continue;
-      const captionPath = join(workspace, `caption-${index}.png`);
-      const captionKitFont = plan.captionStyle?.fontFamily?.startsWith("kit:");
-      await sharp(Buffer.from(
-        buildTextOverlaySvg(
-          getVideoCaptionDisplayText(caption),
-          plan.captionStyle?.position ?? "bottom",
-          plan.aspectRatio,
-          plan.quality,
-          plan.captionStyle
-            ? {
-              ...plan.captionStyle,
-              ...(captionKitFont ? { fontFamilyStack: resolveKitFontFamily(plan.captionStyle.fontFamily, plan.brandKitSnapshot) } : {}),
-            }
-            : {},
-        )
-      )).png().toFile(captionPath);
-      captionPaths.push(captionPath);
+    // Gap 10: caption images are only built when captions burn into the picture.
+    if (captionDelivery === "burn-in") {
+      for (let index = 0; index < (plan.captions ?? []).length; index += 1) {
+        const caption = plan.captions?.[index];
+        if (!caption) continue;
+        const captionPath = join(workspace, `caption-${index}.png`);
+        const captionKitFont = plan.captionStyle?.fontFamily?.startsWith("kit:");
+        await sharp(Buffer.from(
+          buildTextOverlaySvg(
+            getVideoCaptionDisplayText(caption),
+            plan.captionStyle?.position ?? "bottom",
+            plan.aspectRatio,
+            plan.quality,
+            plan.captionStyle
+              ? {
+                ...plan.captionStyle,
+                ...(captionKitFont ? { fontFamilyStack: resolveKitFontFamily(plan.captionStyle.fontFamily, plan.brandKitSnapshot) } : {}),
+              }
+              : {},
+          )
+        )).png().toFile(captionPath);
+        captionPaths.push(captionPath);
+      }
     }
 
     await updateProcessingJob(job.id, { progress: 55, plan, sourceDurations: clipDurations });
@@ -1805,7 +1867,7 @@ async function processClaimedJob(jobId: string) {
     const lutLibrary = loadCameraLutLibrary();
     const lutPaths = lutLibrary.paths;
     const lutWarnings = lutLibrary.issues.map((issue) => `LUT "${issue.id}": ${issue.reason}`);
-    const renderWarnings: string[] = [];
+    const renderWarnings: string[] = [...presetWarnings];
     const arnndnModels = resolveAudioModelPaths();
 
     // Gap 8: download brand-kit image overlays (logos). Missing assets warn and
@@ -1904,6 +1966,7 @@ async function processClaimedJob(jobId: string) {
           outputPath,
           {
             musicPath, overlayPaths, captionPaths, shapePaths, logoPath: socialLogoPath,
+            burnCaptions: captionDelivery === "burn-in",
             cameraProfile, lutPaths, sourceHdr, warnings: renderWarnings,
             ...(Object.keys(stabilizedSegmentVideoInputs).length > 0 ? { stabilizedSegmentVideoInputs } : {}),
             arnndnModels,
@@ -1931,12 +1994,65 @@ async function processClaimedJob(jobId: string) {
     }
     await assertJobProcessing(job.id);
 
+    // Gap 10: embed captions as mov_text by remuxing the rendered MP4.
+    if (captionDelivery === "embed-mov-text" && (plan.captions ?? []).length > 0) {
+      const embedSrtPath = join(workspace, "captions-embed.srt");
+      await writeFile(embedSrtPath, formatCaptions(plan.captions ?? [], "srt"), "utf8");
+      const remuxPath = join(workspace, `render-embedded.${getVideoEditOutputExtension(plan)}`);
+      await runFfmpeg([
+        "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-i", outputPath, "-i", embedSrtPath,
+        "-map", "0:v:0", "-map", "0:a?", "-map", "1:0",
+        "-c", "copy", "-c:s", "mov_text", "-metadata:s:s:0", "language=eng",
+        "-movflags", "+faststart",
+        remuxPath,
+      ], { timeoutMs: videoEditFfmpegTimeoutMs(renderDuration), jobId: job.id });
+      await copyFile(remuxPath, outputPath);
+    }
+
     const outputStats = await stat(outputPath);
     if (outputStats.size <= 0 || outputStats.size > MAX_OUTPUT_BYTES) {
       throw new Error("The rendered video is empty or exceeds the 20 GB output limit.");
     }
     // Gap 9: store the output fingerprint so review links and approvals point at one version.
     const outputSha256 = await hashFileSha256(outputPath);
+
+    // Gap 10: cover frame for preset delivery packages.
+    let posterPath: string | undefined;
+    let posterError: string | undefined;
+    if (exportPreset) {
+      posterPath = join(workspace, "thumbnail.jpg");
+      const poster = plan.posterFrame ?? {
+        source: "frame" as const,
+        timeSeconds: Math.min(1, Math.max(0, renderDuration / 3)),
+      };
+      try {
+        if (poster.source === "asset" && poster.assetKey) {
+          const asset = await prisma.brandKitAsset.findUnique({
+            where: { id: poster.assetKey },
+            select: { storageProvider: true, storageKey: true },
+          });
+          if (!asset) throw new Error("The selected cover image asset is no longer available.");
+          const rawPath = join(workspace, "poster-source");
+          if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.storageKey, rawPath, 30_000_000);
+          else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.storageKey, rawPath, 30_000_000);
+          else await downloadS3ObjectToFile(asset.storageKey, rawPath, 30_000_000);
+          await sharp(rawPath).resize(renderWidth, renderHeight, { fit: "cover" }).jpeg({ quality: 88 }).toFile(posterPath);
+        } else {
+          const time = Math.max(0, Math.min(poster.timeSeconds ?? 0, Math.max(0, renderDuration - 0.05)));
+          await runFfmpeg([
+            "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-ss", time.toFixed(3), "-i", outputPath,
+            "-frames:v", "1", "-q:v", "2", posterPath,
+          ], { timeoutMs: 60_000, jobId: job.id });
+        }
+        const posterStats = await stat(posterPath);
+        if (!posterStats.isFile() || posterStats.size <= 0) throw new Error("The cover frame file is empty.");
+      } catch (posterFailure) {
+        posterError = posterFailure instanceof Error ? posterFailure.message : "The cover frame could not be created.";
+        posterPath = undefined;
+      }
+    }
 
     const outputProbe = await probeVideo(outputPath, job.id);
     let visualDefects: ReturnType<typeof parseFfmpegVisualDefects> | undefined;
@@ -2030,6 +2146,204 @@ async function processClaimedJob(jobId: string) {
       await uploadFileToS3(outputKey, outputPath, getVideoEditOutputMimeType(plan), {
         beforePart: () => assertJobProcessing(job.id),
       });
+    }
+
+    // Gap 10: build the delivery package for renders with an export preset.
+    if (exportPreset) {
+      try {
+        const presetExpectsAudio = plan.audio !== "mute" && (
+          plan.audio === "music" || plan.audio === "mix" || mediaInfo.some((item) => item.hasAudio)
+        );
+        const deliveryQc = createDeliveryQc({
+          preset: exportPreset,
+          durationSeconds: outputProbe.duration,
+          expectedDurationSeconds: renderDuration,
+          hasAudio: outputProbe.hasAudio,
+          expectsAudio: presetExpectsAudio,
+          ...(audioLoudness ? { loudness: audioLoudness } : {}),
+          ...(resolveLoudnessTarget(plan) ? { loudnessTarget: resolveLoudnessTarget(plan)! } : {}),
+          ...(visualDefects ? { visualDefects } : {}),
+          captions: plan.captions ?? [],
+          captionMode: captionDelivery,
+        });
+        if (!posterPath) {
+          const thumbnailReason = posterError ?? "The cover frame could not be created.";
+          deliveryQc.pass = false;
+          deliveryQc.blocking.push(`Thumbnail: ${thumbnailReason}`);
+          deliveryQc.checks.push({ label: "Thumbnail", status: "BLOCK", detail: thumbnailReason });
+        }
+        const extension = getVideoEditOutputExtension(plan);
+        const outputMimeType = getVideoEditOutputMimeType(plan);
+        const videoEntry: DeliveryManifestFile = {
+          name: `video.${extension}`,
+          mimeType: outputMimeType,
+          sizeBytes: outputStats.size,
+          sha256: outputSha256,
+        };
+        const loudnessTarget = resolveLoudnessTarget(plan);
+        const loudnessProof = qualityReport.loudness;
+        const makeManifest = (files: DeliveryManifestFile[], captionCueCount: number) => buildDeliveryManifest({
+          jobId: job.id,
+          title: plan.title,
+          preset: exportPreset,
+          captionMode: captionDelivery,
+          createdAt: new Date().toISOString(),
+          video: {
+            filename: `video.${extension}`,
+            codec: exportPreset.codec,
+            extension,
+            width: outputProbe.width ?? renderWidth,
+            height: outputProbe.height ?? renderHeight,
+            durationSeconds: outputProbe.duration,
+            sizeBytes: outputStats.size,
+            sha256: outputSha256,
+          },
+          loudness: {
+            targetLufs: loudnessTarget?.lufs ?? null,
+            measuredLufs: audioLoudness?.integratedLufs ?? null,
+            truePeakDb: audioLoudness?.truePeakDbfs ?? null,
+            pass: loudnessProof ? loudnessProof.pass : null,
+          },
+          captionCueCount,
+          qc: deliveryQc,
+          files,
+        });
+        let manifest = makeManifest([videoEntry], plan.captions?.length ?? 0);
+        const packageFiles: Array<{
+          name: string;
+          mimeType: string;
+          sizeBytes: number;
+          sha256: string;
+          storageKey: string;
+          provider: string;
+        }> = [];
+        if (deliveryQc.pass) {
+          const sidecars: Array<{ name: string; filePath: string; mimeType: string }> = [];
+          const captionFile = getCaptionDeliveryFile(captionDelivery);
+          let captionCueCount = 0;
+          if (captionFile && (plan.captions ?? []).length > 0) {
+            const contents = captionDelivery === "sidecar-scc"
+              ? buildScc(plan)
+              : formatCaptions(plan.captions ?? [], captionDelivery === "sidecar-vtt" ? "vtt" : "srt");
+            const captionPath = join(workspace, captionFile.name);
+            await writeFile(captionPath, contents, "utf8");
+            sidecars.push({ ...captionFile, filePath: captionPath });
+            captionCueCount = plan.captions?.length ?? 0;
+          }
+          if (posterPath) sidecars.push({ name: "thumbnail.jpg", filePath: posterPath, mimeType: "image/jpeg" });
+          for (const sidecar of sidecars) {
+            const stored = await storeDeliverySidecar({
+              jobId: job.id,
+              bookingId: job.gallery.bookingId,
+              provider: job.outputStorageProvider,
+              filename: sidecar.name,
+              filePath: sidecar.filePath,
+              mimeType: sidecar.mimeType,
+            });
+            packageFiles.push({
+              name: sidecar.name,
+              mimeType: sidecar.mimeType,
+              sizeBytes: stored.sizeBytes,
+              sha256: stored.sha256,
+              storageKey: stored.storageKey,
+              provider: job.outputStorageProvider,
+            });
+          }
+          manifest = makeManifest([
+            videoEntry,
+            ...packageFiles.map((file) => ({
+              name: file.name,
+              mimeType: file.mimeType,
+              sizeBytes: file.sizeBytes,
+              sha256: file.sha256,
+            })),
+          ], captionCueCount);
+          const manifestPath = join(workspace, "manifest.json");
+          await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+          const readmePath = join(workspace, "readme.txt");
+          await writeFile(readmePath, buildDeliveryReadme({ manifest, preset: exportPreset }), "utf8");
+          for (const extra of [
+            { name: "manifest.json", filePath: manifestPath, mimeType: "application/json" },
+            { name: "readme.txt", filePath: readmePath, mimeType: "text/plain" },
+          ]) {
+            const stored = await storeDeliverySidecar({
+              jobId: job.id,
+              bookingId: job.gallery.bookingId,
+              provider: job.outputStorageProvider,
+              filename: extra.name,
+              filePath: extra.filePath,
+              mimeType: extra.mimeType,
+            });
+            packageFiles.push({
+              name: extra.name,
+              mimeType: extra.mimeType,
+              sizeBytes: stored.sizeBytes,
+              sha256: stored.sha256,
+              storageKey: stored.storageKey,
+              provider: job.outputStorageProvider,
+            });
+          }
+        }
+        const packageVideoFile = {
+          name: videoEntry.name,
+          mimeType: videoEntry.mimeType,
+          sizeBytes: videoEntry.sizeBytes,
+          sha256: videoEntry.sha256,
+          storageKey: outputKey,
+          provider: job.outputStorageProvider,
+        };
+        const allFiles = deliveryQc.pass ? [packageVideoFile, ...packageFiles] : [];
+        const packageData = {
+          presetId: exportPreset.id,
+          status: deliveryQc.pass ? "READY" as const : "BLOCKED" as const,
+          manifest: manifest as unknown as Prisma.InputJsonValue,
+          qc: deliveryQc as unknown as Prisma.InputJsonValue,
+          files: allFiles as unknown as Prisma.InputJsonValue,
+          reason: deliveryQc.pass ? null : deliveryQc.blocking.join(" ").slice(0, 2000),
+        };
+        await prisma.videoDeliveryPackage.upsert({
+          where: { jobId: job.id },
+          create: { jobId: job.id, ...packageData },
+          update: packageData,
+        });
+        await prisma.auditLog.create({
+          data: {
+            actorId: job.createdById,
+            action: deliveryQc.pass ? "VIDEO_DELIVERY_PACKAGE_BUILT" : "VIDEO_DELIVERY_PACKAGE_BLOCKED",
+            entity: "VideoEditJob",
+            entityId: job.id,
+            metadata: { presetId: exportPreset.id, blocking: deliveryQc.blocking },
+          },
+        });
+      } catch (packageFailure) {
+        const message = packageFailure instanceof Error ? packageFailure.message : "Could not build the delivery package.";
+        console.error(`[video-edit-worker] Delivery package failed for job ${job.id}:`, packageFailure);
+        await prisma.videoDeliveryPackage.upsert({
+          where: { jobId: job.id },
+          create: {
+            jobId: job.id,
+            presetId: exportPreset.id,
+            status: "BLOCKED",
+            reason: `Package build failed: ${message}`.slice(0, 2000),
+            files: [] as unknown as Prisma.InputJsonValue,
+          },
+          update: {
+            presetId: exportPreset.id,
+            status: "BLOCKED",
+            reason: `Package build failed: ${message}`.slice(0, 2000),
+            files: [] as unknown as Prisma.InputJsonValue,
+          },
+        }).catch(() => undefined);
+        await prisma.auditLog.create({
+          data: {
+            actorId: job.createdById,
+            action: "VIDEO_DELIVERY_PACKAGE_BLOCKED",
+            entity: "VideoEditJob",
+            entityId: job.id,
+            metadata: { presetId: exportPreset.id, error: message.slice(0, 300) },
+          },
+        }).catch(() => undefined);
+      }
     }
 
     const finalized = await prisma.videoEditJob.updateMany({

@@ -72,6 +72,7 @@ import { SpeedRampEditor } from "./speed-ramp-editor";
 import { BrandKitPanel } from "./brand-kit-panel";
 import { MulticamSyncPanel } from "./multicam-sync-panel";
 import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
+import { ExportPresetsPanel } from "./export-presets-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
@@ -6536,6 +6537,17 @@ export default function AdminVideoEditorPage() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ExportPresetsPanel
+                  jobId={jobDetail.id}
+                  status={jobDetail.status}
+                  plan={editedPlan ?? jobDetail.plan}
+                  canManage={Boolean(workspace?.canApprove)}
+                  monitorTimeSeconds={() => programVideoRef.current?.currentTime ?? 0}
+                  onQueued={() => { void loadWorkspace(); }}
+                />
               )}
 
               {["AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
