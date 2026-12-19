@@ -1484,6 +1484,7 @@ export const VIDEO_EDIT_AUDIO_INSERTS = [
   "deesser",
   "limiter",
   "chorus",
+  "spatial",
 ] as const;
 
 export type VideoEditAudioInsert = {
@@ -3406,6 +3407,8 @@ function audioInsertFilter(insert: VideoEditAudioInsert): string {
       return "alimiter=limit=0.95:level=false";
     case "chorus":
       return `chorus=0.5:0.9:${(insert.frequency ?? 0.25).toFixed(2)}:0.4:0.25:2`;
+    case "spatial":
+      return `pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1`;
   }
 }
 

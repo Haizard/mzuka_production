@@ -56,6 +56,7 @@ const INSERT_LABELS: Record<MixerInsertType, string> = {
   deesser: "De-esser",
   limiter: "Limiter",
   chorus: "Chorus",
+  spatial: "Spatial pan",
 };
 
 const INSERT_DEFAULTS: Record<MixerInsertType, MixerInsert> = {
@@ -67,6 +68,7 @@ const INSERT_DEFAULTS: Record<MixerInsertType, MixerInsert> = {
   deesser: { type: "deesser" },
   limiter: { type: "limiter" },
   chorus: { type: "chorus", frequency: 0.25 },
+  spatial: { type: "spatial" },
 };
 
 const NUMERIC_INSERT_PARAMS: Record<
@@ -93,6 +95,7 @@ const NUMERIC_INSERT_PARAMS: Record<
   deesser: [],
   limiter: [],
   chorus: [],
+  spatial: [],
 };
 
 const AUTOMATION_LABELS: Record<(typeof VIDEO_EDIT_AUTOMATION_MODES)[number], string> = {
