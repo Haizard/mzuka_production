@@ -82,6 +82,7 @@ import { savePlanRecovery, loadPlanRecovery, clearPlanRecovery } from "@/lib/vid
 import { buildPublishRequest } from "@/lib/video-edit-publish";
 import { createVersion, branchFromVersion, type PlanVersion } from "@/lib/video-edit-versions";
 import { buildLivePreviewFilters } from "@/lib/video-edit-live-preview";
+import { serializeProject, deserializeProject } from "@/lib/video-edit-cloud-sync";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -706,6 +707,7 @@ export default function AdminVideoEditorPage() {
   const edlInputRef = useRef<HTMLInputElement>(null);
   const otioInputRef = useRef<HTMLInputElement>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
+  const projectJsonInputRef = useRef<HTMLInputElement>(null);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -1936,6 +1938,28 @@ export default function AdminVideoEditorPage() {
     }
     downloadTextFile(`${plan.title || "publish"}-${platform}.json`, JSON.stringify(req, null, 2), "application/json");
     setPageError(null);
+  };
+
+  const handleExportProjectJson = () => {
+    const plan = planRef.current ?? editedPlan;
+    if (!plan || !activeJobId) return;
+    const project = { id: activeJobId, name: plan.title || "project", plan, updatedAt: new Date().toISOString(), version: 1 };
+    downloadTextFile(`${plan.title || "project"}.json`, serializeProject(project as any), "application/json");
+  };
+
+  const handleImportProjectJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const project = deserializeProject(text);
+      if (!project) {
+        setPageError("Could not read the project file.");
+        return;
+      }
+      updatePlanDraft(project.plan);
+      setPageError(`Imported project “${project.name}”.`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not import the project.");
+    }
   };
 
   const handleDownloadCaptions = (format: "srt" | "vtt") => {
@@ -6628,6 +6652,31 @@ export default function AdminVideoEditorPage() {
                       >
                         Publish payload (YouTube)
                       </button>
+                      <button
+                        type="button"
+                        onClick={handleExportProjectJson}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export project JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => projectJsonInputRef.current?.click()}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Import project JSON
+                      </button>
+                      <input
+                        ref={projectJsonInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          if (file) void handleImportProjectJson(file);
+                          if (projectJsonInputRef.current) projectJsonInputRef.current.value = "";
+                        }}
+                      />
                     </div>
                   </div>
                 </div>
