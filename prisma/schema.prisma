@@ -809,6 +809,7 @@ model VideoEditJob {
   createdById              String
   sourceAssetIds           Json
   syncReport               Json?
+  matchReport              Json?
   prompt                   String                @db.Text
   aiProvider               VideoEditAiProvider?
   planningMode             VideoEditPlanningMode @default(AI)

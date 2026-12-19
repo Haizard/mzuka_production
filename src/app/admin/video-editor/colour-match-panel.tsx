@@ -4,20 +4,36 @@ import { useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import type { ColourMatchDeltas } from "@/lib/video-edit-colour-match";
 
+export type ColourMatchJobReport = {
+  referenceClipNumber: number;
+  strength: number;
+  createdAt: string;
+  results: Array<{
+    clipNumber: number;
+    deltas: ColourMatchDeltas | null;
+    confidence: number;
+    warnings: string[];
+    applied: boolean;
+  }>;
+};
+
 export function ColourMatchPanel({
   jobId,
   clipCount,
   onApply,
+  savedReport,
 }: Readonly<{
   jobId: string;
   clipCount: number;
   onApply: (targetClipNumber: number, deltas: ColourMatchDeltas) => void;
+  savedReport?: ColourMatchJobReport | null;
 }>) {
-  const [reference, setReference] = useState(1);
+  const [reference, setReference] = useState(savedReport?.referenceClipNumber ?? 1);
   const [targets, setTargets] = useState<number[]>([]);
-  const [strength, setStrength] = useState(1);
+  const [strength, setStrength] = useState(savedReport?.strength ?? 1);
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [report, setReport] = useState<ColourMatchJobReport | null>(savedReport ?? null);
 
   const toggleTarget = (n: number) => {
     setTargets((current) => current.includes(n) ? current.filter((x) => x !== n) : [...current, n]);
@@ -42,7 +58,8 @@ export function ColourMatchPanel({
         }),
       });
       const payload = await response.json().catch(() => null) as {
-        results?: Array<{ clipNumber: number; deltas: ColourMatchDeltas | null; confidence: number; warnings: string[]; applied: boolean }>;
+        results?: ColourMatchJobReport["results"];
+        report?: ColourMatchJobReport;
         error?: string;
       } | null;
       if (!response.ok) {
@@ -56,6 +73,7 @@ export function ColourMatchPanel({
           appliedCount++;
         }
       }
+      if (payload?.report) setReport(payload.report);
       const warnings = (payload?.results ?? []).flatMap((r) => r.warnings);
       setMessage(`Applied to ${appliedCount} clip(s).${warnings.length ? " " + warnings.join(" ") : ""}`);
     } catch (error) {
@@ -99,6 +117,27 @@ export function ColourMatchPanel({
         Match cameras
       </button>
       {message && <p className="text-[10px] text-zinc-400">{message}</p>}
+      {report && (
+        <div className="space-y-1 rounded border border-zinc-800 bg-zinc-900/40 p-2 text-[10px] text-zinc-400">
+          <p className="uppercase tracking-wide text-zinc-500">
+            Saved report — reference clip {report.referenceClipNumber}, strength {report.strength.toFixed(2)}, {new Date(report.createdAt).toLocaleString()}
+          </p>
+          {report.results.length === 0 && <p>No target clips were matched.</p>}
+          {report.results.map((result, index) => (
+            <div key={`${result.clipNumber}-${index}`} className="border-t border-zinc-800 pt-1">
+              <p className="text-zinc-300">
+                Clip {result.clipNumber} — {result.applied ? "applied" : "not applied"}, confidence {(result.confidence * 100).toFixed(0)}%
+              </p>
+              {result.deltas && (
+                <p className="font-mono">
+                  exp {result.deltas.exposure.toFixed(3)}, temp {result.deltas.temperature.toFixed(1)}, tint {result.deltas.tint.toFixed(1)}, con {result.deltas.contrast.toFixed(3)}, sat {result.deltas.saturation.toFixed(3)}, white {result.deltas.whites.toFixed(3)}, black {result.deltas.blacks.toFixed(3)}
+                </p>
+              )}
+              {result.warnings.length > 0 && <p className="text-amber-400">{result.warnings.join(" ")}</p>}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

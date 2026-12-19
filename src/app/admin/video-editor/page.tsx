@@ -75,7 +75,7 @@ import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel
 import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
 import { ProductionToolsPanel } from "./production-tools-panel";
-import { ColourMatchPanel } from "./colour-match-panel";
+import { ColourMatchPanel, type ColourMatchJobReport } from "./colour-match-panel";
 import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
@@ -471,6 +471,7 @@ interface VideoEditJobDetail {
   } | null;
   transcript?: VideoTranscript | null;
   qualityReport?: VideoEditQualityReport | null;
+  matchReport?: unknown;
   sourceDurations: number[] | null;
   sourceAssetIds: string[] | null;
   hasMusicTrack: boolean;
@@ -6807,6 +6808,7 @@ export default function AdminVideoEditorPage() {
                   jobId={jobDetail.id}
                   clipCount={jobDetail.sourceAssetIds?.length ?? selectedVideoIds.length ?? 1}
                   onApply={handleColourMatchApply}
+                  savedReport={(jobDetail.matchReport as ColourMatchJobReport | null) ?? null}
                 />
               )}
 

@@ -1535,3 +1535,5 @@ Built the six follow-up items requested after the 14 production gaps closed.
 - Advanced audio DSP: added a `chorus` insert type to `VIDEO_EDIT_AUDIO_INSERTS`, the mixer UI, and `audioInsertFilter`.
 
 Tests: `src/tests/production-followups.test.ts` (8 passed). `tsc --noEmit` exit 0.
+
+- Colour match report: `VideoEditJob.matchReport` (migration `20261219210000_video_edit_job_match_report`) stores the reference clip, strength, time, and per-clip deltas, confidence, warnings and applied flag. The colour match API route writes it; the editor panel shows the saved report.

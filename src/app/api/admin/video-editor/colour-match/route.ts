@@ -4,6 +4,7 @@ import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { getLocalMediaPath } from "@/lib/video-editor-storage";
 import { colourMatchClips } from "@/lib/video-edit-frame-stats";
+import type { Prisma } from "@prisma/client";
 
 export const runtime = "nodejs";
 
@@ -82,5 +83,15 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ referenceClipNumber: parsed.data.referenceClipNumber, results });
+  const report = {
+    referenceClipNumber: parsed.data.referenceClipNumber,
+    strength: parsed.data.strength ?? 1,
+    createdAt: new Date().toISOString(),
+    results,
+  };
+  await prisma.videoEditJob
+    .update({ where: { id: parsed.data.jobId }, data: { matchReport: report as unknown as Prisma.InputJsonValue } })
+    .catch(() => null);
+
+  return NextResponse.json({ referenceClipNumber: parsed.data.referenceClipNumber, results, report });
 }
