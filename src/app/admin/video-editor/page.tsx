@@ -85,6 +85,7 @@ import { buildLivePreviewFilters } from "@/lib/video-edit-live-preview";
 import { serializeProject, deserializeProject } from "@/lib/video-edit-cloud-sync";
 import { buildVoiceCloneRequest } from "@/lib/video-edit-voice";
 import { buildObjectRemovalRequest } from "@/lib/video-edit-object-removal";
+import { getRenderFailures } from "@/lib/video-edit-telemetry";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
   getEffectiveSpeedAtSourceTime,
@@ -1954,6 +1955,16 @@ export default function AdminVideoEditorPage() {
     if (!plan) return;
     const req = buildObjectRemovalRequest("", { mode: "remove", outputFormat: "png" });
     downloadTextFile(`${plan.title || "object"}-removal.json`, JSON.stringify(req, null, 2), "application/json");
+  };
+
+  const handleShowRenderFailures = () => {
+    const failures = getRenderFailures();
+    if (failures.length === 0) {
+      setPageError("No render failures recorded in this session.");
+      return;
+    }
+    const summary = failures.slice(-5).map((f) => `${f.jobId ?? "?"}: ${f.message}`).join(" | ");
+    setPageError(`Recent render failures (${failures.length}): ${summary}`);
   };
 
   const handleExportProjectJson = () => {
@@ -6695,6 +6706,13 @@ export default function AdminVideoEditorPage() {
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
                         Object removal payload
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleShowRenderFailures}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Render failures
                       </button>
                       <input
                         ref={projectJsonInputRef}
