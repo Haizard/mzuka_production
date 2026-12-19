@@ -70,6 +70,21 @@ export async function transcribeVideoSourcesWithElevenLabs(
   return VideoTranscriptSchema.parse({ engine: "ELEVENLABS", model, clips });
 }
 
+export async function cloneVoiceWithElevenLabs(
+  inputPath: string,
+  outputPath: string,
+  voiceId: string,
+): Promise<void> {
+  const response = await elevenLabsRequest(inputPath, "audio", `speech-to-speech/${encodeURIComponent(voiceId)}`, {
+    model_id: process.env.ELEVENLABS_STS_MODEL?.trim() || "eleven_multilingual_sts_v2",
+    remove_background_noise: "true",
+  });
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length === 0 || bytes.length > 500_000_000) throw new Error("ElevenLabs returned an invalid cloned-voice file.");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(outputPath, bytes, { flag: "wx" });
+}
+
 export async function isolateVoiceWithElevenLabs(inputPath: string, outputPath: string, assertRunning: () => Promise<void>) {
   await assertRunning();
   const response = await elevenLabsRequest(inputPath, "audio", "audio-isolation", {});

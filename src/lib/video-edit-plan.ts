@@ -12,6 +12,7 @@ import {
   shouldStabilizeSegment,
   type VideoLensCorrection,
 } from "@/lib/video-edit-lens";
+import { reframeFillFilter } from "@/lib/video-edit-reframe";
 import {
   VideoDeEsserSettingsSchema,
   VideoDeReverbSchema,
@@ -1591,6 +1592,8 @@ export const VideoEditPlanSchema = z.object({
   /** Preview renders may decode proxies; high and 4k always decode originals. */
   renderSource: z.enum(["proxy", "original"]).optional(),
   framing: z.enum(["fit", "fill"]).default("fit"),
+  /** Where to crop when framing is "fill". */
+  reframeAnchor: z.enum(["center", "top", "bottom", "left", "right"]).optional(),
   style: z.enum(["natural", "warm", "cinematic"]),
   /** Camera profile applied to the sequence; its values are materialised into segment grades. */
   cameraProfileId: z.string().trim().min(1).max(120).optional(),
@@ -1636,6 +1639,13 @@ export const VideoEditPlanSchema = z.object({
     cameraProfileId: z.string().trim().min(1).max(120).optional(),
     effect: z.enum(VIDEO_EDIT_EFFECTS).optional(),
     effectIntensity: z.number().finite().min(0).max(1).optional(),
+    /** Remove a rectangle from the picture with FFmpeg delogo. Coordinates are in output pixels. */
+    objectRemoval: z.object({
+      x: z.number().int().min(1).max(8192),
+      y: z.number().int().min(1).max(8192),
+      width: z.number().int().min(2).max(8192),
+      height: z.number().int().min(2).max(8192),
+    }).strict().optional(),
     motion: VideoEditMotionSchema.optional(),
     keyframes: z.array(VideoEditMotionKeyframeSchema).min(2).max(12).optional(),
     pan: z.number().finite().min(-1).max(1).optional(),
@@ -2396,6 +2406,7 @@ export function createManualVideoEditPlan(clipDurations: number[]): VideoEditPla
     frameRate: 30,
     quality: "preview",
     framing: "fit",
+    reframeAnchor: "center",
     style: "natural",
     audio: "original",
     musicVolume: 0.25,
@@ -2688,8 +2699,11 @@ export function buildFfmpegArgs(
     }
 
     const framingFilters = plan.framing === "fill"
-      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},`
+      ? `${reframeFillFilter(width, height, plan.reframeAnchor ?? "center")},`
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,`;
+    const removalFilter = segment.objectRemoval
+      ? `delogo=x=${segment.objectRemoval.x}:y=${segment.objectRemoval.y}:w=${segment.objectRemoval.width}:h=${segment.objectRemoval.height},`
+      : "";
     const motionFilters = buildSegmentMotionFilters(
       segment.motion,
       [width, height],
@@ -2710,7 +2724,7 @@ export function buildFfmpegArgs(
       ].filter(Boolean).join(",");
     const beforeLook =
       `${timeRemapFilters},` +
-      `${inlineLens ? `${inlineLens},` : ""}${framingFilters}setsar=1,fps=${frameRateFfmpeg},` +
+      `${inlineLens ? `${inlineLens},` : ""}${framingFilters}${removalFilter}setsar=1,fps=${frameRateFfmpeg},` +
       `settb=${timebase},${interpolationFilter}` +
       `${motionFilters ? `${motionFilters},` : ""}` +
       `${toneMapFor(inputIndex)}${STYLE_FILTERS[plan.style]}`;
@@ -2889,7 +2903,7 @@ export function buildFfmpegArgs(
     if (soloVideo && !track.solo) continue;
     const opacity = track.opacity ?? 1;
     const framingFilters = plan.framing === "fill"
-      ? `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}`
+      ? reframeFillFilter(width, height, plan.reframeAnchor ?? "center")
       : `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`;
     for (const [clipIndex, clip] of track.clips.entries()) {
       if (clip.muted) continue;

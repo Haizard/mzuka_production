@@ -2438,10 +2438,14 @@ export async function processNextVideoEditJob(): Promise<boolean> {
     console.info(`[video-edit-worker] Edit job ${candidate.id} processing finished.`);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown video edit failure.";
-    recordRenderFailure(candidate.id, error, { stage: "processNextVideoEditJob" });
+    const failureRecord = recordRenderFailure(candidate.id, error, { stage: "processNextVideoEditJob" });
     const failed = await prisma.videoEditJob.updateMany({
       where: { id: candidate.id, status: "PROCESSING" },
-      data: { status: "FAILED", error: message.slice(0, 2000) },
+      data: {
+        status: "FAILED",
+        error: message.slice(0, 2000),
+        runReport: { failure: failureRecord } as unknown as Prisma.InputJsonValue,
+      },
     });
     if (failed.count === 1) {
       console.error(`[video-edit-worker] Job ${candidate.id} failed: ${message}`);

@@ -78,3 +78,18 @@ export function reframeCrop(
 export function reframeCropFilter(crop: ReframeCrop): string {
   return `crop=${crop.width}:${crop.height}:${crop.x}:${crop.y}`;
 }
+
+/**
+ * Fill the output frame and crop the overflow toward an anchor. Works for any
+ * source aspect ratio because the scale keeps the source ratio, then FFmpeg
+ * crops using the scaled input dimensions (iw / ih).
+ */
+export function reframeFillFilter(
+  width: number,
+  height: number,
+  anchor: ReframeAnchor = "center"
+): string {
+  const x = anchor === "left" ? "0" : anchor === "right" ? "iw-ow" : "(iw-ow)/2";
+  const y = anchor === "top" ? "0" : anchor === "bottom" ? "ih-oh" : "(ih-oh)/2";
+  return `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height}:${x}:${y}`;
+}

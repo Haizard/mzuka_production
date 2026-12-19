@@ -28,7 +28,8 @@ import { publishVideoEditEvent } from "@/lib/realtime";
 import { applyColorMatchToPlan, type ClipColorStats } from "@/lib/video-color-match";
 import { measureClipColorStatsForAsset } from "@/lib/video-color-match-server";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
-import { isElevenLabsConfigured } from "@/lib/specialist-ai-providers";
+import { isElevenLabsConfigured, cloneVoiceWithElevenLabs } from "@/lib/specialist-ai-providers";
+import { getSocialPublishingSetup } from "@/lib/social-publishing-auth";
 import { decidePlatformBrain } from "@/lib/platform-brain";
 import {
   VIDEO_CAPTION_DELIVERY_MODES,
@@ -40,7 +41,9 @@ import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { copyLocalMediaToFile } from "@/lib/video-editor-storage";
+import { copyLocalMediaToFile, writeLocalMediaStream } from "@/lib/video-editor-storage";
+import { Readable } from "node:stream";
+import { readFile } from "node:fs/promises";
 import { downloadS3ObjectToFile } from "@/lib/s3";
 import { downloadR2ObjectToFile } from "@/lib/r2";
 import { analyzeMulticamSync } from "@/lib/video-edit-sync-server";
@@ -818,7 +821,22 @@ export async function matchVideoEditorCamerasAction(input: unknown) {
     parsed.data.strength
   );
   const validated = validateVideoEditPlan(matchedPlan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: validated } });
+  const report = {
+    referenceClipNumber: parsed.data.referenceClipNumber,
+    strength: parsed.data.strength,
+    createdAt: new Date().toISOString(),
+    results: targets.map((target) => ({
+      clipNumber: target.clipNumber,
+      confidence: target.confidence,
+      warnings: target.warnings,
+      deltas: validated.segments.find((segment) => segment.clipNumber === target.clipNumber)?.grade ?? null,
+      applied: true,
+    })),
+  };
+  await prisma.videoEditJob.update({
+    where: { id: job.id },
+    data: { plan: validated, matchReport: report as unknown as Prisma.InputJsonValue },
+  });
   await prisma.auditLog.create({
     data: {
       actorId: user.id,
@@ -829,7 +847,209 @@ export async function matchVideoEditorCamerasAction(input: unknown) {
     },
   });
   await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "COLOR_MATCH", referenceClipNumber: parsed.data.referenceClipNumber }).catch(() => undefined);
-  return { success: true as const, plan: validated, targets };
+  return { success: true as const, plan: validated, targets, report };
+}
+
+export async function saveVideoEditPlanVersionAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({
+    jobId: z.string().cuid(),
+    name: z.string().trim().min(1).max(80),
+    plan: VideoEditPlanSchema,
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid version." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
+    select: { id: true, sourceDurations: true, musicKey: true, planVersions: true },
+  });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const durations = SourceDurationsSchema.safeParse(job.sourceDurations);
+  if (!durations.success) return { success: false as const, error: "Source clip durations are unavailable." };
+  let plan: VideoEditPlan;
+  try {
+    plan = validateVideoEditPlan(parsed.data.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  } catch (error) {
+    return { success: false as const, error: error instanceof Error ? error.message : "The timeline is invalid." };
+  }
+  const existing = Array.isArray(job.planVersions) ? (job.planVersions as unknown[]) : [];
+  const version = {
+    id: `v_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    name: parsed.data.name,
+    parentVersionId: null,
+    plan,
+    createdAt: new Date().toISOString(),
+  };
+  const versions = [...existing, version].slice(-30);
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { planVersions: versions as unknown as Prisma.InputJsonValue } });
+  return { success: true as const, version, versions };
+}
+
+export async function deleteVideoEditPlanVersionAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({ jobId: z.string().cuid(), versionId: z.string().min(1) }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Invalid version." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
+    select: { id: true, planVersions: true },
+  });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const existing = Array.isArray(job.planVersions) ? (job.planVersions as Array<{ id?: string }>) : [];
+  const versions = existing.filter((version) => version?.id !== parsed.data.versionId);
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { planVersions: versions as unknown as Prisma.InputJsonValue } });
+  return { success: true as const, versions };
+}
+
+export async function saveVideoEditCloudSnapshotAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({ jobId: z.string().cuid(), plan: VideoEditPlanSchema }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Invalid project snapshot." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
+    select: { id: true, cloudSync: true },
+  });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  const previous = job.cloudSync && typeof job.cloudSync === "object" ? job.cloudSync as { version?: number } : null;
+  const snapshot = {
+    id: job.id,
+    name: parsed.data.plan.title,
+    plan: parsed.data.plan,
+    updatedAt: new Date().toISOString(),
+    version: (previous?.version ?? 0) + 1,
+  };
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { cloudSync: snapshot as unknown as Prisma.InputJsonValue } });
+  return { success: true as const, snapshot };
+}
+
+export async function loadVideoEditCloudSnapshotAction(jobId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.string().cuid().safeParse(jobId);
+  if (!parsed.success) return { success: false as const, error: "Invalid edit job." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data, createdById: user.id },
+    select: { cloudSync: true },
+  });
+  if (!job) return { success: false as const, error: "Edit job not found." };
+  if (!job.cloudSync) return { success: false as const, error: "No cloud snapshot exists for this project yet. Save one first." };
+  return { success: true as const, snapshot: job.cloudSync };
+}
+
+export async function applyObjectRemovalAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({
+    jobId: z.string().cuid(),
+    segmentIndex: z.number().int().min(0),
+    region: z.object({
+      x: z.number().int().min(1).max(8192),
+      y: z.number().int().min(1).max(8192),
+      width: z.number().int().min(2).max(8192),
+      height: z.number().int().min(2).max(8192),
+    }).nullable(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Enter a valid removal rectangle." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
+    select: { id: true, plan: true, sourceDurations: true, musicKey: true },
+  });
+  if (!job || !job.plan) return { success: false as const, error: "Edit job or timeline not found." };
+  const durations = SourceDurationsSchema.safeParse(job.sourceDurations);
+  if (!durations.success) return { success: false as const, error: "Source clip durations are unavailable." };
+  const current = validateVideoEditPlan(job.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  if (parsed.data.segmentIndex >= current.segments.length) return { success: false as const, error: "Segment not found." };
+  const segments = current.segments.map((segment, index) => {
+    if (index !== parsed.data.segmentIndex) return segment;
+    const next = { ...segment };
+    if (parsed.data.region) next.objectRemoval = parsed.data.region;
+    else delete next.objectRemoval;
+    return next;
+  });
+  const plan = validateVideoEditPlan({ ...current, segments }, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan } });
+  return { success: true as const, plan };
+}
+
+export async function cloneVideoEditVoiceAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({
+    jobId: z.string().cuid(),
+    voiceId: z.string().trim().min(1).max(120).optional(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Invalid voice clone request." };
+  if (!isElevenLabsConfigured()) {
+    return { success: false as const, error: "ElevenLabs is not configured. Set ELEVENLABS_API_KEY on the server." };
+  }
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id, outputKey: { not: null } },
+    select: { id: true, outputKey: true, outputStorageProvider: true, outputFilename: true },
+  });
+  if (!job?.outputKey) return { success: false as const, error: "Render the edit before cloning its voice." };
+  const voiceId = parsed.data.voiceId || process.env.ELEVENLABS_VOICE_ID?.trim() || "21m00Tcm4TlvDq8ikWAM";
+  const workspace = await mkdtemp(join(tmpdir(), "mg-voice-clone-"));
+  try {
+    const sourcePath = join(workspace, "source");
+    if (job.outputStorageProvider === "LOCAL") {
+      await copyLocalMediaToFile(job.outputKey, sourcePath, 2_000_000_000);
+    } else if (job.outputStorageProvider === "R2") {
+      await downloadR2ObjectToFile(job.outputKey, sourcePath, 2_000_000_000);
+    } else {
+      await downloadS3ObjectToFile(job.outputKey, sourcePath, 2_000_000_000);
+    }
+    const outputPath = join(workspace, "cloned.mp3");
+    await cloneVoiceWithElevenLabs(sourcePath, outputPath, voiceId);
+    const bytes = await readFile(outputPath);
+    const filename = `voice-clone-${job.id}-${Date.now()}.mp3`;
+    const key = createLocalMediaKey("outputs", filename);
+    await writeLocalMediaStream(key, Readable.from(bytes), 500_000_000);
+    await prisma.videoEditJob.update({ where: { id: job.id }, data: { voiceCloneKey: key } });
+    return { success: true as const, url: `/api/admin/video-editor/jobs/${encodeURIComponent(job.id)}/voice` };
+  } catch (error) {
+    return { success: false as const, error: error instanceof Error ? error.message : "Voice clone failed." };
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+export async function publishVideoEditJobAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = z.object({
+    jobId: z.string().cuid(),
+    platforms: z.array(z.enum(["YOUTUBE", "TIKTOK", "INSTAGRAM"])).min(1).max(3),
+    title: z.string().trim().min(1).max(100),
+    caption: z.string().trim().max(2200).default(""),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the post details." };
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id, status: "APPROVED", outputKey: { not: null } },
+    select: { id: true, outputKey: true, outputStorageProvider: true, outputFilename: true, outputMediaAsset: { select: { mimeType: true, sizeBytes: true, filename: true } } },
+  });
+  if (!job || !job.outputKey) return { success: false as const, error: "Approve the render before publishing." };
+  const available = await prisma.socialAccountConnection.findMany({
+    where: { userId: user.id, platform: { in: parsed.data.platforms }, status: "ACTIVE" },
+    orderBy: { connectedAt: "desc" },
+    select: { id: true, platform: true },
+  });
+  const chosen = parsed.data.platforms.map((platform) => available.find((connection) => connection.platform === platform));
+  if (chosen.some((connection) => !connection)) return { success: false as const, error: "Connect an active account for each selected platform first." };
+  const setup = getSocialPublishingSetup();
+  if (parsed.data.platforms.some((platform) => !setup[platform].ready)) return { success: false as const, error: "Complete the provider setup before queueing a post." };
+  await prisma.socialPublishJob.createMany({
+    data: parsed.data.platforms.map((platform) => ({
+      createdById: user.id,
+      connectionId: chosen.find((connection) => connection?.platform === platform)!.id,
+      platform,
+      sourceType: "VIDEO_EDIT",
+      sourceId: job.id,
+      sourceStorageProvider: job.outputStorageProvider,
+      sourceStorageKey: job.outputKey!,
+      sourceFilename: job.outputFilename ?? job.outputMediaAsset?.filename ?? "approved-video.mp4",
+      sourceMimeType: job.outputMediaAsset?.mimeType ?? "video/mp4",
+      sourceSizeBytes: job.outputMediaAsset?.sizeBytes ?? null,
+      title: parsed.data.title,
+      caption: parsed.data.caption,
+      settings: {},
+    })),
+  });
+  await publishVideoEditEvent(job.id, "publish:queued", { jobId: job.id, platforms: parsed.data.platforms }).catch(() => undefined);
+  return { success: true as const, count: parsed.data.platforms.length };
 }
 
 export async function searchVideoEditorSourcesAction(input: unknown) {
@@ -1716,6 +1936,10 @@ export async function getVideoEditJobAction(jobId: string) {
       transcript: true,
       qualityReport: true,
       matchReport: true,
+      planVersions: true,
+      cloudSync: true,
+      runReport: true,
+      voiceCloneKey: true,
       planCheckpoints: true,
       sourceDurations: true,
       sourceAssetIds: true,
@@ -1806,6 +2030,10 @@ export async function getVideoEditJobAction(jobId: string) {
       transcript: transcript?.success ? transcript.data : null,
       qualityReport: qualityReport?.success ? qualityReport.data : null,
       matchReport: job.matchReport ?? null,
+      planVersions: Array.isArray(job.planVersions) ? job.planVersions : [],
+      cloudSync: job.cloudSync ?? null,
+      runReport: job.runReport ?? null,
+      voiceCloneUrl: job.voiceCloneKey ? `/api/admin/video-editor/jobs/${encodeURIComponent(job.id)}/voice` : null,
       checkpoints: checkpoints.data,
       sourceDurations: sourceDurations.success ? sourceDurations.data : null,
       sourceAssetIds: sourceAssetIds.success ? sourceAssetIds.data : null,

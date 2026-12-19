@@ -41,6 +41,13 @@ import {
   submitVideoEditPlanAction,
   translateVideoCaptionsAction,
   matchVideoEditorCamerasAction,
+  saveVideoEditPlanVersionAction,
+  deleteVideoEditPlanVersionAction,
+  saveVideoEditCloudSnapshotAction,
+  loadVideoEditCloudSnapshotAction,
+  applyObjectRemovalAction,
+  publishVideoEditJobAction,
+  cloneVideoEditVoiceAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -75,7 +82,6 @@ import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel
 import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
 import { ProductionToolsPanel } from "./production-tools-panel";
-import { ColourMatchPanel, type ColourMatchJobReport } from "./colour-match-panel";
 import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
@@ -83,10 +89,8 @@ import { applySyncOffsets } from "@/lib/video-edit-sync";
 import { savePlanRecovery, loadPlanRecovery, clearPlanRecovery } from "@/lib/video-edit-recovery";
 import { buildPublishRequest } from "@/lib/video-edit-publish";
 import { createVersion, branchFromVersion, type PlanVersion } from "@/lib/video-edit-versions";
-import { buildLivePreviewFilters } from "@/lib/video-edit-live-preview";
-import { serializeProject, deserializeProject } from "@/lib/video-edit-cloud-sync";
-import { buildVoiceCloneRequest } from "@/lib/video-edit-voice";
-import { buildObjectRemovalRequest } from "@/lib/video-edit-object-removal";
+import { buildLivePreviewFilters, buildLivePreviewCssFilter } from "@/lib/video-edit-live-preview";
+import { deserializeProject } from "@/lib/video-edit-cloud-sync";
 import { getRenderFailures } from "@/lib/video-edit-telemetry";
 import {
   KEEP_AUDIO_NATURAL_BELOW_SPEED,
@@ -472,6 +476,10 @@ interface VideoEditJobDetail {
   transcript?: VideoTranscript | null;
   qualityReport?: VideoEditQualityReport | null;
   matchReport?: unknown;
+  planVersions?: unknown;
+  cloudSync?: unknown;
+  runReport?: unknown;
+  voiceCloneUrl?: string | null;
   sourceDurations: number[] | null;
   sourceAssetIds: string[] | null;
   hasMusicTrack: boolean;
@@ -714,6 +722,11 @@ export default function AdminVideoEditorPage() {
   const otioInputRef = useRef<HTMLInputElement>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
   const projectJsonInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const versions = jobDetail?.planVersions;
+    setPlanVersions(Array.isArray(versions) ? versions as PlanVersion[] : []);
+  }, [jobDetail?.id, jobDetail?.planVersions]);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -1931,33 +1944,48 @@ export default function AdminVideoEditorPage() {
     );
   };
 
-  const handlePublishExport = (platform: "youtube" | "tiktok" | "instagram" | "vimeo" | "facebook") => {
+  const handlePublishExport = async (platform: "youtube" | "tiktok" | "instagram" | "vimeo" | "facebook") => {
     const plan = planRef.current ?? jobDetail?.plan;
-    if (!plan) return;
-    const req = buildPublishRequest(
-      { id: jobDetail?.id ?? "job", title: plan.title, outputUrl: jobDetail?.previewUrl ?? null, summary: plan.summary },
-      platform
-    );
-    if (!req) {
-      setPageError("Render the edit first; no output URL is available yet.");
+    if (!plan || !jobDetail?.id) return;
+    if (platform === "vimeo" || platform === "facebook") {
+      setPageError("Publishing supports YouTube, TikTok and Instagram.");
       return;
     }
-    downloadTextFile(`${plan.title || "publish"}-${platform}.json`, JSON.stringify(req, null, 2), "application/json");
-    setPageError(null);
+    const upper = platform === "youtube" ? "YOUTUBE" : platform === "tiktok" ? "TIKTOK" : "INSTAGRAM";
+    const result = await publishVideoEditJobAction({
+      jobId: jobDetail.id,
+      platforms: [upper],
+      title: plan.title,
+      caption: plan.summary ?? "",
+    });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPageError(`Queued ${result.count} publish job(s) for ${platform}.`);
   };
 
-  const handleVoiceClonePayload = () => {
-    const plan = planRef.current ?? editedPlan;
-    if (!plan) return;
-    const req = buildVoiceCloneRequest("", { targetLanguage: "Swahili", outputFormat: "mp3" });
-    downloadTextFile(`${plan.title || "voice"}-voice-clone.json`, JSON.stringify(req, null, 2), "application/json");
+  const handleVoiceClone = async () => {
+    if (!jobDetail?.id) return;
+    if (!window.confirm("Clone the approved render audio with the configured ElevenLabs voice?")) return;
+    const result = await cloneVideoEditVoiceAction({ jobId: jobDetail.id });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setJobDetail((current) => current ? { ...current, voiceCloneUrl: result.url } : current);
+    setPageError("Voice clone finished. Use the download link to get the audio.");
   };
 
-  const handleObjectRemovalPayload = () => {
-    const plan = planRef.current ?? editedPlan;
-    if (!plan) return;
-    const req = buildObjectRemovalRequest("", { mode: "remove", outputFormat: "png" });
-    downloadTextFile(`${plan.title || "object"}-removal.json`, JSON.stringify(req, null, 2), "application/json");
+  const handleObjectRemovalApply = async (segmentIndex: number, region: { x: number; y: number; width: number; height: number } | null) => {
+    if (!jobDetail?.id) return;
+    const result = await applyObjectRemovalAction({ jobId: jobDetail.id, segmentIndex, region });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    updatePlanDraft(result.plan as unknown as EditPlan);
+    setPageError(region ? `Object removal applied to segment ${segmentIndex + 1}.` : `Object removal cleared from segment ${segmentIndex + 1}.`);
   };
 
   const handleScanWatchFolder = async () => {
@@ -1976,47 +2004,41 @@ export default function AdminVideoEditorPage() {
     }
   };
 
-  const handleColourMatchApply = (targetClipNumber: number, deltas: { exposure: number; temperature: number; tint: number; contrast: number; saturation: number; whites: number; blacks: number }) => {
-    updatePlanDraft((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        segments: current.segments.map((segment) =>
-          segment.clipNumber === targetClipNumber
-            ? {
-                ...segment,
-                grade: {
-                  ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE),
-                  exposure: (segment.grade?.exposure ?? 0) + deltas.exposure,
-                  temperature: (segment.grade?.temperature ?? 0) + deltas.temperature,
-                  tint: (segment.grade?.tint ?? 0) + deltas.tint,
-                  contrast: (segment.grade?.contrast ?? 1) * deltas.contrast,
-                  saturation: (segment.grade?.saturation ?? 1) * deltas.saturation,
-                  whites: (segment.grade?.whites ?? 0) + deltas.whites,
-                  blacks: (segment.grade?.blacks ?? 0) + deltas.blacks,
-                },
-              }
-            : segment
-        ),
-      };
-    });
-  };
-
   const handleShowRenderFailures = () => {
-    const failures = getRenderFailures();
-    if (failures.length === 0) {
-      setPageError("No render failures recorded in this session.");
+    const report = jobDetail?.runReport as { failure?: { message?: string; at?: string } } | null;
+    if (report?.failure?.message) {
+      setPageError(`Last render failure${report.failure.at ? ` (${new Date(report.failure.at).toLocaleString()})` : ""}: ${report.failure.message}`);
       return;
     }
-    const summary = failures.slice(-5).map((f) => `${f.jobId ?? "?"}: ${f.message}`).join(" | ");
-    setPageError(`Recent render failures (${failures.length}): ${summary}`);
+    setPageError(jobDetail?.error ? `Last render error: ${jobDetail.error}` : "No render failure is recorded for this job.");
   };
 
-  const handleExportProjectJson = () => {
+  const handleExportProjectJson = async () => {
     const plan = planRef.current ?? editedPlan;
     if (!plan || !activeJobId) return;
-    const project = { id: activeJobId, name: plan.title || "project", plan, updatedAt: new Date().toISOString(), version: 1 };
-    downloadTextFile(`${plan.title || "project"}.json`, serializeProject(project as any), "application/json");
+    const result = await saveVideoEditCloudSnapshotAction({ jobId: activeJobId, plan });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPageError(`Saved cloud snapshot v${result.snapshot.version}.`);
+  };
+
+  const handlePullCloudSnapshot = async () => {
+    if (!activeJobId) return;
+    const result = await loadVideoEditCloudSnapshotAction(activeJobId);
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    const snapshot = result.snapshot as { plan?: unknown; version?: number };
+    const parsed = deserializeProject(JSON.stringify(snapshot));
+    if (!parsed) {
+      setPageError("The cloud snapshot is invalid.");
+      return;
+    }
+    updatePlanDraft(parsed.plan as unknown as EditPlan);
+    setPageError(`Loaded cloud snapshot${snapshot.version ? ` v${snapshot.version}` : ""}.`);
   };
 
   const handleImportProjectJson = async (file: File) => {
@@ -2679,11 +2701,29 @@ export default function AdminVideoEditorPage() {
     }
   };
 
-  const handleCreateVersion = (name: string) => {
-    if (!editedPlan) return;
-    const version = createVersion(name.trim() || `Version ${planVersions.length + 1}`, editedPlan);
-    setPlanVersions((current) => [...current, version]);
+  const handleCreateVersion = async (name: string) => {
+    if (!editedPlan || !activeJobId) return;
+    const result = await saveVideoEditPlanVersionAction({
+      jobId: activeJobId,
+      name: name.trim() || `Version ${planVersions.length + 1}`,
+      plan: editedPlan,
+    });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPlanVersions(result.versions as PlanVersion[]);
     setPageError(null);
+  };
+
+  const handleDeleteVersion = async (versionId: string) => {
+    if (!activeJobId) return;
+    const result = await deleteVideoEditPlanVersionAction({ jobId: activeJobId, versionId });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPlanVersions(result.versions as PlanVersion[]);
   };
 
   const handleRestoreVersion = (version: PlanVersion) => {
@@ -3526,7 +3566,18 @@ export default function AdminVideoEditorPage() {
                       </div>
                     </div>
                   ) : (
-                    <video ref={programVideoRef} key={jobDetail.previewUrl} controls preload="metadata" src={jobDetail.previewUrl} className="aspect-video w-full rounded-sm border border-black bg-black" />
+                    <video
+                      ref={programVideoRef}
+                      key={jobDetail.previewUrl}
+                      controls
+                      preload="metadata"
+                      src={jobDetail.previewUrl}
+                      style={{ filter: buildLivePreviewCssFilter(editedPlan, 0) }}
+                      onTimeUpdate={(event) => {
+                        event.currentTarget.style.filter = buildLivePreviewCssFilter(editedPlan, event.currentTarget.currentTime);
+                      }}
+                      className="aspect-video w-full rounded-sm border border-black bg-black"
+                    />
                   )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] text-zinc-500">
                     <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
@@ -4002,6 +4053,7 @@ export default function AdminVideoEditorPage() {
                                         .then((result) => {
                                           if (!result.success) { setMatchNotice(result.error); return; }
                                           updatePlanDraft(() => result.plan as unknown as EditPlan);
+                                          setJobDetail((current) => current ? { ...current, matchReport: result.report } : current);
                                           setMatchNotice(result.targets.some((target) => target.warnings.length) ? result.targets.map((target) => `Clip ${target.clipNumber}: ${target.warnings.join(" ")}`).join(" ") : "Colour match applied.");
                                         })
                                         .catch(() => setMatchNotice("Colour match failed."))
@@ -4015,6 +4067,28 @@ export default function AdminVideoEditorPage() {
                               );
                             })()}
                             {matchNotice ? <p role="status" className="text-[10px] text-sky-200">{matchNotice}</p> : null}
+                            {(() => {
+                              const report = jobDetail?.matchReport as { referenceClipNumber?: number; strength?: number; createdAt?: string; results?: Array<{ clipNumber: number; confidence: number; warnings: string[]; deltas?: Record<string, number> | null; applied?: boolean }> } | null;
+                              if (!report?.results?.length) return null;
+                              return (
+                                <div className="space-y-1 rounded border border-zinc-800 bg-zinc-950/40 p-2 text-[10px] text-zinc-400">
+                                  <p className="uppercase tracking-wide text-zinc-500">
+                                    Saved match report — reference clip {report.referenceClipNumber}, strength {report.strength?.toFixed(2)}{report.createdAt ? `, ${new Date(report.createdAt).toLocaleString()}` : ""}
+                                  </p>
+                                  {report.results.map((item) => (
+                                    <div key={item.clipNumber} className="border-t border-zinc-800 pt-1">
+                                      <p className="text-zinc-300">Clip {item.clipNumber} — {item.applied === false ? "not applied" : "applied"}, confidence {(item.confidence * 100).toFixed(0)}%</p>
+                                      {item.deltas && (
+                                        <p className="font-mono">
+                                          exp {Number(item.deltas.exposure ?? 0).toFixed(3)}, temp {Number(item.deltas.temperature ?? 0).toFixed(2)}, tint {Number(item.deltas.tint ?? 0).toFixed(2)}, contrast {Number(item.deltas.contrast ?? 1).toFixed(3)}, saturation {Number(item.deltas.saturation ?? 1).toFixed(3)}
+                                        </p>
+                                      )}
+                                      {item.warnings?.length > 0 && <p className="text-amber-400">{item.warnings.join(" ")}</p>}
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })()}
                           </div>
                           <CameraProfileManager
                             allProfiles={availableCameraProfiles}
@@ -6718,18 +6792,27 @@ export default function AdminVideoEditorPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handlePublishExport("youtube")}
-                        title="Build a social publish request payload (YouTube)"
+                        onClick={() => void handlePublishExport("youtube")}
+                        title="Queue an approved render for publishing on YouTube"
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
-                        Publish payload (YouTube)
+                        Publish to YouTube
                       </button>
                       <button
                         type="button"
-                        onClick={handleExportProjectJson}
+                        onClick={() => void handleExportProjectJson()}
+                        title="Save this project to the server snapshot"
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
-                        Export project JSON
+                        Save cloud snapshot
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePullCloudSnapshot()}
+                        title="Load the saved server snapshot"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Load cloud snapshot
                       </button>
                       <button
                         type="button"
@@ -6740,18 +6823,20 @@ export default function AdminVideoEditorPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={handleVoiceClonePayload}
+                        onClick={() => void handleVoiceClone()}
+                        title="Clone the approved render audio with ElevenLabs"
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
-                        Voice clone payload
+                        Clone voice
                       </button>
-                      <button
-                        type="button"
-                        onClick={handleObjectRemovalPayload}
-                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
-                      >
-                        Object removal payload
-                      </button>
+                      {jobDetail.voiceCloneUrl ? (
+                        <a
+                          href={jobDetail.voiceCloneUrl}
+                          className="rounded border border-emerald-700 px-3 py-2 text-xs text-emerald-200 hover:bg-emerald-950/40"
+                        >
+                          Download cloned voice
+                        </a>
+                      ) : null}
                       <button
                         type="button"
                         onClick={handleShowRenderFailures}
@@ -6797,19 +6882,12 @@ export default function AdminVideoEditorPage() {
                 <ProductionToolsPanel
                   editedPlan={editedPlan}
                   planVersions={planVersions}
-                  onCreateVersion={handleCreateVersion}
+                  onCreateVersion={(name) => void handleCreateVersion(name)}
+                  onDeleteVersion={(versionId) => void handleDeleteVersion(versionId)}
                   onRestoreVersion={handleRestoreVersion}
                   onScanWatchFolder={handleScanWatchFolder}
-                />
-              )}
-
-              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
-                <ColourMatchPanel
-                  jobId={jobDetail.id}
-                  clipCount={jobDetail.sourceAssetIds?.length ?? selectedVideoIds.length ?? 1}
-                  onApply={handleColourMatchApply}
-                  onPlanUpdated={(plan) => updatePlanDraft(plan as EditPlan)}
-                  savedReport={(jobDetail.matchReport as ColourMatchJobReport | null) ?? null}
+                  renderFailures={(jobDetail.runReport as { failure?: { message: string; at: string } } | null)?.failure ? [(jobDetail.runReport as { failure: { message: string; at: string } }).failure] : []}
+                  onApplyObjectRemoval={(segmentIndex, region) => void handleObjectRemovalApply(segmentIndex, region)}
                 />
               )}
 

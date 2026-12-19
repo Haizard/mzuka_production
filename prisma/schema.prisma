@@ -810,6 +810,9 @@ model VideoEditJob {
   sourceAssetIds           Json
   syncReport               Json?
   matchReport              Json?
+  planVersions             Json?
+  cloudSync                Json?
+  voiceCloneKey            String?
   prompt                   String                @db.Text
   aiProvider               VideoEditAiProvider?
   planningMode             VideoEditPlanningMode @default(AI)
