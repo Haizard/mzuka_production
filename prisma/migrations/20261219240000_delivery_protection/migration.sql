@@ -1,5 +1,5 @@
 -- Gap 14: delivery protection (watermark tracking).
-CREATE TABLE "VideoDelivery" (
+CREATE TABLE IF NOT EXISTS "VideoDelivery" (
     "id" TEXT NOT NULL,
     "galleryAssetId" TEXT,
     "clientId" TEXT,
@@ -14,6 +14,6 @@ CREATE TABLE "VideoDelivery" (
     "revokedReason" TEXT,
     CONSTRAINT "VideoDelivery_pkey" PRIMARY KEY ("id")
 );
-CREATE INDEX "VideoDelivery_watermarkCode_idx" ON "VideoDelivery"("watermarkCode");
-CREATE INDEX "VideoDelivery_jobId_idx" ON "VideoDelivery"("jobId");
-CREATE INDEX "VideoDelivery_galleryAssetId_idx" ON "VideoDelivery"("galleryAssetId");
+CREATE INDEX IF NOT EXISTS "VideoDelivery_watermarkCode_idx" ON "VideoDelivery"("watermarkCode");
+CREATE INDEX IF NOT EXISTS "VideoDelivery_jobId_idx" ON "VideoDelivery"("jobId");
+CREATE INDEX IF NOT EXISTS "VideoDelivery_galleryAssetId_idx" ON "VideoDelivery"("galleryAssetId");
