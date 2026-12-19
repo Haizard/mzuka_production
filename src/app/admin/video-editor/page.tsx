@@ -75,6 +75,7 @@ import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel
 import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
 import { ProductionToolsPanel } from "./production-tools-panel";
+import { ColourMatchPanel } from "./colour-match-panel";
 import { TranscriptPanel } from "./transcript-panel";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
@@ -1972,6 +1973,32 @@ export default function AdminVideoEditorPage() {
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not scan the watch folder.");
     }
+  };
+
+  const handleColourMatchApply = (targetClipNumber: number, deltas: { exposure: number; temperature: number; tint: number; contrast: number; saturation: number; whites: number; blacks: number }) => {
+    updatePlanDraft((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        segments: current.segments.map((segment) =>
+          segment.clipNumber === targetClipNumber
+            ? {
+                ...segment,
+                grade: {
+                  ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE),
+                  exposure: (segment.grade?.exposure ?? 0) + deltas.exposure,
+                  temperature: (segment.grade?.temperature ?? 0) + deltas.temperature,
+                  tint: (segment.grade?.tint ?? 0) + deltas.tint,
+                  contrast: (segment.grade?.contrast ?? 1) * deltas.contrast,
+                  saturation: (segment.grade?.saturation ?? 1) * deltas.saturation,
+                  whites: (segment.grade?.whites ?? 0) + deltas.whites,
+                  blacks: (segment.grade?.blacks ?? 0) + deltas.blacks,
+                },
+              }
+            : segment
+        ),
+      };
+    });
   };
 
   const handleShowRenderFailures = () => {
@@ -6772,6 +6799,14 @@ export default function AdminVideoEditorPage() {
                   onCreateVersion={handleCreateVersion}
                   onRestoreVersion={handleRestoreVersion}
                   onScanWatchFolder={handleScanWatchFolder}
+                />
+              )}
+
+              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ColourMatchPanel
+                  jobId={jobDetail.id}
+                  clipCount={jobDetail.sourceAssetIds?.length ?? selectedVideoIds.length ?? 1}
+                  onApply={handleColourMatchApply}
                 />
               )}
 

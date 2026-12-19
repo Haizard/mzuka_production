@@ -1,0 +1,86 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { requireAdminAccess } from "@/lib/admin-permissions";
+import { prisma } from "@/lib/db";
+import { getLocalMediaPath } from "@/lib/video-editor-storage";
+import { colourMatchClips } from "@/lib/video-edit-frame-stats";
+
+export const runtime = "nodejs";
+
+const BodySchema = z.object({
+  jobId: z.string().cuid(),
+  referenceClipNumber: z.number().int().min(1),
+  targetClipNumbers: z.array(z.number().int().min(1)).min(1),
+  strength: z.number().min(0).max(1).optional(),
+});
+
+export async function POST(request: NextRequest) {
+  try {
+    await requireAdminAccess("/admin/video-editor");
+  } catch {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON." }, { status: 400 });
+  }
+  const parsed = BodySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
+
+  const job = await prisma.videoEditJob.findUnique({
+    where: { id: parsed.data.jobId },
+    select: { sourceAssetIds: true },
+  });
+  if (!job || !Array.isArray(job.sourceAssetIds)) {
+    return NextResponse.json({ error: "Job or sources not found." }, { status: 404 });
+  }
+
+  const sourceIds = job.sourceAssetIds as string[];
+  const refIndex = parsed.data.referenceClipNumber - 1;
+  const refAssetId = sourceIds[refIndex];
+  if (!refAssetId) {
+    return NextResponse.json({ error: "Reference clip not found." }, { status: 404 });
+  }
+
+  const refAsset = await prisma.mediaAsset.findUnique({
+    where: { id: refAssetId },
+    select: { storageProvider: true, originalKey: true },
+  });
+  if (!refAsset || refAsset.storageProvider !== "LOCAL") {
+    return NextResponse.json({ error: "Colour match requires locally stored source files." }, { status: 400 });
+  }
+
+  const results: Array<{ clipNumber: number; deltas: unknown; confidence: number; warnings: string[]; applied: boolean }> = [];
+  for (const targetClipNumber of parsed.data.targetClipNumbers) {
+    const targetIndex = targetClipNumber - 1;
+    if (targetIndex === refIndex) continue;
+    const targetAssetId = sourceIds[targetIndex];
+    if (!targetAssetId) continue;
+    const targetAsset = await prisma.mediaAsset.findUnique({
+      where: { id: targetAssetId },
+      select: { storageProvider: true, originalKey: true },
+    });
+    if (!targetAsset || targetAsset.storageProvider !== "LOCAL") continue;
+    try {
+      const refPath = getLocalMediaPath(refAsset.originalKey);
+      const targetPath = getLocalMediaPath(targetAsset.originalKey);
+      const match = await colourMatchClips(refPath, targetPath, parsed.data.strength ?? 1);
+      results.push({ clipNumber: targetClipNumber, ...match });
+    } catch (error) {
+      results.push({
+        clipNumber: targetClipNumber,
+        deltas: null,
+        confidence: 0,
+        warnings: [error instanceof Error ? error.message : "Colour match failed."],
+        applied: false,
+      });
+    }
+  }
+
+  return NextResponse.json({ referenceClipNumber: parsed.data.referenceClipNumber, results });
+}
