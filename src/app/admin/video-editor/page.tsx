@@ -1957,6 +1957,22 @@ export default function AdminVideoEditorPage() {
     downloadTextFile(`${plan.title || "object"}-removal.json`, JSON.stringify(req, null, 2), "application/json");
   };
 
+  const handleScanWatchFolder = async () => {
+    if (!selectedGalleryId) return;
+    try {
+      const response = await fetch(`/api/admin/video-editor/watch-folder?galleryId=${encodeURIComponent(selectedGalleryId)}&since=${encodeURIComponent(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())}`);
+      const payload = await response.json().catch(() => null) as { newFiles?: Array<{ name: string }>; error?: string } | null;
+      if (!response.ok) {
+        setPageError(payload?.error ?? "Could not scan the watch folder.");
+        return;
+      }
+      const count = payload?.newFiles?.length ?? 0;
+      setPageError(count > 0 ? `Found ${count} new video(s) in the last 24 hours.` : "No new videos found.");
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not scan the watch folder.");
+    }
+  };
+
   const handleShowRenderFailures = () => {
     const failures = getRenderFailures();
     if (failures.length === 0) {
@@ -6713,6 +6729,13 @@ export default function AdminVideoEditorPage() {
                         className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
                       >
                         Render failures
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleScanWatchFolder()}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Scan watch folder
                       </button>
                       <input
                         ref={projectJsonInputRef}
