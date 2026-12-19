@@ -775,6 +775,47 @@ export function edlSegmentsToPlanSegments(
   });
 }
 
+/**
+ * A minimal AAF-style XML export. AAF is a binary compound document in its
+ * full form and needs the AAF SDK to write; this export is a well-formed XML
+ * sidecar that carries the same timeline data so a receiving tool can import
+ * the cut list without a proprietary writer. It is not a byte-identical AAF.
+ */
+export function buildAafXml(
+  plan: VideoEditPlan,
+  sources: VideoEditInterchangeSource[],
+  options: { width?: number; height?: number } = {}
+): string {
+  const width = options.width ?? 1920;
+  const height = options.height ?? 1080;
+  const rate = Math.max(1, Math.round(plan.frameRate));
+  const frames = (seconds: number) => Math.max(0, Math.round(seconds * rate));
+  const clipitems = plan.segments.map((segment, index) => {
+    const source = sources.find((item) => item.clipNumber === segment.clipNumber);
+    const start = frames(getVideoSegmentStartSeconds(plan, index));
+    const duration = frames(getSegmentOutputDuration(segment));
+    return [
+      `      <CompositionMob slot="${index + 1}">`,
+      `        <Name>${escapeXml(clipName(plan, sources, segment.clipNumber))}</Name>`,
+      `        <StartTime>${start}</StartTime>`,
+      `        <Length>${duration}</Length>`,
+      `        <SourceIn>${frames(segment.startSeconds)}</SourceIn>`,
+      `        <SourceOut>${frames(segment.endSeconds)}</SourceOut>`,
+      `        <MediaFile>${escapeXml(source?.filename ?? `clip-${segment.clipNumber}.mp4`)}</MediaFile>`,
+      `      </CompositionMob>`,
+    ].join("\n");
+  });
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<AAF version="1.0" width="${width}" height="${height}" frameRate="${rate}">`,
+    `  <Sequence name="${escapeXml(plan.title)}">`,
+    ...clipitems,
+    `  </Sequence>`,
+    `</AAF>`,
+    "",
+  ].join("\n");
+}
+
 export function parseEdl(edlText: string, frameRate = 30): ParsedEdlSegment[] {
   const segments: ParsedEdlSegment[] = [];
   for (const rawLine of edlText.split(/\r?\n/)) {

@@ -1483,6 +1483,7 @@ export const VIDEO_EDIT_AUDIO_INSERTS = [
   "gate",
   "deesser",
   "limiter",
+  "chorus",
 ] as const;
 
 export type VideoEditAudioInsert = {
@@ -3403,6 +3404,8 @@ function audioInsertFilter(insert: VideoEditAudioInsert): string {
       return "deesser";
     case "limiter":
       return "alimiter=limit=0.95:level=false";
+    case "chorus":
+      return `chorus=0.5:0.9:${(insert.frequency ?? 0.25).toFixed(2)}:0.4:0.25:2`;
   }
 }
 

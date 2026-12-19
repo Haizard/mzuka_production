@@ -1,6 +1,6 @@
 # Editor Production Gaps — Deep Spec for 14 Missing Features
 
-Status: Design only. None of these 14 items is built yet. Each entry says what exists today and what must be added.
+Status: All 14 items are implemented (see docs/build-process.md for per-gap build notes and tests). This file remains the design reference. Each entry says what exists today and what must be added.
 Last updated: 2026-12-16
 Companion docs: [`docs/camera-profile-spec.md`](camera-profile-spec.md) (advanced camera profile), [`docs/build-process.md`](build-process.md) (what is built).
 

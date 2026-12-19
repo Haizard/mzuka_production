@@ -94,8 +94,22 @@ export function buildLensCorrectionFilter(correction?: VideoLensCorrection): str
   if (!correction) return "";
   const k1 = Math.abs(correction.k1) < 1e-6 ? 0 : correction.k1;
   const k2 = Math.abs(correction.k2) < 1e-6 ? 0 : correction.k2;
-  if (k1 === 0 && k2 === 0) return "";
-  return `lenscorrection=k1=${k1.toFixed(4)}:k2=${k2.toFixed(4)}:i=bilinear`;
+  const parts: string[] = [];
+  if (k1 !== 0 || k2 !== 0) {
+    parts.push(`lenscorrection=k1=${k1.toFixed(4)}:k2=${k2.toFixed(4)}:i=bilinear`);
+  }
+  // Chromatic aberration: approximate with a per-channel radial shift. FFmpeg has
+  // no dedicated CA filter, so rgbashift gives a coarse, adjustable correction.
+  // Positive chromatic shifts the red/blue channels outward; negative shrinks them.
+  if (correction.chromatic && Math.abs(correction.chromatic) >= 1e-6) {
+    const shift = Math.round(Math.abs(correction.chromatic) * 4);
+    if (correction.chromatic >= 0) {
+      parts.push(`rgbashift=rh=${shift}:bh=-${shift}`);
+    } else {
+      parts.push(`rgbashift=rh=-${shift}:bh=${shift}`);
+    }
+  }
+  return parts.join(",");
 }
 
 /** Optional anamorphic pixel-aspect write. Kept separate from the distortion filter. */
@@ -155,7 +169,7 @@ export function getLensCorrectionWarnings(correction?: VideoLensCorrection): str
   if (!correction) return [];
   const warnings: string[] = [];
   if (correction.chromatic) {
-    warnings.push("Chromatic aberration correction is not applied automatically in this version; use manual colour tools if needed.");
+    warnings.push("Chromatic aberration correction uses a per-channel shift (rgbashift) as an approximation; it is not a full radial lens model.");
   }
   if (correction.k3) {
     warnings.push("The k3 lens term is stored but this FFmpeg build supports only k1 and k2; k3 is not applied.");

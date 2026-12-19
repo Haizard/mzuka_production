@@ -55,6 +55,7 @@ const INSERT_LABELS: Record<MixerInsertType, string> = {
   gate: "Noise gate",
   deesser: "De-esser",
   limiter: "Limiter",
+  chorus: "Chorus",
 };
 
 const INSERT_DEFAULTS: Record<MixerInsertType, MixerInsert> = {
@@ -65,6 +66,7 @@ const INSERT_DEFAULTS: Record<MixerInsertType, MixerInsert> = {
   gate: { type: "gate", thresholdDb: -45, ratio: 6, attackMs: 5, releaseMs: 150 },
   deesser: { type: "deesser" },
   limiter: { type: "limiter" },
+  chorus: { type: "chorus", frequency: 0.25 },
 };
 
 const NUMERIC_INSERT_PARAMS: Record<
@@ -90,6 +92,7 @@ const NUMERIC_INSERT_PARAMS: Record<
   ],
   deesser: [],
   limiter: [],
+  chorus: [],
 };
 
 const AUTOMATION_LABELS: Record<(typeof VIDEO_EDIT_AUTOMATION_MODES)[number], string> = {

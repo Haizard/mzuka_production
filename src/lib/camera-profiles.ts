@@ -653,6 +653,26 @@ export function enforceCameraProfileAiRules(
   return next;
 }
 
+/**
+ * Apply a camera profile to a single clip (segment index) instead of the whole
+ * sequence. The clip keeps its own grade baseline; the profile grade is merged
+ * when `preserveExistingGrade` is set, otherwise it replaces the clip grade.
+ * The sequence-level cameraProfileId and audio chain are left untouched.
+ */
+export function applyCameraProfileToClip(
+  plan: VideoEditPlan,
+  profileId: string,
+  segmentIndex: number,
+  options: Omit<ApplyCameraProfileOptions, "segmentIndexes" | "linkPlan" | "applyAudio"> = {}
+): VideoEditPlan {
+  return applyCameraProfileToPlan(plan, profileId, {
+    ...options,
+    segmentIndexes: [segmentIndex],
+    linkPlan: false,
+    applyAudio: false,
+  });
+}
+
 export type CameraProfileTransition = VideoEditTransition;
 export type CameraProfileEffect = VideoEditEffect;
 export type CameraProfileStylePreset = VideoStylePresetId;
