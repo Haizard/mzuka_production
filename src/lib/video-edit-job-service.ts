@@ -49,6 +49,28 @@ export async function loadOwnedEditableJob(jobId: string, userId: string) {
   return job as JobForCommand;
 }
 
+export async function auditJobMutation(input: {
+  userId: string;
+  jobId: string;
+  action: AuditAction;
+  metadata?: Record<string, unknown>;
+  eventName?: string;
+  eventPayload?: Record<string, unknown>;
+}) {
+  await prisma.auditLog.create({
+    data: {
+      actorId: input.userId,
+      action: input.action,
+      entity: "VideoEditJob",
+      entityId: input.jobId,
+      metadata: (input.metadata ?? {}) as Prisma.InputJsonValue,
+    },
+  });
+  if (input.eventName) {
+    await publishVideoEditEvent(input.jobId, input.eventName, input.eventPayload ?? { jobId: input.jobId }).catch(() => undefined);
+  }
+}
+
 export async function persistOwnedJobPlanUpdate(input: {
   jobId: string;
   userId: string;

@@ -10,7 +10,7 @@ import {
   VideoEditPlanSchema,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
-import { persistOwnedJobPlanUpdate, loadOwnedJob, assertJobStatus } from "@/lib/video-edit-job-service";
+import { persistOwnedJobPlanUpdate, loadOwnedJob, assertJobStatus, auditJobMutation } from "@/lib/video-edit-job-service";
 import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { VideoEditQualityReportSchema } from "@/lib/video-edit-quality";
 import { isWhisperEnabled } from "@/lib/video-whisper";
@@ -2221,8 +2221,8 @@ export async function createVideoEditRevisionAction(jobId: string) {
   const validId = z.string().cuid().safeParse(jobId);
   if (!validId.success) return { success: false as const, error: "Invalid edit job." };
 
-  const source = await prisma.videoEditJob.findUnique({
-    where: { id: validId.data },
+  const source = await prisma.videoEditJob.findFirst({
+    where: { id: validId.data, createdById: user.id },
     select: {
       id: true,
       galleryId: true,
@@ -2303,6 +2303,7 @@ export async function createVideoEditRevisionAction(jobId: string) {
     return created;
   });
 
+  await publishVideoEditEvent(source.id, "revision:created", { sourceJobId: source.id, revisionJobId: revision.id }).catch(() => undefined);
   return { success: true as const, jobId: revision.id, plan: snapshotPlan, sourceDurations: sourceDurations.data };
 }
 
@@ -2319,8 +2320,8 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
     };
   }
 
-  const source = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const source = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: {
       id: true,
       galleryId: true,
@@ -2406,6 +2407,7 @@ export async function createAiVideoEditRevisionAction(input: unknown) {
     return created;
   });
 
+  await publishVideoEditEvent(source.id, "revision:created", { sourceJobId: source.id, revisionJobId: revision.id, ai: true }).catch(() => undefined);
   return { success: true as const, jobId: revision.id };
 }
 

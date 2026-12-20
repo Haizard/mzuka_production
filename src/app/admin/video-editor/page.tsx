@@ -53,6 +53,7 @@ import {
   applyObjectRemovalAction,
   publishVideoEditJobAction,
   cloneVideoEditVoiceAction,
+  getVideoDeliveryPackageAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -157,6 +158,7 @@ import {
 } from "@/lib/video-edit-multitrack";
 import { parseTimelineFile } from "@/lib/video-edit-import";
 import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
+import { getExportPreset, validateExportPresetForPlan } from "@/lib/video-export-presets";
 import { buildWhisperCaptionCues, findSpeechBoundaryIssues, findTranscriptReviewSuggestions, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
 import {
   buildAafXml,
@@ -630,6 +632,8 @@ export default function AdminVideoEditorPage() {
   const [studioMode, setStudioMode] = useState<"home" | "editor" | "ai">("home");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
+  const [deliveryQc, setDeliveryQc] = useState<{ loading: boolean; data: null | { status: string; reason?: string | null; presetId: string; qc: any; files: any[]; createdAt: string }; error: string | null }>({ loading: false, data: null, error: null });
+  useEffect(() => { setDeliveryQc({ loading: false, data: null, error: null }); }, [activeJobId]);
   const [reviewComments, setReviewComments] = useState<ReviewCommentMarker[]>([]);
   const [matchReferenceClip, setMatchReferenceClip] = useState(1);
   const [matchTargetClips, setMatchTargetClips] = useState<number[]>([2]);
@@ -3975,6 +3979,70 @@ export default function AdminVideoEditorPage() {
                       </ul>
                     )}
                     <p className="text-[11px] text-zinc-500">Warnings are non-blocking signals (proxy fallback, HDR tone-map, missing assets, preset adjustments). Verify the output before delivery.</p>
+                  </section>
+                );
+              })()}
+
+              {(() => {
+                const plan = jobDetail.plan as any;
+                const presetId = typeof plan?.exportPresetId === "string" ? plan.exportPresetId : null;
+                const preset = presetId ? getExportPreset(presetId) : null;
+                const preflight = preset ? validateExportPresetForPlan({
+                  presetId: preset.id,
+                  aspectRatio: plan?.aspectRatio ?? "16:9",
+                  codec: plan?.codec ?? "h264",
+                  captionDelivery: plan?.captionDelivery ?? preset.captionMode,
+                  posterFrame: plan?.posterFrame ?? true,
+                  exportDurationSeconds: 60,
+                  sourceSizes: [],
+                }) : null;
+                if (!preset && !deliveryQc.data && !deliveryQc.error && !deliveryQc.loading) return null;
+                return (
+                  <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="font-medium text-white">Export QC / preflight</h3>
+                      {preset ? <span className="rounded-full bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300">{preset.label}</span> : null}
+                    </div>
+                    {preflight && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2 text-[11px]">
+                          <span className={`rounded px-2 py-1 ${preflight.errors.length ? "bg-red-950 text-red-300" : "bg-emerald-950 text-emerald-300"}`}>{preflight.errors.length ? `${preflight.errors.length} blocking issue(s)` : "Preflight passed"}</span>
+                          <span className="rounded bg-zinc-800 px-2 py-1 text-zinc-300">{preflight.warnings.length} warning(s)</span>
+                        </div>
+                        {preflight.errors.map((err) => <p key={err} className="rounded border border-red-900/60 bg-red-950/20 px-2.5 py-2 text-xs text-red-200">{err}</p>)}
+                        {preflight.warnings.map((warn) => <p key={warn} className="rounded border border-amber-900/50 bg-amber-950/20 px-2.5 py-2 text-xs text-amber-200">{warn}</p>)}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button type="button" disabled={deliveryQc.loading} onClick={async () => {
+                        if (!activeJobId) return;
+                        setDeliveryQc({ loading: true, data: null, error: null });
+                        const res = await getVideoDeliveryPackageAction(activeJobId).catch((e) => ({ success: false as const, error: e instanceof Error ? e.message : "Failed to load delivery QC." }));
+                        if ((res as any).success) setDeliveryQc({ loading: false, data: (res as any).deliveryPackage ?? null, error: null });
+                        else setDeliveryQc({ loading: false, data: null, error: (res as any).error ?? "Failed to load delivery QC." });
+                      }} className="rounded border border-zinc-700 px-2.5 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">{deliveryQc.loading ? "Loading..." : "Load delivery QC"}</button>
+                      {deliveryQc.error && <span className="text-[11px] text-red-300">{deliveryQc.error}</span>}
+                    </div>
+                    {deliveryQc.data && (
+                      <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3 text-xs">
+                        <div className="flex flex-wrap gap-2">
+                          <span className={`rounded px-2 py-1 ${deliveryQc.data.status === "READY" ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-300"}`}>{deliveryQc.data.status}</span>
+                          <span className="rounded bg-zinc-800 px-2 py-1 text-zinc-300">Preset: {deliveryQc.data.presetId}</span>
+                        </div>
+                        {deliveryQc.data.reason && <p className="text-zinc-300">{deliveryQc.data.reason}</p>}
+                        {deliveryQc.data.qc?.checks && Array.isArray(deliveryQc.data.qc.checks) && (
+                          <div className="space-y-1">
+                            {deliveryQc.data.qc.checks.map((check: any, i: number) => (
+                              <div key={i} className="flex items-start gap-2 text-[11px]">
+                                <span className={check.status === "PASS" ? "text-emerald-400" : check.status === "WARN" ? "text-amber-400" : "text-red-400"}>{check.status ?? "?"}</span>
+                                <span className="text-zinc-200">{check.label ?? "Check"}</span>
+                                {check.detail && <span className="text-zinc-500">- {check.detail}</span>}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </section>
                 );
               })()}
