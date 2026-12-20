@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 
 function clean(value) {
   if (!value) return "";
-  return value.trim().replace(/^['"`]|['"`]$/g, "");
+  return value.trim().replace(/^['`"]|['`"]$/g, "");
 }
 
 function migrationUrl() {
@@ -20,11 +20,30 @@ function migrationUrl() {
   return url.toString();
 }
 
-const result = spawnSync("npx", ["prisma", "migrate", "deploy"], {
-  stdio: "inherit",
-  env: { ...process.env, DATABASE_URL: migrationUrl() },
-  shell: process.platform === "win32",
-});
+const env = { ...process.env, DATABASE_URL: migrationUrl() };
+function run(args, stdio = "inherit") {
+  return spawnSync("npx", ["prisma", ...args], {
+    stdio,
+    env,
+    shell: process.platform === "win32",
+  });
+}
 
+// Known migrations that may have a failed record from a previously-broken SQL file.
+// These migrations are idempotent (IF NOT EXISTS / safe DDL), so resolving as rolled-back then reapplying is safe.
+const KNOWN_RECOVERABLE = ["20261220120000_video_editor_studio_settings"];
+
+let result = run(["migrate", "deploy"]);
 if (result.error) throw result.error;
+if (result.status !== 0) {
+  let recovered = false;
+  for (const name of KNOWN_RECOVERABLE) {
+    const resolved = run(["migrate", "resolve", "--rolled-back", name]);
+    if (!resolved.error && resolved.status === 0) recovered = true;
+  }
+  if (recovered) {
+    result = run(["migrate", "deploy"]);
+    if (result.error) throw result.error;
+  }
+}
 process.exit(result.status ?? 1);
