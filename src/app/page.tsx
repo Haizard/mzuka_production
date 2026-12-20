@@ -50,7 +50,7 @@ function Nav() {
 
         {/* Desktop nav */}
         <nav className="hidden items-center gap-8 md:flex">
-          {[["Services", "#services"], ["Gallery", "#gallery"], ["How It Works", "#how"], ["Pricing", "#pricing"]].map(([label, href]) => (
+          {[["Services", "#services"], ["Gallery", "#gallery"], ["Muzuka Movies", "/movies"], ["How It Works", "#how"], ["Pricing", "#pricing"]].map(([label, href]) => (
             <a key={label as string} href={href as string}
               className="text-sm text-zinc-400 hover:text-white transition">
               {label as string}

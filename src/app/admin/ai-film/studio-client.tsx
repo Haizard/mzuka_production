@@ -1,19 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertCircle, CheckCircle2, Clapperboard, Plus, RefreshCw, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clapperboard, LayoutGrid, Plus, RefreshCw, Sparkles } from "lucide-react";
 import {
   approveAiFilmStoryAction,
+  approveAndStartAiFilmPipelineAction,
   createAiFilmProjectAction,
   developAiFilmEpisodeAction,
   developAiFilmSceneShotsAction,
   developAiFilmStoryAction,
   listAiFilmProjectsAction,
+  getAiFilmContinuityReportAction,
   listAiFilmReferencePhotosAction,
   queueAiFilmAssemblyAction,
   queueAiFilmEpisodeAssemblyAction,
   queueAiFilmShotGenerationAction,
   reviewAiFilmShotAction,
+  saveAiFilmShotDirectorNoteAction,
   approveAiFilmEpisodeAction,
   finishAiFilmEpisodeAudioAction,
   generateAiFilmEpisodeSubtitlesAction,
@@ -22,11 +25,19 @@ import {
   queueAiFilmEpisodeDeliveryAction,
   setAiFilmCharacterReferenceAction,
   queueAiFilmCharacterPortraitAction,
+  controlAiFilmProductionJobAction,
+  cancelAiFilmEpisodeAction,
+  listAiFilmDeliveryGalleriesAction,
+  publishApprovedAiFilmEpisodeAction,
+  publishAiFilmCatalogAction,
+  setAiFilmEpisodePublicStatusAction,
 } from "./actions";
+import { AdvancedFilmTools } from "./advanced-film-tools";
 
 type Projects = Awaited<ReturnType<typeof listAiFilmProjectsAction>>;
 type Project = Projects[number];
 type ReferencePhotos = Awaited<ReturnType<typeof listAiFilmReferencePhotosAction>>;
+type DeliveryGallery = Awaited<ReturnType<typeof listAiFilmDeliveryGalleriesAction>>[number];
 type Episode = Project["episodes"][number];
 type Soundtrack = Project["soundtracks"][number];
 type SubtitleCue = { startSeconds: number; endSeconds: number; text: string; speaker?: string };
@@ -36,6 +47,7 @@ const initialForm = {
   premise: "",
   genre: "Drama",
   creativeBrief: "",
+  sourceScript: "",
   targetRuntimeMinutes: 120,
   episodeTargetMinutes: 10,
 };
@@ -43,6 +55,7 @@ const initialForm = {
 export default function AiFilmStudioClient() {
   const [projects, setProjects] = useState<Projects>([]);
   const [referencePhotos, setReferencePhotos] = useState<ReferencePhotos>([]);
+  const [deliveryGalleries, setDeliveryGalleries] = useState<DeliveryGallery[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [form, setForm] = useState(initialForm);
   const [loading, setLoading] = useState(true);
@@ -52,19 +65,33 @@ export default function AiFilmStudioClient() {
   const [uploadingSoundtrack, setUploadingSoundtrack] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [continuityReport, setContinuityReport] = useState<Awaited<ReturnType<typeof getAiFilmContinuityReportAction>>>(null as unknown as Awaited<ReturnType<typeof getAiFilmContinuityReportAction>>);
   const [pendingPortraitCharacterId, setPendingPortraitCharacterId] = useState<string | null>(null);
+  const [catalogSlug, setCatalogSlug] = useState("");
+  const [catalogSynopsis, setCatalogSynopsis] = useState("");
+  const [catalogStatus, setCatalogStatus] = useState<"PRIVATE" | "UPCOMING" | "PUBLISHED" | "ARCHIVED">("PRIVATE");
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? projects[0] ?? null;
+  const filmReadiness = selectedProject ? {
+    storyApproved: Boolean(selectedProject.approvedStoryAt),
+    scenesPlanned: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.scenes.length > 0),
+    shotsApproved: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.scenes.length > 0 && episode.scenes.every((scene) => scene.shots.length > 0 && scene.shots.every((shot) => shot.status === "APPROVED"))),
+    episodesApproved: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.status === "APPROVED"),
+    deliveryReady: selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => Boolean(episode.deliveryReadyAt && episode.deliveryOutputKey)),
+  } : { storyApproved: false, scenesPlanned: false, shotsApproved: false, episodesApproved: false, deliveryReady: false };
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const [result, photos] = await Promise.all([listAiFilmProjectsAction(), listAiFilmReferencePhotosAction()]);
+      const [result, photos, galleries] = await Promise.all([listAiFilmProjectsAction(), listAiFilmReferencePhotosAction(), listAiFilmDeliveryGalleriesAction()]);
       setProjects(result);
       setReferencePhotos(photos);
+      setDeliveryGalleries(galleries);
       setSelectedProjectId((current) => current && result.some((project) => project.id === current) ? current : result[0]?.id ?? null);
     } catch (loadError) {
       const message = loadError instanceof Error ? loadError.message : "";
-      setError(/AiFilmSoundtrack|AiFilmEpisode|AiFilmProject|unknown field `soundtracks`/i.test(message)
+      setError(/DatabaseNotReachable|Can't reach database server|P1001|P2010/i.test(message)
+        ? "The AI Film Studio cannot reach the project database. Check that Supabase is running and that DATABASE_URL is reachable, then refresh."
+        : /AiFilmSoundtrack|AiFilmEpisode|AiFilmProject|unknown field `soundtracks`|column .* does not exist/i.test(message)
         ? "The AI Film Studio database update is missing. In Supabase SQL Editor, run the post-production migration 20261214120000_ai_film_postproduction after the AI Film Studio foundation migration, then refresh this page."
         : "Could not load the AI Film Studio. Refresh the page and try again.");
     } finally {
@@ -93,6 +120,12 @@ export default function AiFilmStudioClient() {
     const timer = setTimeout(() => void refresh(), 5000);
     return () => clearTimeout(timer);
   }, [pendingPortraitCharacterId, selectedProject, referencePhotos, refresh]);
+  useEffect(() => {
+    if (!selectedProject) return;
+    setCatalogSlug(selectedProject.publicSlug ?? "");
+    setCatalogSynopsis(selectedProject.publicSynopsis ?? selectedProject.premise ?? "");
+    setCatalogStatus(selectedProject.publicStatus);
+  }, [selectedProject?.id]);
 
   const run = async (key: string, operation: () => Promise<{ success: boolean; error?: string }>, successNotice: string) => {
     setBusy(key);
@@ -130,6 +163,23 @@ export default function AiFilmStudioClient() {
     return null;
   };
 
+  const saveCatalog = async () => {
+    if (!selectedProject) return;
+    await run(`catalog:${selectedProject.id}`, () => publishAiFilmCatalogAction({ projectId: selectedProject.id, slug: catalogSlug, synopsis: catalogSynopsis, status: catalogStatus }), "Customer movie catalog settings saved.");
+  };
+
+  const runContinuityCheck = async () => {
+    if (!selectedProject) return;
+    setBusy(`continuity:${selectedProject.id}`); setError(null); setContinuityReport(null as unknown as Awaited<ReturnType<typeof getAiFilmContinuityReportAction>>);
+    try {
+      const result = await getAiFilmContinuityReportAction(selectedProject.id);
+      setContinuityReport(result);
+      if (!result.success) setError(result.error);
+      else setNotice(result.warnings.length ? `Continuity check found ${result.warnings.length} item${result.warnings.length === 1 ? "" : "s"} to review.` : "Continuity check passed with no warnings.");
+    } catch (checkError) { setError(checkError instanceof Error ? checkError.message : "Could not run the continuity check."); }
+    finally { setBusy(null); }
+  };
+
   const createProject = async () => {
     if (form.title.trim().length < 2) {
       setError("Add a working title with at least 2 characters.");
@@ -157,6 +207,8 @@ export default function AiFilmStudioClient() {
     } finally { setBusy(null); }
   };
 
+  return <FilmStudioWorkspace projects={projects} selectedProject={selectedProject} form={form} setForm={setForm} loading={loading} busy={busy} error={error} notice={notice} onRefresh={() => void refresh()} onNewProject={() => { setSelectedProjectId(null); setForm(initialForm); setError(null); setNotice(null); }} onCreate={() => void createProject()} onSelectProject={setSelectedProjectId} run={run} />;
+
   return (
     <div className="mx-auto max-w-7xl space-y-6 p-4 text-zinc-100 md:p-8">
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -179,6 +231,7 @@ export default function AiFilmStudioClient() {
             <label className="block text-xs text-zinc-400">Premise<textarea value={form.premise} onChange={(event) => setForm({ ...form, premise: event.target.value })} className="mt-1 min-h-24 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" minLength={30} maxLength={4000} aria-invalid={form.premise.trim().length > 0 && form.premise.trim().length < 30} placeholder="Who is the story about, what do they want, and what stands in their way?" /><span className="mt-1 block text-[11px] text-zinc-500">At least 30 characters · {form.premise.trim().length}/30</span></label>
             <label className="block text-xs text-zinc-400">Genre / tone<input value={form.genre} onChange={(event) => setForm({ ...form, genre: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={100} /></label>
             <label className="block text-xs text-zinc-400">Creative brief<textarea value={form.creativeBrief} onChange={(event) => setForm({ ...form, creativeBrief: event.target.value })} className="mt-1 min-h-20 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" minLength={20} maxLength={4000} aria-invalid={form.creativeBrief.trim().length > 0 && form.creativeBrief.trim().length < 20} placeholder="Visual style, audience, rating, language, themes, production constraints…" /><span className="mt-1 block text-[11px] text-zinc-500">At least 20 characters · {form.creativeBrief.trim().length}/20</span></label>
+            <label className="block text-xs text-zinc-400">Source script or treatment <span className="text-zinc-600">(optional)</span><textarea value={form.sourceScript} onChange={(event) => setForm({ ...form, sourceScript: event.target.value })} className="mt-1 min-h-28 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" maxLength={20000} placeholder="Paste an approved treatment, screenplay excerpt or scene outline. The AI will use it as source material, not as an automatic final script." /><span className="mt-1 block text-[11px] text-zinc-500">Optional source material · {form.sourceScript.length}/20,000</span></label>
             <div className="grid grid-cols-2 gap-3">
               <label className="text-xs text-zinc-400">Film minutes<input type="number" min={30} max={180} step={5} value={form.targetRuntimeMinutes} onChange={(event) => setForm({ ...form, targetRuntimeMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white" /></label>
               <label className="text-xs text-zinc-400">Minutes per episode<select value={form.episodeTargetMinutes} onChange={(event) => setForm({ ...form, episodeTargetMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white">{[5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}</select></label>
@@ -205,43 +258,56 @@ export default function AiFilmStudioClient() {
                 {!selectedProject.storyBible ? <button type="button" disabled={busy !== null} onClick={() => void run(`story:${selectedProject.id}`, () => developAiFilmStoryAction(selectedProject.id), "Story bible and episode arc are ready for your review.")} className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40"><Sparkles className="h-4 w-4" />{busy === `story:${selectedProject.id}` ? "Developing story…" : "Develop story bible"}</button> : null}
               </div>
               {selectedProject.storyBible ? <StoryBible data={selectedProject.storyBible} approved={Boolean(selectedProject.approvedStoryAt)} /> : <p className="rounded-lg border border-zinc-800 p-4 text-sm text-zinc-400">Next, Gemini proposes the story bible and complete episode arc. You review and approve them before any scene planning starts.</p>}
-              {selectedProject.characters.length > 0 && <div className="space-y-2 rounded-lg border border-zinc-800 bg-black/20 p-4"><div><h3 className="text-sm font-medium text-white">Character reference photos</h3><p className="mt-1 text-xs text-zinc-500">Bind a photo to each recurring character. Their photos are attached to that character’s generated shots for visual continuity. Upload references through Galleries first; JPEG, PNG, and WebP are supported.</p></div>{selectedProject.characters.map((character) => {
+              <section className="space-y-3 rounded-lg border border-sky-900/60 bg-sky-950/10 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-medium text-sky-100">Continuity review</h3><p className="mt-1 text-xs text-zinc-400">Check character references, continuity handoffs, and shot character links before spending credits on more generation.</p></div><button type="button" disabled={busy !== null} onClick={() => void runContinuityCheck()} className="rounded border border-sky-700 px-3 py-2 text-xs text-sky-200 disabled:opacity-40">{busy === `continuity:${selectedProject.id}` ? "Checking…" : "Run continuity check"}</button></div>
+                {continuityReport?.success && <div className="space-y-2"><div className="flex flex-wrap gap-2 text-[10px]"><span className="rounded-full border border-red-900 bg-red-950/40 px-2 py-1 text-red-200">{continuityReport.summary?.high ?? 0} high</span><span className="rounded-full border border-amber-900 bg-amber-950/40 px-2 py-1 text-amber-200">{continuityReport.summary?.medium ?? 0} medium</span><span className="rounded-full border border-zinc-700 px-2 py-1 text-zinc-300">{continuityReport.summary?.low ?? 0} low</span></div>{(continuityReport.warnings ?? []).length === 0 ? <p className="text-xs text-emerald-300">No continuity warnings found in the current story and shot plan.</p> : <div className="max-h-64 space-y-2 overflow-y-auto">{(continuityReport.warnings ?? []).map((warning, index) => <div key={`${warning.location}-${index}`} className="rounded border border-zinc-800 bg-black/20 p-2 text-xs"><p className="text-zinc-300"><span className={warning.severity === "HIGH" ? "text-red-300" : "text-amber-300"}>{warning.severity}</span> · {warning.location}</p><p className="mt-1 text-zinc-500">{warning.message}</p></div>)}</div>}</div>}
+              </section>
+              <AdvancedFilmTools projectId={selectedProject.id} episodeId={selectedProject.episodes[0]?.id} sourceScript={selectedProject.sourceScript ?? null} finalQc={selectedProject.finalQc} onRefresh={() => void refresh()} />
+              {selectedProject.characters.length > 0 && <div className="space-y-2 rounded-lg border border-sky-900/60 bg-sky-950/10 p-4"><div><h3 className="text-sm font-medium text-sky-100">Character continuity agents</h3><p className="mt-1 text-xs text-zinc-400">The studio agents generate and attach character references automatically from the approved story. No manual character setup is required.</p></div>{selectedProject.characters.map((character) => {
                 const boundId = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.find((value): value is string => typeof value === "string") ?? "" : "";
-                return <div key={character.id} className="grid gap-2 text-xs text-zinc-300 sm:grid-cols-[minmax(150px,1fr)_minmax(220px,2fr)_auto] sm:items-center"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><select value={boundId} onChange={(event) => void run(`reference:${character.id}`, () => setAiFilmCharacterReferenceAction({ projectId: selectedProject.id, characterId: character.id, assetId: event.target.value || null }), `${character.name} reference updated.`)} disabled={busy !== null} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-zinc-100"><option value="">No reference photo</option>{referencePhotos.map((photo) => <option key={photo.id} value={photo.id}>{photo.filename}</option>)}</select><button type="button" disabled={busy !== null} onClick={() => { void (async () => { const result = await run(`portrait:${character.id}`, () => queueAiFilmCharacterPortraitAction({ projectId: selectedProject.id, characterId: character.id }), `A portrait for ${character.name} is queued and will attach to the character.`); if (result.success) setPendingPortraitCharacterId(character.id); })(); }} className="rounded border border-amber-800 px-2 py-2 text-amber-200 disabled:opacity-40">Generate portrait</button></div>;
+                return <div key={character.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><span className="text-zinc-500">{boundId ? "Reference attached" : "Reference will be generated by the studio"}</span></div>;
               })}{referencePhotos.length === 0 && <p className="text-[11px] text-amber-200/80">No eligible reference photos found in your uploads.</p>}</div>}
-              {selectedProject.storyBible && !selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject.id}`, () => approveAiFilmStoryAction(selectedProject.id), "Story approved. Episode scene breakdowns can now be generated one at a time.")} className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-200 disabled:opacity-40">Approve story bible and episode arc</button>}
+              {selectedProject.storyBible && !selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject.id}`, () => approveAndStartAiFilmPipelineAction(selectedProject.id), "Story approved. The studio agents are now planning episodes, scenes, shots, and generation jobs.")} className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-200 disabled:opacity-40">{busy === `approve:${selectedProject.id}` ? "Starting studio agents…" : "Approve and start AI production"}</button>}
             </section>
+
+            {selectedProject.episodes.some((episode) => episode.scenes.some((scene) => scene.shots.length > 0)) && <section className="rounded-xl border border-amber-900/60 bg-amber-950/10 p-4 text-xs text-zinc-400"><p className="font-medium text-amber-100">Director agents</p><p className="mt-1">Camera direction, blocking, continuity notes, and revision decisions are generated from the approved story and carried into each shot. Review the rendered takes below and approve or reject them.</p></section>}
+
+            {filmReadiness && <section className="space-y-3 rounded-xl border border-emerald-900/60 bg-emerald-950/10 p-5"><div><h2 className="text-lg font-semibold text-emerald-100">Film delivery readiness</h2><p className="mt-1 text-xs text-zinc-400">A compact production gate showing what still blocks feature or episode delivery.</p></div><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">{([["Story approved", filmReadiness.storyApproved], ["Scenes planned", filmReadiness.scenesPlanned], ["Shots approved", filmReadiness.shotsApproved], ["Episodes approved", filmReadiness.episodesApproved], ["Delivery masters ready", filmReadiness.deliveryReady]] as const).map(([label, complete]) => <div key={label} className={`rounded-lg border p-3 text-xs ${complete ? "border-emerald-800 bg-emerald-950/30 text-emerald-200" : "border-zinc-800 bg-black/20 text-zinc-500"}`}><span className="mr-1">{complete ? "✓" : "○"}</span>{label}</div>)}</div></section>}
+
+            <section className="space-y-3 rounded-xl border border-violet-900/70 bg-violet-950/10 p-5"><div><h2 className="text-lg font-semibold text-white">Customer movie catalog</h2><p className="mt-1 max-w-3xl text-xs leading-relaxed text-zinc-400">Catalog metadata is generated by the studio agents. Human input is limited to the final publication decision after delivery QC.</p></div><div className="grid gap-3 text-xs text-zinc-400 md:grid-cols-3"><p><span className="text-zinc-500">Public URL: </span>{catalogSlug ? `/movies/${catalogSlug}` : "Generated after story approval"}</p><p><span className="text-zinc-500">Status: </span>{catalogStatus.toLowerCase()}</p><p><span className="text-zinc-500">Synopsis: </span>{catalogSynopsis || "Agent-generated from the approved logline"}</p></div></section>
 
             {selectedProject.storyBible && <section className="space-y-3">
               <div className="flex flex-wrap items-end justify-between gap-2"><div><h2 className="text-lg font-semibold text-white">Episode production</h2><p className="text-xs text-zinc-500">Each episode is planned separately; each scene gets its own shot list for review.</p></div><span className="text-xs text-zinc-500">{selectedProject.episodes.length} planned</span></div>
               <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-950/50 p-3 text-xs text-zinc-400">
-                <label className="flex items-center gap-2">Generated shot quality<select value={generationResolution} onChange={(event) => setGenerationResolution(event.target.value as typeof generationResolution)} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100"><option value="720p">720p draft</option><option value="1080p">1080p</option><option value="4k">4K</option></select></label>
-                <label className="flex items-center gap-2">Master quality<select value={assemblyResolution} onChange={(event) => setAssemblyResolution(event.target.value as typeof assemblyResolution)} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-zinc-100"><option value="720p">720p</option><option value="1080p">1080p</option><option value="4k">4K</option></select></label>
-                <span className="ml-auto max-w-xl text-[11px] text-amber-200/80">Each generated shot is a paid Gemini request. Build a 720p draft first; higher-resolution assembly enlarges clips and does not recreate missing source detail.</span>
+                <span className="text-xs text-sky-200">Production agents choose draft and master settings automatically.</span><span className="ml-auto max-w-xl text-[11px] text-amber-200/80">The studio preserves story continuity and sends completed takes here for human accuracy review.</span>
               </div>
+              {selectedProject.episodes.some((episode) => episode.scenes.length > 0) && <section className="rounded-xl border border-sky-900/60 bg-sky-950/10 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3"><div><div className="flex items-center gap-2 text-sky-200"><LayoutGrid className="h-4 w-4" /><h2 className="text-sm font-semibold">Storyboard &amp; animatic overview</h2></div><p className="mt-1 text-xs text-zinc-400">Review the story rhythm, scene dependencies and available takes before spending credits on more shots.</p></div><span className="text-[11px] text-zinc-500">{selectedProject.episodes.reduce((total, episode) => total + episode.scenes.length, 0)} scenes · {selectedProject.episodes.reduce((total, episode) => total + episode.scenes.reduce((sceneTotal, scene) => sceneTotal + scene.shots.length, 0), 0)} shots</span></div>
+                <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{selectedProject.episodes.flatMap((episode) => episode.scenes.map((scene) => { const firstTake = scene.shots.find((shot) => shot.status === "APPROVED" || shot.status === "REVIEW"); const approved = scene.shots.filter((shot) => shot.status === "APPROVED").length; return <a key={scene.id} href={`#scene-${scene.id}`} className="group overflow-hidden rounded-lg border border-zinc-800 bg-black/30 hover:border-sky-700/70"><div className="relative aspect-video overflow-hidden bg-gradient-to-br from-sky-950 via-zinc-900 to-violet-950">{firstTake ? <video muted preload="metadata" className="h-full w-full object-cover opacity-75" src={`/api/admin/ai-film/shots/${firstTake.id}/media`} /> : <div className="flex h-full items-center justify-center text-xs text-zinc-600">No take yet</div>}<span className="absolute left-2 top-2 rounded bg-black/70 px-2 py-1 text-[10px] text-white">E{episode.episodeNumber} · S{scene.sceneNumber}</span><span className="absolute bottom-2 right-2 rounded bg-black/70 px-2 py-1 text-[10px] text-zinc-300">{approved}/{scene.shots.length} approved</span></div><div className="p-3"><p className="truncate text-xs font-medium text-zinc-100">{scene.heading}</p><p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-500">{scene.summary}</p></div></a>; }))}</div>
+              </section>}
               {!selectedProject.approvedStoryAt && <p className="rounded-lg border border-amber-900/60 bg-amber-950/20 p-3 text-sm text-amber-200">Approve the story bible before creating episode screenplays or shot plans.</p>}
               {selectedProject.episodes.map((episode) => <article key={episode.id} className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/50 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-[11px] uppercase tracking-wide text-amber-300">Episode {episode.episodeNumber} · {Math.round(episode.targetRuntimeSeconds / 60)} min · {episode.status.toLowerCase()}</p><h3 className="mt-1 text-lg font-medium text-white">{episode.title}</h3><p className="mt-1 max-w-4xl text-sm text-zinc-400">{episode.synopsis}</p></div>
-                  {selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`episode:${episode.id}`, () => developAiFilmEpisodeAction({ projectId: selectedProject.id, episodeId: episode.id }), `Episode ${episode.episodeNumber} is now broken into scenes.`)} className="shrink-0 rounded-lg border border-violet-700 px-3 py-2 text-xs text-violet-200 disabled:opacity-40">{busy === `episode:${episode.id}` ? "Breaking down…" : episode.scenes.length ? "Regenerate scene plan" : "Develop scene plan"}</button>}
+                  {episode.scenes.length === 0 && selectedProject.approvedStoryAt && <span className="shrink-0 rounded-lg border border-sky-900 px-3 py-2 text-xs text-sky-200">Agent planning queued</span>}
                 </div>
                 {episode.outputKey && <div className="space-y-2 rounded-lg border border-emerald-900/60 bg-emerald-950/15 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-medium text-emerald-200">Episode picture and current audio · {episode.status.toLowerCase().replaceAll("_", " ")}</p>{episode.deliveryOutputKey && <a href={`/api/admin/ai-film/episodes/${episode.id}/deliverables/video.mp4`} className="rounded border border-emerald-700 px-2 py-1 text-[10px] text-emerald-200">Download delivery MP4</a>}</div><video controls preload="metadata" className="max-h-72 w-full rounded-lg bg-black" src={episode.deliveryOutputKey ? `/api/admin/ai-film/episodes/${episode.id}/deliverables/video.mp4` : `/api/admin/ai-film/episodes/${episode.id}/media`} />{episode.deliveryReadyAt && <div className="flex flex-wrap gap-2 text-[11px]"><a className="rounded border border-zinc-700 px-2 py-1 text-zinc-300" href={`/api/admin/ai-film/episodes/${episode.id}/deliverables/subtitles.srt`}>SRT</a><a className="rounded border border-zinc-700 px-2 py-1 text-zinc-300" href={`/api/admin/ai-film/episodes/${episode.id}/deliverables/subtitles.vtt`}>WebVTT</a><a className="rounded border border-zinc-700 px-2 py-1 text-zinc-300" href={`/api/admin/ai-film/episodes/${episode.id}/deliverables/manifest.json`}>QC manifest</a></div>}</div>}
-                {episode.scenes.length > 0 && episode.scenes.every((scene) => scene.shots.length > 0 && scene.shots.every((shot) => shot.status === "APPROVED")) && !episode.rawOutputKey && !episode.outputKey && <button type="button" disabled={busy !== null} onClick={() => void run(`assemble-episode:${episode.id}`, () => queueAiFilmEpisodeAssemblyAction({ episodeId: episode.id, resolution: assemblyResolution }), `Episode ${episode.episodeNumber} assembly queued on the video worker.`)} className="rounded-lg border border-amber-700 px-3 py-2 text-xs text-amber-200 disabled:opacity-40">{busy === `assemble-episode:${episode.id}` ? "Queueing assembly…" : "Assemble approved episode shots"}</button>}
-                <EpisodePostProduction key={`${episode.id}:${JSON.stringify(episode.subtitleCues)}:${episode.subtitleLanguage ?? ""}`} episode={episode} projectId={selectedProject.id} soundtracks={selectedProject.soundtracks} busy={busy !== null} uploadingSoundtrack={uploadingSoundtrack} onUploadSoundtrack={(file) => uploadSoundtrack(selectedProject.id, file)} onFinishAudio={(settings) => void run(`audio:${episode.id}`, () => finishAiFilmEpisodeAudioAction({ episodeId: episode.id, ...settings }), `Episode ${episode.episodeNumber} audio finish queued.`)} onGenerateSubtitles={(language) => void run(`subtitles:${episode.id}`, () => generateAiFilmEpisodeSubtitlesAction({ episodeId: episode.id, language }), `Episode ${episode.episodeNumber} subtitle draft queued.`)} onSaveSubtitles={(language, cues) => run(`save-subtitles:${episode.id}`, () => saveAiFilmSubtitleDraftAction({ episodeId: episode.id, language, cues }), `Episode ${episode.episodeNumber} subtitle draft saved.`)} onApproveSubtitles={() => void run(`approve-subtitles:${episode.id}`, () => approveAiFilmSubtitlesAction(episode.id), `Episode ${episode.episodeNumber} subtitles approved.`)} onPrepareDelivery={() => void run(`delivery:${episode.id}`, () => queueAiFilmEpisodeDeliveryAction(episode.id), `Episode ${episode.episodeNumber} delivery QC and packaging queued.`)} onApproveEpisode={() => void run(`approve-episode:${episode.id}`, () => approveAiFilmEpisodeAction(episode.id), `Episode ${episode.episodeNumber} approved for feature assembly.`)} />
-                {episode.scenes.map((scene) => <div key={scene.id} className="space-y-2 rounded-lg border border-zinc-800 bg-black/20 p-3">
+                {episode.scenes.length > 0 && episode.scenes.every((scene) => scene.shots.length > 0 && scene.shots.every((shot) => shot.status === "APPROVED")) && !episode.rawOutputKey && !episode.outputKey && <p className="rounded-lg border border-sky-900/60 bg-sky-950/10 p-3 text-xs text-sky-200">All shots approved. The assembly agent will start automatically.</p>}
+                <EpisodePostProduction key={`${episode.id}:${JSON.stringify(episode.subtitleCues)}:${episode.subtitleLanguage ?? ""}`} episode={episode} projectId={selectedProject.id} soundtracks={selectedProject.soundtracks} deliveryGalleries={deliveryGalleries} busy={busy !== null} uploadingSoundtrack={uploadingSoundtrack} onUploadSoundtrack={(file) => uploadSoundtrack(selectedProject.id, file)} onFinishAudio={(settings) => void run(`audio:${episode.id}`, () => finishAiFilmEpisodeAudioAction({ episodeId: episode.id, ...settings }), `Episode ${episode.episodeNumber} audio finish queued.`)} onGenerateSubtitles={(language) => void run(`subtitles:${episode.id}`, () => generateAiFilmEpisodeSubtitlesAction({ episodeId: episode.id, language }), `Episode ${episode.episodeNumber} subtitle draft queued.`)} onSaveSubtitles={(language, cues) => run(`save-subtitles:${episode.id}`, () => saveAiFilmSubtitleDraftAction({ episodeId: episode.id, language, cues }), `Episode ${episode.episodeNumber} subtitle draft saved.`)} onApproveSubtitles={() => void run(`approve-subtitles:${episode.id}`, () => approveAiFilmSubtitlesAction(episode.id), `Episode ${episode.episodeNumber} subtitles approved.`)} onPrepareDelivery={() => void run(`delivery:${episode.id}`, () => queueAiFilmEpisodeDeliveryAction(episode.id), `Episode ${episode.episodeNumber} delivery QC and packaging queued.`)} onApproveEpisode={() => void run(`approve-episode:${episode.id}`, () => approveAiFilmEpisodeAction(episode.id), `Episode ${episode.episodeNumber} approved for feature assembly.`)} />
+                {episode.scenes.map((scene) => <div id={`scene-${scene.id}`} key={scene.id} className="space-y-2 rounded-lg border border-zinc-800 bg-black/20 p-3">
                   <div className="flex flex-wrap items-start justify-between gap-3"><div><h4 className="text-sm font-medium text-zinc-100">Scene {scene.sceneNumber} · {scene.heading}</h4><p className="mt-1 text-xs text-zinc-400">{scene.summary}</p><p className="mt-1 text-[11px] text-zinc-600">{scene.shots.length} shot plans · {scene.targetDurationSeconds}s · {scene.shots.filter((shot) => shot.status === "APPROVED").length} approved</p></div>
-                    {selectedProject.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`scene:${scene.id}`, () => developAiFilmSceneShotsAction({ projectId: selectedProject.id, episodeId: episode.id, sceneId: scene.id }), `Shot coverage for scene ${scene.sceneNumber} is ready for review.`)} className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40">{busy === `scene:${scene.id}` ? "Planning coverage…" : scene.shots.length ? "Regenerate shot list" : "Plan shot list"}</button>}
+                    {scene.shots.length === 0 && selectedProject.approvedStoryAt && <span className="rounded border border-sky-900 px-3 py-1.5 text-xs text-sky-200">Shot agent queued</span>}
                   </div>
                   {typeof scene.screenplay === "string" && <details className="rounded border border-zinc-800 px-3 py-2"><summary className="cursor-pointer text-[11px] text-zinc-400">Scene screenplay and continuity notes</summary><pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-zinc-300">{scene.screenplay}</pre><div className="mt-3 grid gap-2 text-[11px] text-zinc-500 sm:grid-cols-2"><p><span className="text-zinc-400">Continuity in: </span>{JSON.stringify(scene.continuityIn)}</p><p><span className="text-zinc-400">Continuity out: </span>{JSON.stringify(scene.continuityOut)}</p></div></details>}
                   {scene.shots.length > 0 && <ol className="space-y-2 border-l border-zinc-800 pl-3">{scene.shots.map((shot) => <li key={shot.id} className="space-y-2 text-xs text-zinc-400">
                     <div className="flex flex-wrap items-start justify-between gap-2"><p><span className="mr-2 text-zinc-600">{shot.shotNumber} · {shot.durationSeconds}s · {shot.status.toLowerCase()}</span>{shot.prompt}</p>
-                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <button type="button" disabled={busy !== null} onClick={() => void run(`render-shot:${shot.id}`, () => queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: generationResolution }), `Shot ${shot.shotNumber} queued for ${generationResolution} generation.`)} className="shrink-0 rounded border border-violet-700 px-2 py-1 text-[10px] text-violet-200 disabled:opacity-40">{busy === `render-shot:${shot.id}` ? "Queueing…" : `Generate ${generationResolution}`}</button>}
+                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <span className="shrink-0 rounded border border-sky-900 px-2 py-1 text-[10px] text-sky-200">Generation agent queued</span>}
                     </div>
                     {(shot.status === "REVIEW" || shot.status === "APPROVED") && <div className="max-w-2xl space-y-1"><video controls preload="metadata" className="max-h-64 w-full rounded bg-black" src={`/api/admin/ai-film/shots/${shot.id}/media`} />{shot.status === "REVIEW" && <div className="flex gap-2"><button type="button" disabled={busy !== null} onClick={() => void run(`approve-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "APPROVE" }), `Shot ${shot.shotNumber} approved.`)} className="rounded border border-emerald-800 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Approve take</button><button type="button" disabled={busy !== null} onClick={() => void run(`reject-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "REJECT" }), `Shot ${shot.shotNumber} returned to the generation queue.`)} className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 disabled:opacity-40">Reject take</button></div>}</div>}
                     {shot.status === "QUEUED" || shot.status === "GENERATING" ? <p className="text-[10px] text-sky-300">The background worker is generating this shot. Refresh the studio to check for a take.</p> : null}
                   </li>)}</ol>}
                 </div>)}
               </article>)}
-              {selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.status === "APPROVED" && episode.outputKey) && !selectedProject.finalOutputKey && <section className="rounded-xl border border-amber-800/60 bg-amber-950/15 p-4"><p className="text-sm font-medium text-amber-100">All episodes are approved</p><p className="mt-1 text-xs text-zinc-400">Queue the feature master assembly after reviewing every episode.</p><button type="button" disabled={busy !== null} onClick={() => void run(`assemble-film:${selectedProject.id}`, () => queueAiFilmAssemblyAction({ projectId: selectedProject.id, resolution: assemblyResolution }), "Feature master assembly queued on the video worker.")} className="mt-3 rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-black disabled:opacity-40">{busy === `assemble-film:${selectedProject.id}` ? "Queueing feature…" : "Assemble feature master"}</button></section>}
+              {selectedProject.episodes.length > 0 && selectedProject.episodes.every((episode) => episode.status === "APPROVED" && episode.outputKey) && !selectedProject.finalOutputKey && <section className="rounded-xl border border-amber-800/60 bg-amber-950/15 p-4"><p className="text-sm font-medium text-amber-100">All episodes are approved</p><p className="mt-1 text-xs text-zinc-400">The feature assembly agent starts automatically after the final episode approval.</p></section>}
               {selectedProject.finalOutputKey && <section className="space-y-2 rounded-xl border border-emerald-900/60 bg-emerald-950/15 p-4"><p className="text-sm font-medium text-emerald-200">Feature master render ready</p><video controls preload="metadata" className="max-h-[70vh] w-full rounded bg-black" src={`/api/admin/ai-film/projects/${selectedProject.id}/media`} /></section>}
             </section>}
           </>}
@@ -249,6 +315,113 @@ export default function AiFilmStudioClient() {
       </div>
     </div>
   );
+}
+
+type StudioActionResult = { success: boolean; error?: string };
+type FilmStudioWorkspaceProps = {
+  projects: Projects;
+  selectedProject: Project | null;
+  form: typeof initialForm;
+  setForm: (form: typeof initialForm) => void;
+  loading: boolean;
+  busy: string | null;
+  error: string | null;
+  notice: string | null;
+  onRefresh: () => void;
+  onNewProject: () => void;
+  onCreate: () => void;
+  onSelectProject: (projectId: string) => void;
+  run: (key: string, operation: () => Promise<StudioActionResult>, successNotice: string) => Promise<StudioActionResult | undefined>;
+};
+
+const episodeProgressSteps = [
+  ["EPISODE_BREAKDOWN", "Episode plan"],
+  ["STORYBOARD_FRAME", "Storyboard frames"],
+  ["SHOT_VIDEO", "Shot videos"],
+  ["ASSEMBLE_EPISODE", "Episode assembly"],
+  ["FINISH_EPISODE_AUDIO", "Audio finishing"],
+  ["GENERATE_EPISODE_SUBTITLES", "Subtitles"],
+  ["PREPARE_EPISODE_DELIVERY", "Delivery package"],
+] as const;
+
+function formatProgressDate(value: Date | string | null | undefined) {
+  return value ? new Date(value).toLocaleString() : "Not recorded";
+}
+
+function latestJobsForTask(jobs: Episode["productionJobs"], task: string) {
+  const latest = new Map<string, Episode["productionJobs"][number]>();
+  for (const job of jobs.filter((entry) => entry.task === task)) {
+    const key = task === "SHOT_VIDEO" ? job.shotId ?? job.id : job.id;
+    if (!latest.has(key)) latest.set(key, job);
+  }
+  return [...latest.values()];
+}
+
+function EpisodeProgressDetails({ episode }: { episode: Episode }) {
+  const jobs = episode.productionJobs;
+  const stepRows = episodeProgressSteps.map(([task, label]) => {
+    const allMatching = latestJobsForTask(jobs, task);
+    const latestBreakdown = jobs.find((job) => job.task === "EPISODE_BREAKDOWN");
+    const matching = task === "EPISODE_BREAKDOWN" || !latestBreakdown
+      ? allMatching
+      : allMatching.filter((job) => new Date(job.createdAt).getTime() >= new Date(latestBreakdown.createdAt).getTime());
+    const failed = matching.find((job) => job.status === "FAILED");
+    const processing = matching.find((job) => job.status === "PROCESSING");
+    const queued = matching.find((job) => job.status === "QUEUED");
+    const complete = matching.length > 0 && matching.every((job) => job.status === "COMPLETED");
+    const status = processing ? "PROCESSING" : queued ? "QUEUED" : failed ? "FAILED" : complete ? "COMPLETED" : "PENDING";
+    return { task, label, matching, failed, processing, queued, status, percent: status === "COMPLETED" ? 100 : status === "PROCESSING" || status === "QUEUED" ? 50 : 0 };
+  });
+  const completedSteps = stepRows.filter((step) => step.status === "COMPLETED").length;
+  const activeStep = stepRows.find((step) => step.status === "PROCESSING" || step.status === "QUEUED");
+  const failedStep = stepRows.find((step) => step.status === "FAILED");
+  const percent = Math.round(stepRows.reduce((total, step) => total + step.percent, 0) / stepRows.length);
+  const overallPercent = episode.deliveryReadyAt ? 100 : percent;
+
+  return <details className="mt-3 rounded-lg border border-sky-900/60 bg-sky-950/10 p-3">
+    <summary className="cursor-pointer list-none text-sm font-semibold text-sky-100">View episode progress <span className="ml-2 text-xs font-normal text-sky-300">{overallPercent}% · {completedSteps}/{stepRows.length} steps finished</span></summary>
+    <div className="mt-3 space-y-3">
+      <div className="flex items-center justify-between text-xs"><span className="text-zinc-400">Workflow progress</span><span className="font-semibold text-white">{overallPercent}%</span></div>
+      <div className="h-2 overflow-hidden rounded-full bg-zinc-800"><div className="h-full rounded-full bg-sky-400 transition-all" style={{ width: `${overallPercent}%` }} /></div>
+      <p className="text-xs text-zinc-500">{failedStep ? `Stopped at ${failedStep.label}: ${failedStep.failed?.error ?? "The agent reported an error."}` : activeStep ? `${activeStep.label} is ${activeStep.status.toLowerCase()}. ${activeStep.status === "QUEUED" ? "Waiting for the background worker." : "The worker is processing it now."}` : episode.deliveryReadyAt ? "All production steps are complete and the episode is delivery-ready." : "Waiting for the next production step."}</p>
+      <div className="space-y-2">
+        {stepRows.map((step) => { const job = step.failed ?? step.processing ?? step.queued ?? step.matching[0]; return <div key={step.task} className="rounded-lg border border-zinc-800 bg-black/20 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-medium text-zinc-200">{step.label}</p><p className="mt-1 text-[11px] text-zinc-500">{step.matching.length > 1 ? `${step.matching.length} jobs` : job ? `Job ${job.id.slice(-8)}` : "Not started"}</p></div><span className={`rounded-full px-2 py-1 text-[10px] ${step.status === "COMPLETED" ? "bg-emerald-950 text-emerald-300" : step.status === "FAILED" ? "bg-red-950 text-red-300" : step.status === "PROCESSING" ? "bg-sky-950 text-sky-300" : step.status === "QUEUED" ? "bg-amber-950 text-amber-300" : "bg-zinc-900 text-zinc-500"}`}>{step.status === "PENDING" ? "remaining" : step.status.toLowerCase()}</span></div>{job && <div className="mt-2 grid gap-1 text-[11px] text-zinc-500 sm:grid-cols-2"><span>Created: {formatProgressDate(job.createdAt)}</span><span>Started: {formatProgressDate(job.startedAt)}</span><span>Finished: {formatProgressDate(job.finishedAt)}</span><span>Attempts: {job.attempts}/{job.maxAttempts}</span>{job.provider && <span>Provider: {job.provider}{job.modelId ? ` · ${job.modelId}` : ""}</span>}{job.providerJobId && <span>Provider job: {job.providerJobId}</span>}</div>}{step.failed?.error && <p className="mt-2 rounded border border-red-900/60 bg-red-950/30 p-2 text-[11px] text-red-200">Error: {step.failed.error}</p>}</div>; })}
+      </div>
+      <p className="text-[11px] leading-5 text-zinc-600">Percentages show workflow step progress from the worker records. Providers do not expose a reliable frame-level percentage, so a processing step is shown as in progress until its job completes.</p>
+    </div>
+  </details>;
+}
+
+function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading, busy, error, notice, onRefresh, onNewProject, onCreate, onSelectProject, run }: FilmStudioWorkspaceProps) {
+  const episodes = selectedProject?.episodes ?? [];
+  const shots = episodes.flatMap((episode) => episode.scenes.flatMap((scene) => scene.shots.map((shot) => ({ shot, episode, scene }))));
+  const reviewShots = shots.filter(({ shot }) => shot.status === "REVIEW");
+  const activeJobs = episodes.flatMap((episode) => episode.productionJobs).filter((job) => job.status === "QUEUED" || job.status === "PROCESSING");
+  const approvedEpisodes = episodes.filter((episode) => episode.status === "APPROVED").length;
+  const readyEpisodes = episodes.filter((episode) => episode.deliveryReadyAt && episode.deliveryOutputKey).length;
+  const generatedEpisodes = episodes.filter((episode) => Boolean(episode.outputKey || episode.rawOutputKey || episode.deliveryOutputKey));
+  const failedJobs = episodes.flatMap((episode) => episode.productionJobs).filter((job) => job.status === "FAILED");
+  const step = !selectedProject ? 1 : !selectedProject.storyBible ? 1 : !selectedProject.approvedStoryAt ? 2 : reviewShots.length > 0 ? 3 : selectedProject.finalOutputKey ? 4 : 3;
+  const update = (values: Partial<typeof initialForm>) => setForm({ ...form, ...values });
+
+  return <main className="mx-auto min-h-dvh max-w-5xl space-y-6 px-4 py-6 text-zinc-100 md:py-10">
+
+    <div className="flex flex-wrap justify-end gap-2"><button type="button" onClick={onNewProject} className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-black">New movie</button>{failedJobs[0] && <button type="button" disabled={busy !== null} onClick={() => void run(`retry-job:${failedJobs[0]!.id}`, () => controlAiFilmProductionJobAction({ jobId: failedJobs[0]!.id, action: "RETRY" }), "The failed agent job was queued again.")} className="rounded-lg border border-red-700 px-4 py-2 text-xs font-semibold text-red-200">Retry failed agent</button>}</div>
+    <header className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.22em] text-amber-300">AI Film Studio</p><h1 className="mt-2 text-3xl font-semibold text-white">Create a movie with your studio agents</h1><p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">Give the studio a story. The agents plan, generate, assemble, subtitle, and publish the film. You only review the story and approve the finished scenes.</p></div><button type="button" onClick={onRefresh} disabled={loading} className="rounded-lg border border-zinc-700 px-3 py-2 text-xs text-zinc-300">{loading ? "Refreshing…" : "Refresh"}</button></header>
+    {(error || notice) && <div className={`rounded-lg border p-3 text-sm ${error ? "border-red-900 bg-red-950/40 text-red-200" : "border-emerald-900 bg-emerald-950/30 text-emerald-200"}`}>{error ?? notice}</div>}
+    <nav className="grid grid-cols-4 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 p-2">{[[1, "Story"], [2, "Approve"], [3, "Review"], [4, "Publish"]].map(([number, label]) => <div key={number} className={`rounded-lg px-3 py-2 text-center text-xs ${step >= Number(number) ? "bg-amber-500 font-semibold text-black" : "text-zinc-500"}`}><span className="mr-1">{number}.</span>{label}</div>)}</nav>
+    <section className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <aside className="space-y-4"><section className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4"><h2 className="text-sm font-semibold text-white">Your movies</h2>{projects.length === 0 ? <p className="mt-3 text-xs text-zinc-500">No movie yet. Start one here.</p> : <div className="mt-3 space-y-2">{projects.map((project) => <button key={project.id} type="button" onClick={() => onSelectProject(project.id)} className={`w-full rounded-lg border p-3 text-left ${selectedProject?.id === project.id ? "border-amber-500 bg-amber-950/20" : "border-zinc-800 hover:border-zinc-600"}`}><span className="block truncate text-xs font-medium text-white">{project.title}</span><span className="mt-1 block text-[10px] text-zinc-500">{project.status.toLowerCase().replaceAll("_", " ")}</span></button>)}</div>}</section><section className="rounded-xl border border-sky-900/60 bg-sky-950/10 p-4 text-xs text-zinc-400"><p className="font-medium text-sky-100">How it works</p><ol className="mt-2 list-inside list-decimal space-y-1"><li>Describe your movie</li><li>Approve the AI story</li><li>Review generated scenes</li><li>Publish the finished film</li></ol></section></aside>
+      <div className="space-y-5">{!selectedProject ? <section className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-5"><h2 className="text-xl font-semibold text-white">Start your movie</h2><p className="mt-1 text-sm text-zinc-500">Only the essentials are needed. The studio fills in the production details.</p><div className="mt-5 space-y-4"><label className="block text-sm text-zinc-300">Movie title<input value={form.title} onChange={(event) => update({ title: event.target.value })} placeholder="The Last Horizon" className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-3 text-white" /></label><label className="block text-sm text-zinc-300">What is the story about?<textarea value={form.premise} onChange={(event) => update({ premise: event.target.value })} placeholder="Describe the main character, what they want, and the problem they must overcome." className="mt-1 min-h-32 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-3 text-white" /></label><label className="block text-sm text-zinc-300">What should it feel like?<textarea value={form.creativeBrief} onChange={(event) => update({ creativeBrief: event.target.value })} placeholder="A cinematic sci-fi drama with emotional performances, realistic locations, and a hopeful ending." className="mt-1 min-h-24 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-3 text-white" /></label><details className="rounded-lg border border-zinc-800 p-3"><summary className="cursor-pointer text-xs text-zinc-400">Optional production settings</summary><div className="mt-3 grid gap-3 sm:grid-cols-3"><label className="text-xs text-zinc-400">Genre<input value={form.genre} onChange={(event) => update({ genre: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-white" /></label><label className="text-xs text-zinc-400">Total minutes<input type="number" value={form.targetRuntimeMinutes} onChange={(event) => update({ targetRuntimeMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-white" /></label><label className="text-xs text-zinc-400">Episode minutes<input type="number" value={form.episodeTargetMinutes} onChange={(event) => update({ episodeTargetMinutes: Number(event.target.value) })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-white" /></label></div></details><button type="button" onClick={onCreate} disabled={busy !== null} className="w-full rounded-lg bg-amber-500 px-4 py-3 text-sm font-semibold text-black disabled:opacity-40">{busy === "create" ? "Creating movie…" : "Create movie"}</button></div></section> : <>
+        <section className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs uppercase tracking-widest text-amber-300">{selectedProject.genre ?? "Original film"}</p><h2 className="mt-1 text-2xl font-semibold text-white">{selectedProject.title}</h2><p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">{selectedProject.premise}</p></div><span className="rounded-full border border-zinc-700 px-3 py-1 text-xs text-zinc-400">{selectedProject.status.toLowerCase().replaceAll("_", " ")}</span></div></section>
+        {!selectedProject.storyBible ? <section className="rounded-xl border border-violet-900/60 bg-violet-950/15 p-5"><h2 className="text-lg font-semibold text-white">Step 1: Let the story agent write the movie plan</h2><p className="mt-2 text-sm text-zinc-400">The agent will create the characters, locations, episode arc, and visual direction from your brief.</p><button type="button" disabled={busy !== null} onClick={() => void run(`story:${selectedProject.id}`, () => developAiFilmStoryAction(selectedProject.id), "Story plan ready for your review.")} className="mt-4 rounded-lg bg-violet-500 px-4 py-3 text-sm font-semibold text-white">{busy === `story:${selectedProject.id}` ? "Writing your story…" : "Create story plan"}</button></section> : <section className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold text-white">{selectedProject.approvedStoryAt ? "Story approved" : "Step 2: Review the story plan"}</h2><p className="mt-1 text-sm text-zinc-400">{selectedProject.approvedStoryAt ? "The agents are producing the movie from this approved plan." : "Read the logline and story direction. Approve it to start production."}</p></div>{selectedProject.storyBible && !selectedProject.approvedStoryAt ? <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject.id}`, () => approveAndStartAiFilmPipelineAction(selectedProject.id), "Production started. The agents are now making the film.")} className="rounded-lg bg-emerald-500 px-4 py-3 text-sm font-semibold text-black">{busy === `approve:${selectedProject.id}` ? "Starting…" : "Approve and start production"}</button> : null}</div><div className="mt-4"><StoryBible data={selectedProject.storyBible} approved={Boolean(selectedProject.approvedStoryAt)} /></div></section>}
+        {selectedProject.approvedStoryAt && <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/70 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold text-white">Step 3: Review the generated film</h2><p className="mt-1 text-sm text-zinc-400">The agents handle planning, generation, editing, audio, subtitles, and delivery. You only approve what is accurate.</p></div><span className="text-xs text-zinc-500">{approvedEpisodes}/{episodes.length} episodes approved · {readyEpisodes}/{episodes.length} delivery-ready</span></div>{activeJobs.length > 0 && <div className="rounded-lg border border-sky-900/60 bg-sky-950/20 p-4 text-sm text-sky-200">The studio is working in the background: {activeJobs[0]?.task.toLowerCase().replaceAll("_", " ")}. You can leave this page safely.</div>}{reviewShots.length > 0 ? <div className="space-y-3">{reviewShots.map(({ shot, episode, scene }) => <article key={shot.id} className="rounded-lg border border-amber-900/60 bg-amber-950/10 p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs text-amber-300">Episode {episode.episodeNumber} · Scene {scene.sceneNumber} · Shot {shot.shotNumber}</p><p className="mt-1 text-sm text-zinc-300">{shot.prompt}</p></div><span className="rounded-full bg-amber-950 px-2 py-1 text-[10px] text-amber-200">Needs review</span></div><video controls preload="metadata" className="mt-3 aspect-video w-full rounded-lg bg-black" src={`/api/admin/ai-film/shots/${shot.id}/media`} /><div className="mt-3 flex gap-2"><button type="button" disabled={busy !== null} onClick={() => void run(`approve-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "APPROVE" }), "Shot approved. The agents will continue production.")} className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-black">Approve scene</button><button type="button" disabled={busy !== null} onClick={() => void run(`reject-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "REJECT" }), "Shot returned to the agents for another take.")} className="rounded-lg border border-zinc-700 px-4 py-2 text-xs text-zinc-300">Request another take</button></div></article>)}</div> : <p className="rounded-lg border border-zinc-800 p-4 text-sm text-zinc-500">No scene needs your review right now. The agents are either producing the next scene or preparing the final delivery.</p>}{episodes.filter((episode) => episode.status === "DELIVERY_REVIEW" && episode.deliveryOutputKey).map((episode) => <article key={episode.id} className="rounded-lg border border-emerald-900/60 bg-emerald-950/10 p-4"><div className="flex items-center justify-between gap-3"><div><p className="text-xs uppercase tracking-wider text-emerald-300">Episode {episode.episodeNumber} ready</p><h3 className="mt-1 font-medium text-white">{episode.title}</h3></div><button type="button" disabled={busy !== null} onClick={() => void run(`approve-episode:${episode.id}`, () => approveAiFilmEpisodeAction(episode.id), "Episode approved and published to the movie page.")} className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-black">Approve episode</button></div><video controls preload="metadata" className="mt-3 aspect-video w-full rounded-lg bg-black" src={`/api/admin/ai-film/episodes/${episode.id}/media`} /></article>)}</section>}
+        {selectedProject.approvedStoryAt && episodes.length > 0 && <section className="rounded-xl border border-sky-900/60 bg-sky-950/10 p-5"><div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-semibold text-white">Episode progress</h2><p className="mt-1 text-xs text-zinc-400">Every planned episode stays visible here while the agents generate, assemble, and prepare it for review.</p></div><span className="text-xs text-zinc-500">{generatedEpisodes.length}/{episodes.length} with video</span></div><div className="mt-4 space-y-3">{episodes.map((episode) => { const latestJob = episode.productionJobs[0]; const hasVideo = Boolean(episode.outputKey || episode.rawOutputKey || episode.deliveryOutputKey); const canApprove = episode.status === "DELIVERY_REVIEW" && Boolean(episode.deliveryOutputKey); const planningJob = episode.productionJobs.find((job) => job.task === "EPISODE_BREAKDOWN"); const planningActive = planningJob?.status === "QUEUED" || planningJob?.status === "PROCESSING"; const episodeActive = episode.productionJobs.some((job) => job.status === "QUEUED" || job.status === "PROCESSING"); const planningFailed = planningJob?.status === "FAILED"; const episodeNeedsCreate = !episodeActive && (episode.scenes.length === 0 || episode.status === "FAILED" || planningFailed || planningJob?.status === "CANCELLED"); return <article key={episode.id} className={`rounded-lg border p-4 ${hasVideo ? "border-emerald-900/60 bg-emerald-950/10" : "border-zinc-800 bg-black/20"}`}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-xs uppercase tracking-wider text-amber-300">Episode {episode.episodeNumber}</p><h3 className="mt-1 font-medium text-white">{episode.title}</h3><p className="mt-1 text-xs text-zinc-500">{episode.status.toLowerCase().replaceAll("_", " ")}{latestJob ? ` · ${latestJob.task.toLowerCase().replaceAll("_", " ")} ${latestJob.status.toLowerCase()}` : ""}</p></div><div className="flex flex-wrap gap-2">{episodeNeedsCreate && <button type="button" disabled={busy !== null || planningActive} onClick={() => planningFailed ? void run(`retry-episode:${episode.id}`, () => controlAiFilmProductionJobAction({ jobId: planningJob!.id, action: "RETRY" }), `Episode ${episode.episodeNumber} retry started.`) : void run(`create-episode:${episode.id}`, () => developAiFilmEpisodeAction({ projectId: selectedProject.id, episodeId: episode.id }), `Episode ${episode.episodeNumber} creation started.`)} className="rounded-lg border border-sky-700 px-3 py-2 text-xs font-semibold text-sky-200">{planningActive ? "Creating…" : episodeNeedsCreate && (planningFailed || episode.status === "FAILED" || planningJob?.status === "CANCELLED") ? "Retry episode" : "Create episode"}</button>}{canApprove && <button type="button" disabled={busy !== null} onClick={() => void run(`approve-episode:${episode.id}`, () => approveAiFilmEpisodeAction(episode.id), "Episode approved and published to the movie page.")} className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-black">Approve episode</button>}</div><button type="button" disabled={busy !== null || !episodeActive} onClick={() => void run(`cancel-episode:${episode.id}`, () => cancelAiFilmEpisodeAction({ episodeId: episode.id }), `Episode ${episode.episodeNumber} stopped. You can create it again.`)} className="rounded-lg border border-red-700 px-3 py-2 text-xs font-semibold text-red-200">Stop episode</button></div><EpisodeProgressDetails episode={episode} />{latestJob?.status === "FAILED" && latestJob.error && <div className="mt-3 space-y-2"><p className="rounded-lg border border-red-900/60 bg-red-950/30 p-3 text-xs text-red-200">The episode agent stopped: {latestJob.error}</p><button type="button" disabled={busy !== null} onClick={() => void run(`retry-job:${latestJob.id}`, () => controlAiFilmProductionJobAction({ jobId: latestJob.id, action: "RETRY" }), "The failed agent job was queued again.")} className="rounded-lg border border-red-700 px-3 py-2 text-xs text-red-200">Retry agent job</button></div>}{hasVideo ? <><video controls preload="metadata" className="mt-3 aspect-video w-full rounded-lg bg-black" src={`/api/admin/ai-film/episodes/${episode.id}/media`} /><p className="mt-2 text-xs text-emerald-300">Generated episode available for review.</p></> : <p className="mt-3 rounded-lg border border-zinc-800 p-3 text-xs text-zinc-500">No episode video yet. The agents are still planning shots, generating footage, or waiting for the worker.</p>}</article>; })}</div></section>}
+        {selectedProject.finalOutputKey && <section className="rounded-xl border border-emerald-900/60 bg-emerald-950/10 p-5"><h2 className="text-lg font-semibold text-emerald-200">Step 4: Your movie is ready</h2><p className="mt-1 text-sm text-zinc-400">The finished film is available on the public Muzuka Movies page.</p><video controls preload="metadata" className="mt-4 aspect-video w-full rounded-lg bg-black" src={`/api/admin/ai-film/projects/${selectedProject.id}/media`} />{selectedProject.publicSlug && <a href={`/movies/${selectedProject.publicSlug}`} className="mt-4 inline-flex rounded-lg bg-amber-500 px-4 py-3 text-sm font-semibold text-black">Open public movie page</a>}</section>}
+        <details className="rounded-xl border border-zinc-800 bg-zinc-950/50 p-4"><summary className="cursor-pointer text-sm font-medium text-zinc-300">Advanced production details</summary><p className="mt-3 text-xs leading-5 text-zinc-500">Continuity graphs, provider routing, worker jobs, QC reports, delivery packages, and catalog metadata are handled by the studio agents. Open the detailed production dashboard only when you need diagnostics.</p></details>
+      </>}</div>
+    </section>
+  </main>;
 }
 
 function StoryBible({ data, approved }: { data: unknown; approved: boolean }) {
@@ -273,10 +446,20 @@ function readSubtitleCues(value: unknown): SubtitleCue[] {
   });
 }
 
-function EpisodePostProduction(props: {
+type EpisodePostProductionProps = Parameters<typeof LegacyEpisodePostProduction>[0];
+
+function EpisodePostProduction(props: EpisodePostProductionProps) {
+  const { episode } = props;
+  const jobs = episode.productionJobs.filter((job) => ["ASSEMBLE_EPISODE", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"].includes(job.task));
+  const active = jobs.find((job) => job.status === "QUEUED" || job.status === "PROCESSING");
+  return <div className="rounded-lg border border-sky-900/60 bg-sky-950/10 p-3 text-xs text-zinc-400"><div className="flex items-center justify-between gap-3"><div><p className="font-medium text-sky-100">Post-production agents</p><p className="mt-1">Assembly, audio finishing, subtitles, delivery packaging, and QC run automatically after shot approval.</p></div><span className={`rounded-full px-2 py-1 text-[10px] ${active ? "bg-sky-950 text-sky-200" : "bg-zinc-900 text-zinc-400"}`}>{active ? active.task.toLowerCase().replaceAll("_", " ") : episode.deliveryReadyAt ? "delivery ready" : "waiting for review"}</span></div><p className="mt-2 text-[11px] text-zinc-500">The only manual step is reviewing the finished episode and approving it for feature assembly.</p></div>;
+}
+
+function LegacyEpisodePostProduction(props: {
   episode: Episode;
   projectId: string;
   soundtracks: Soundtrack[];
+  deliveryGalleries: DeliveryGallery[];
   busy: boolean;
   uploadingSoundtrack: boolean;
   onUploadSoundtrack: (file: File) => Promise<string | null>;
@@ -288,6 +471,8 @@ function EpisodePostProduction(props: {
   onApproveEpisode: () => void;
 }) {
   const { episode } = props;
+  const [deliveryGallery, setDeliveryGallery] = useState("");
+  const [jobError, setJobError] = useState<string | null>(null);
   const [targetLufs, setTargetLufs] = useState<"-16" | "-23" | "-24">("-16");
   const [enhanceDialogue, setEnhanceDialogue] = useState(true);
   const [selectedSoundtrackId, setSelectedSoundtrackId] = useState("");
@@ -296,12 +481,35 @@ function EpisodePostProduction(props: {
   const [cues, setCues] = useState<SubtitleCue[]>(() => readSubtitleCues(episode.subtitleCues));
   const [savingCues, setSavingCues] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [publicEpisodeStatus, setPublicEpisodeStatus] = useState(episode.publicStatus);
+  const [publicReleaseAt, setPublicReleaseAt] = useState(episode.publicReleaseAt ? new Date(episode.publicReleaseAt).toISOString().slice(0, 16) : "");
   const report = episode.audioMixReport && typeof episode.audioMixReport === "object" ? episode.audioMixReport as { overall?: string; targetIntegratedLufs?: number; measuredIntegratedLufs?: number | null; measuredTruePeakDbfs?: number | null; checks?: Array<{ label: string; status: string; detail: string }> } : null;
   const manifest = episode.deliveryManifest && typeof episode.deliveryManifest === "object" ? episode.deliveryManifest as { qualityControl?: { overall?: string; runtimePass?: boolean; audioPresent?: boolean; audioMixPass?: boolean; subtitlesPass?: boolean } } : null;
   const taskRunning = (task: string) => episode.productionJobs.some((job) => job.task === task && (job.status === "QUEUED" || job.status === "PROCESSING"));
   const hasAssembly = Boolean(episode.rawOutputKey || episode.outputKey);
   const canFinishAudio = hasAssembly && !episode.audioFinishedAt && !taskRunning("FINISH_EPISODE_AUDIO");
   const canGenerateSubtitles = Boolean(episode.audioFinishedAt) && !episode.subtitleCues && !taskRunning("GENERATE_EPISODE_SUBTITLES");
+
+  const controlJob = async (jobId: string, action: "CANCEL" | "RETRY") => {
+    setJobError(null);
+    const result = await controlAiFilmProductionJobAction({ jobId, action });
+    if (!result.success) { setJobError(result.error ?? "Could not control the film job."); return; }
+    window.location.reload();
+  };
+
+  const publishEpisode = async () => {
+    if (!deliveryGallery) { setJobError("Choose a destination gallery first."); return; }
+    const result = await publishApprovedAiFilmEpisodeAction({ episodeId: episode.id, galleryId: deliveryGallery });
+    if (!result.success) { setJobError(result.error ?? "Could not add the episode to the gallery."); return; }
+    window.location.reload();
+  };
+
+  const savePublicRelease = async () => {
+    setJobError(null);
+    const result = await setAiFilmEpisodePublicStatusAction({ episodeId: episode.id, status: publicEpisodeStatus, releaseAt: publicReleaseAt ? new Date(publicReleaseAt).toISOString() : null });
+    if (!result.success) { setJobError(result.error ?? "Could not update the public episode release."); return; }
+    window.location.reload();
+  };
 
   const saveSubtitles = async () => {
     setSavingCues(true); setSaveError(null);
@@ -316,6 +524,9 @@ function EpisodePostProduction(props: {
   };
 
   return <section className="space-y-4 rounded-xl border border-white/10 bg-gradient-to-br from-zinc-900/90 to-zinc-950 p-4 shadow-lg shadow-black/20">
+    {jobError && <p role="alert" className="text-[11px] text-red-300">{jobError}</p>}
+    <div className="space-y-2 rounded-lg border border-sky-900/70 bg-sky-950/10 p-3"><div><p className="text-xs font-medium text-sky-200">Customer release schedule</p><p className="mt-1 text-[10px] text-zinc-500">Make this approved delivery visible on the movie page now or announce it as upcoming.</p></div><div className="flex flex-wrap items-end gap-2"><label className="text-[10px] text-zinc-400">Public status<select value={publicEpisodeStatus} onChange={(event) => setPublicEpisodeStatus(event.target.value as typeof publicEpisodeStatus)} className="mt-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"><option value="PRIVATE">Private</option><option value="UPCOMING">Upcoming</option><option value="PUBLISHED">Published</option></select></label><label className="text-[10px] text-zinc-400">Release time<input type="datetime-local" value={publicReleaseAt} onChange={(event) => setPublicReleaseAt(event.target.value)} className="mt-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white" /></label><button type="button" disabled={props.busy} onClick={() => void savePublicRelease()} className="rounded bg-sky-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Save public release</button></div></div>
+    {episode.productionJobs.some((job) => ["QUEUED", "PROCESSING", "FAILED", "CANCELLED"].includes(job.status)) && <div className="flex flex-wrap gap-2 rounded-lg border border-zinc-800 bg-black/20 p-2">{episode.productionJobs.filter((job) => ["QUEUED", "PROCESSING", "FAILED", "CANCELLED"].includes(job.status)).slice(0, 4).map((job) => <span key={job.id} className="inline-flex items-center gap-2 rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-400"><span>{job.task.toLowerCase().replaceAll("_", " ")} · {job.status.toLowerCase()}</span>{["QUEUED", "PROCESSING"].includes(job.status) && <button type="button" disabled={props.busy} onClick={() => void controlJob(job.id, "CANCEL")} className="text-red-300">Cancel</button>}{["FAILED", "CANCELLED"].includes(job.status) && <button type="button" disabled={props.busy} onClick={() => void controlJob(job.id, "RETRY")} className="text-sky-300">Retry</button>}</span>)}</div>}
     <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-amber-300">Episode post-production</p><h4 className="mt-1 text-sm font-semibold text-white">Sound · subtitles · delivery</h4></div><div className="flex flex-wrap gap-1.5 text-[10px]">{[["Audio", Boolean(episode.audioFinishedAt)], ["Subtitles", Boolean(episode.subtitlesReviewedAt)], ["Delivery", Boolean(episode.deliveryReadyAt)]].map(([label, done]) => <span key={String(label)} className={`rounded-full border px-2 py-1 ${done ? "border-emerald-800 bg-emerald-950/50 text-emerald-300" : "border-zinc-700 bg-zinc-900 text-zinc-500"}`}>{done ? "✓ " : "○ "}{label}</span>)}</div></div>
 
     {canFinishAudio && <div className="grid gap-3 rounded-lg border border-zinc-800 bg-black/20 p-3 lg:grid-cols-[1fr_1fr_auto]"><div className="space-y-2"><label className="block text-[11px] text-zinc-400">Mix target<select value={targetLufs} onChange={(event) => setTargetLufs(event.target.value as typeof targetLufs)} className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-white"><option value="-16">Streaming · −16 LUFS</option><option value="-23">EBU delivery · −23 LUFS</option><option value="-24">Broadcast · −24 LUFS</option></select></label><label className="flex items-center gap-2 text-[11px] text-zinc-400"><input type="checkbox" checked={enhanceDialogue} onChange={(event) => setEnhanceDialogue(event.target.checked)} className="accent-amber-400" />Dialogue cleanup and compression</label></div><div className="space-y-2"><label className="block text-[11px] text-zinc-400">Music bed<select value={selectedSoundtrackId} onChange={(event) => setSelectedSoundtrackId(event.target.value)} className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-2 text-xs text-white"><option value="">Keep generated episode audio</option>{props.soundtracks.map((soundtrack) => <option key={soundtrack.id} value={soundtrack.id}>{soundtrack.name}</option>)}</select></label>{selectedSoundtrackId && <label className="block text-[10px] text-zinc-500">Music level · {Math.round(musicVolume * 100)}%<input type="range" min={0.05} max={0.4} step={0.01} value={musicVolume} onChange={(event) => setMusicVolume(Number(event.target.value))} className="mt-1 w-full accent-amber-400" /></label>}<label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-700 px-2.5 py-1.5 text-[10px] text-zinc-300 hover:border-amber-600"><input type="file" accept="audio/mpeg,audio/mp3,audio/wav,audio/x-wav,audio/mp4,audio/aac,audio/ogg" className="hidden" disabled={props.uploadingSoundtrack} onChange={(event) => { const file = event.target.files?.[0]; if (file) void props.onUploadSoundtrack(file).then((id) => { if (id) setSelectedSoundtrackId(id); }); event.target.value = ""; }} />{props.uploadingSoundtrack ? "Uploading soundtrack…" : "Upload soundtrack · max 100 MB"}</label></div><button type="button" disabled={props.busy || taskRunning("FINISH_EPISODE_AUDIO")} onClick={() => props.onFinishAudio({ targetLufs: Number(targetLufs) as -16 | -23 | -24, enhanceDialogue, ...(selectedSoundtrackId ? { soundtrackId: selectedSoundtrackId } : {}), musicVolume })} className="self-end rounded-lg bg-amber-400 px-4 py-2.5 text-xs font-semibold text-black shadow-md shadow-amber-950/40 disabled:opacity-40">{taskRunning("FINISH_EPISODE_AUDIO") ? "Mixing episode…" : "Finish episode audio"}</button></div>}
@@ -331,5 +542,7 @@ function EpisodePostProduction(props: {
     </div>}
 
     {episode.deliveryReadyAt && <div className={`rounded-lg border p-3 ${manifest?.qualityControl?.overall === "PASS" ? "border-emerald-800 bg-emerald-950/20" : "border-red-900 bg-red-950/20"}`}><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-xs font-semibold text-white">Delivery QC · {manifest?.qualityControl?.overall ?? "Not passed"}</p><p className="mt-1 text-[10px] text-zinc-400">MP4 with soft subtitles, separate SRT/WebVTT files, SHA-256 hashes, and a technical manifest.</p></div>{manifest?.qualityControl?.overall === "PASS" && <button type="button" disabled={props.busy} onClick={props.onApproveEpisode} className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-black disabled:opacity-40">Approve episode for feature</button>}</div><ul className="mt-2 grid gap-1 text-[10px] text-zinc-400 sm:grid-cols-2">{Object.entries(manifest?.qualityControl ?? {}).filter(([key]) => key !== "overall").map(([key, passed]) => <li key={key}><span className={passed ? "text-emerald-300" : "text-red-300"}>{passed ? "PASS" : "FAIL"}</span> · {key.replaceAll("Pass", "").replaceAll(/([A-Z])/g, " $1").trim()}</li>)}</ul></div>}
+    {episode.status === "APPROVED" && episode.deliveryMediaAssetId && <p className="rounded-lg border border-emerald-800 bg-emerald-950/20 p-3 text-[11px] text-emerald-300">Episode added to a customer gallery as a draft. Release it from Gallery Management when the full delivery is ready.</p>}
+    {episode.status === "APPROVED" && !episode.deliveryMediaAssetId && <div className="flex flex-wrap items-end gap-2 rounded-lg border border-violet-900/70 bg-violet-950/15 p-3"><label className="flex-1 text-[10px] text-zinc-400">Add approved episode to gallery<select value={deliveryGallery} onChange={(event) => setDeliveryGallery(event.target.value)} disabled={props.busy} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"><option value="">Choose gallery</option>{props.deliveryGalleries.map((gallery) => <option key={gallery.id} value={gallery.id}>{gallery.title} — {gallery.booking.client.name}</option>)}</select></label><button type="button" disabled={props.busy || !deliveryGallery} onClick={() => void publishEpisode()} className="rounded bg-violet-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">Add as draft</button></div>}
   </section>;
 }

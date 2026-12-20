@@ -1,11 +1,12 @@
 import { headers } from "next/headers";
 import Link from "next/link";
-import { ArrowLeft, Lock, Download, Image as ImageIcon, ShieldAlert, Play } from "lucide-react";
+import { ArrowLeft, Lock, Download, Image as ImageIcon, ShieldAlert, Play, MessageSquare } from "lucide-react";
 import { getGalleryAccessUrls } from "@/app/admin/galleries/actions";
 import { GalleryProtection } from "@/components/gallery-protection";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { VideoPlayer } from "./video-player";
+import { createGalleryRevisionRequestAction } from "../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,7 @@ export default async function GalleryDetailPage({ params }: GalleryDetailPagePro
     select: { isShareOpen: true },
   });
   const shareAllowed = galleryRecord?.isShareOpen ?? false;
+  const revisionRequests = await prisma.galleryRevisionRequest.findMany({ where: { galleryId, clientId: currentUser?.id ?? "" }, orderBy: { createdAt: "desc" }, take: 20, select: { id: true, message: true, status: true, staffResponse: true, createdAt: true } });
 
   const photos = mediaAssets.filter((a) => a.kind === "PHOTO");
   const videos = mediaAssets.filter((a) => a.kind === "VIDEO");
@@ -191,6 +193,7 @@ export default async function GalleryDetailPage({ params }: GalleryDetailPagePro
                             <Download className="h-4 w-4" /> Download
                           </a>
                         )}
+                        {gallery.isPaid && <details className="mt-3 rounded-lg border border-white/10 bg-black/20 p-2"><summary className="flex cursor-pointer items-center gap-2 text-xs text-zinc-400"><MessageSquare className="h-3.5 w-3.5" /> Request a change</summary><form action={createGalleryRevisionRequestAction} className="mt-2 space-y-2"><input type="hidden" name="galleryId" value={galleryId} /><input type="hidden" name="mediaAssetId" value={asset.id} /><textarea name="message" required minLength={8} maxLength={2000} placeholder="Describe the adjustment you would like…" className="min-h-20 w-full rounded border border-white/10 bg-black/30 px-2 py-2 text-xs text-white placeholder:text-zinc-600" /><button type="submit" className="rounded bg-[var(--gold)] px-3 py-1.5 text-xs font-semibold text-black">Send request</button></form></details>}
                       </div>
                     </div>
                   ))}
@@ -211,6 +214,8 @@ export default async function GalleryDetailPage({ params }: GalleryDetailPagePro
                 )}
               </section>
             )}
+
+            {gallery.isPaid && <section className="space-y-3 rounded-2xl border border-white/10 bg-[var(--surface)] p-5"><div className="flex items-center gap-2"><MessageSquare className="h-5 w-5 text-[var(--gold)]" /><h2 className="font-semibold text-white">Your revision requests</h2></div>{revisionRequests.length === 0 ? <p className="text-sm text-zinc-500">No requests yet. You can request a change on any released photo.</p> : <div className="space-y-2">{revisionRequests.map((request) => <div key={request.id} className="rounded-lg border border-white/10 bg-black/10 p-3"><div className="flex items-center justify-between gap-3"><span className="text-[11px] uppercase tracking-wide text-[var(--gold)]">{request.status.toLowerCase().replace("_", " ")}</span><span className="text-[11px] text-zinc-600">{new Date(request.createdAt).toLocaleDateString()}</span></div><p className="mt-1 text-sm text-zinc-300">{request.message}</p>{request.staffResponse && <p className="mt-2 border-l-2 border-emerald-500/50 pl-3 text-xs text-emerald-200">Muzuka: {request.staffResponse}</p>}</div>)}</div>}</section>}
 
             {/* Legal */}
             <p className="text-xs text-zinc-600 text-center pb-4">

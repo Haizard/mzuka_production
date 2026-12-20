@@ -12,6 +12,8 @@ const RATE_LIMITED_ROUTES: Array<{
 }> = [
   { pattern: /^\/(login|register)$/, limiter: Limiters.auth },
   { pattern: /^\/client\/galleries\//, limiter: Limiters.gallery },
+  { pattern: /^\/review\//, limiter: Limiters.gallery },
+  { pattern: /^\/api\/review\//, limiter: Limiters.gallery },
   { pattern: /^\/api\/cron\//, limiter: Limiters.cron },
   { pattern: /^\/api\/webhooks\//, limiter: Limiters.webhook },
 ];
@@ -91,6 +93,8 @@ export const config = {
     "/login",
     "/register",
     "/client/galleries/:path*",
+    "/review/:path*",
+    "/api/review/:path*",
     "/api/cron/:path*",
     "/api/webhooks/:path*",
   ],

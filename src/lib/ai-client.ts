@@ -6,6 +6,8 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
+import OpenAI from "openai";
+import { generateOpenRouterText, isOpenRouterConfigured } from "@/lib/openrouter";
 
 function retryDelay(response: Response, attempt: number, maxWaitMs: number) {
   const retryAfter = response.headers.get("retry-after");
@@ -179,6 +181,45 @@ export async function generateGeminiText(
   throw new Error(geminiHttpError(response.status, detail));
 }
 
+/**
+ * OpenRouter is preferred for text planning when configured so temporary Gemini
+ * outages do not stop agent workflows. Gemini remains the next fallback, with
+ * OpenAI as a final text-only fallback. Video generation remains provider-specific.
+ */
+export async function generatePlannerTextWithFallback(
+  systemPrompt: string,
+  userPrompt: string,
+  options?: { maxTokens?: number; temperature?: number; responseMimeType?: string },
+) {
+  if (isOpenRouterConfigured()) {
+    try {
+      const content = await generateOpenRouterText(systemPrompt, userPrompt, options);
+      console.info("[ai] Completed text planning with the configured OpenRouter planner.");
+      return content;
+    } catch (openRouterError) {
+      console.warn("[ai] OpenRouter planner failed; trying Gemini:", openRouterError);
+    }
+  }
+  try {
+    return await generateGeminiText(systemPrompt, userPrompt, options);
+  } catch (primaryError) {
+    const fallbackKey = process.env.OPENAI_API_KEY?.trim();
+    if (!fallbackKey || /^replace[-_]?me$/i.test(fallbackKey)) throw primaryError;
+    const client = new OpenAI({ apiKey: fallbackKey });
+    const response = await client.chat.completions.create({
+      model: process.env.OPENAI_PLANNER_MODEL_ID?.trim() || "gpt-4o-mini",
+      messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],
+      max_tokens: options?.maxTokens ?? 2048,
+      temperature: options?.temperature ?? 0.2,
+      ...(options?.responseMimeType === "application/json" ? { response_format: { type: "json_object" as const } } : {}),
+    });
+    const content = response.choices[0]?.message?.content;
+    if (!content?.trim()) throw new Error("The fallback AI planner returned no text.");
+    console.warn("[ai] Gemini planner unavailable; completed text planning with the configured OpenAI fallback.");
+    return content;
+  }
+}
+
 interface GeminiFile {
   name?: string;
   uri?: string;
@@ -216,7 +257,7 @@ async function uploadGeminiVideo(input: GeminiVideoInput): Promise<GeminiFile> {
     body: JSON.stringify({ file: { display_name: input.displayName } }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!start.ok) throw new Error(`Gemini video upload could not be started (HTTP ${start.status}).`);
+  if (!start.ok) throw new Error(`Gemini video upload could not be started (HTTP ${start.status}): ${(await start.text()).slice(0, 800)}`);
 
   const uploadUrl = start.headers.get("x-goog-upload-url");
   if (!uploadUrl) throw new Error("Gemini did not return a resumable upload URL.");

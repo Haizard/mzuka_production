@@ -1,6 +1,8 @@
+import { getSpeedCurvePieces } from "@/lib/video-edit-speed";
 import {
   getFramesPerSecond,
   getRenderableTracks,
+  getSegmentOutputDuration,
   getTrackClipDuration,
   getVideoEditDuration,
   getVideoCaptionDisplayText,
@@ -25,7 +27,41 @@ function clipName(plan: VideoEditPlan, sources: VideoEditInterchangeSource[], cl
 }
 
 function segmentDuration(segment: VideoEditPlan["segments"][number]): number {
-  return (segment.endSeconds - segment.startSeconds) / segment.speed;
+  return getSegmentOutputDuration(segment);
+}
+
+/**
+ * Plain-language notes about speed ramps and freeze frames for a plan. EDL and
+ * FCPXML cannot store a speed curve, so every export that cannot carry one
+ * writes these notes instead of dropping the change silently.
+ */
+export function getSpeedRampInterchangeNotes(plan: VideoEditPlan): string[] {
+  const notes: string[] = [];
+  plan.segments.forEach((segment, index) => {
+    if (segment.speedCurve) {
+      notes.push(
+        `Segment ${index + 1} has a speed ramp. FCPXML cannot carry speed curves and uses the ramped duration; EDL splits the ramp into cut events.`
+      );
+    }
+    if (segment.freezeFrame) {
+      notes.push(`Segment ${index + 1} is a freeze frame held for ${segment.freezeFrame.durationSeconds.toFixed(2)}s.`);
+    }
+  });
+  for (const track of getRenderableTracks(plan)) {
+    track.clips.forEach((clip, index) => {
+      if (clip.speedCurve) {
+        notes.push(`Track ${track.name} clip ${index + 1} has a speed ramp; FCPXML uses its ramped duration and EDL splits the ramp into cut events.`);
+      }
+      if (clip.freezeFrame) {
+        notes.push(`Track ${track.name} clip ${index + 1} is a freeze frame held for ${clip.freezeFrame.durationSeconds.toFixed(2)}s.`);
+      }
+    });
+  }
+  return notes;
+}
+
+function averageSpeed(sourceSeconds: number, outputSeconds: number): number {
+  return outputSeconds > 0 ? sourceSeconds / outputSeconds : 1;
 }
 
 function escapeXml(text: string): string {
@@ -55,27 +91,45 @@ export function formatTimecode(seconds: number, frameRate: number): string {
 
 /**
  * CMX 3600 EDL. Each segment becomes one event; a transition between two events
- * is written as the standard `D` (dissolve) line with a frame count.
+ * is written as the standard `D` (dissolve) line with a frame count. A speed
+ * ramp cannot be stored in an EDL, so it is split into one cut event per ramp
+ * piece with frame-accurate source and record times.
  */
 export function buildEdl(
   plan: VideoEditPlan,
   sources: VideoEditInterchangeSource[]
 ): string {
   const rate = Math.max(1, Math.round(plan.frameRate));
+  const snapToFrame = (seconds: number) => Math.max(0, Math.round(seconds * rate)) / rate;
   const lines: string[] = [
     `TITLE: ${plan.title.replace(/[\r\n]+/g, " ").slice(0, 60) || "Untitled sequence"}`,
     "FCM: NON-DROP FRAME",
     "",
   ];
 
-  const eventNumber = (index: number) => pad(index + 1, 3);
+  const eventNumber = (index: number) => pad(index, 3);
   const reel = (clipNumber: number) =>
     (clipFor(plan, sources, clipNumber)?.filename ?? `CLIP${clipNumber}`)
       .replace(/\.[^.]+$/, "")
       .replace(/[^A-Za-z0-9]/g, "")
       .toUpperCase()
       .slice(0, 8) || `CLIP${clipNumber}`;
+  const eventLine = (
+    eventNo: number,
+    reelName: string,
+    kind: "V" | "A",
+    sourceIn: number,
+    sourceOut: number,
+    recordIn: number,
+    recordOut: number
+  ) =>
+    `${eventNumber(eventNo)}  ${reelName.padEnd(8)} ${kind}     C        ` +
+    `${formatTimecode(sourceIn, plan.frameRate)} ` +
+    `${formatTimecode(sourceOut, plan.frameRate)} ` +
+    `${formatTimecode(recordIn, plan.frameRate)} ` +
+    `${formatTimecode(recordOut, plan.frameRate)}`;
 
+  let nextEvent = 1;
   plan.segments.forEach((segment, index) => {
     const recordStart = getVideoSegmentStartSeconds(plan, index);
     const duration = segmentDuration(segment);
@@ -84,32 +138,62 @@ export function buildEdl(
       index < plan.segments.length - 1
       ? Math.max(1, Math.round(plan.transitionDurationSeconds * rate))
       : 0;
-    lines.push(
-      `${eventNumber(index)}  ${reel(segment.clipNumber).padEnd(8)} V     C        ` +
-      `${formatTimecode(segment.startSeconds, plan.frameRate)} ` +
-      `${formatTimecode(segment.endSeconds, plan.frameRate)} ` +
-      `${formatTimecode(recordStart, plan.frameRate)} ` +
-      `${formatTimecode(recordStart + duration, plan.frameRate)}`
-    );
+    const segmentReel = reel(segment.clipNumber);
+    if (segment.speedCurve) {
+      const sourceSpan = segment.endSeconds - segment.startSeconds;
+      const pieces = getSpeedCurvePieces(segment.speedCurve, sourceSpan);
+      lines.push(`* NOTE: segment ${index + 1} has a speed ramp. EDL cannot carry a speed curve; split into ${pieces.length} cut events.`);
+      for (const piece of pieces) {
+        const sourceIn = snapToFrame(segment.startSeconds + piece.sourceStart);
+        const sourceOut = snapToFrame(segment.startSeconds + piece.sourceEnd);
+        const recordIn = snapToFrame(recordStart + piece.outputStart);
+        const recordOut = snapToFrame(recordStart + piece.outputStart + piece.outputDuration);
+        if (recordOut <= recordIn + 1e-9 || sourceOut <= sourceIn + 1e-9) continue;
+        lines.push(eventLine(nextEvent, segmentReel, "V", sourceIn, sourceOut, recordIn, recordOut));
+        nextEvent += 1;
+      }
+      if (transitionFrames > 0) {
+        lines.push(`D    ${pad(transitionFrames, 3)}`);
+      }
+      return;
+    }
+    if (segment.freezeFrame) {
+      lines.push(`* NOTE: event ${eventNumber(nextEvent)} is a freeze frame held for ${segment.freezeFrame.durationSeconds.toFixed(2)}s.`);
+    }
+    lines.push(eventLine(nextEvent, segmentReel, "V", segment.startSeconds, segment.endSeconds, recordStart, recordStart + duration));
+    nextEvent += 1;
     if (transitionFrames > 0) {
       lines.push(`D    ${pad(transitionFrames, 3)}`);
     }
   });
 
-  let eventIndex = plan.segments.length;
   for (const track of getRenderableTracks(plan)) {
     for (const clip of track.clips) {
       const recordStart = clip.timelineStartSeconds;
       const duration = getTrackClipDuration(clip);
+      const kind = track.kind === "audio" ? "A" as const : "V" as const;
+      const clipReel = reel(clip.clipNumber);
       lines.push(`* TRACK: ${track.name} (${track.kind})`);
-      lines.push(
-        `${pad(eventIndex + 1, 3)}  ${reel(clip.clipNumber).padEnd(8)} ${track.kind === "audio" ? "A" : "V"}     C        ` +
-        `${formatTimecode(clip.sourceStartSeconds, plan.frameRate)} ` +
-        `${formatTimecode(clip.sourceEndSeconds, plan.frameRate)} ` +
-        `${formatTimecode(recordStart, plan.frameRate)} ` +
-        `${formatTimecode(recordStart + duration, plan.frameRate)}`
-      );
-      eventIndex += 1;
+      if (clip.speedCurve) {
+        const sourceSpan = clip.sourceEndSeconds - clip.sourceStartSeconds;
+        const pieces = getSpeedCurvePieces(clip.speedCurve, sourceSpan);
+        lines.push(`* NOTE: this track clip has a speed ramp. EDL cannot carry a speed curve; split into ${pieces.length} cut events.`);
+        for (const piece of pieces) {
+          const sourceIn = snapToFrame(clip.sourceStartSeconds + piece.sourceStart);
+          const sourceOut = snapToFrame(clip.sourceStartSeconds + piece.sourceEnd);
+          const recordIn = snapToFrame(recordStart + piece.outputStart);
+          const recordOut = snapToFrame(recordStart + piece.outputStart + piece.outputDuration);
+          if (recordOut <= recordIn + 1e-9 || sourceOut <= sourceIn + 1e-9) continue;
+          lines.push(eventLine(nextEvent, clipReel, kind, sourceIn, sourceOut, recordIn, recordOut));
+          nextEvent += 1;
+        }
+        continue;
+      }
+      if (clip.freezeFrame) {
+        lines.push(`* NOTE: this track clip is a freeze frame held for ${clip.freezeFrame.durationSeconds.toFixed(2)}s.`);
+      }
+      lines.push(eventLine(nextEvent, clipReel, kind, clip.sourceStartSeconds, clip.sourceEndSeconds, recordStart, recordStart + duration));
+      nextEvent += 1;
     }
   }
 
@@ -174,17 +258,27 @@ export function buildFcpxml(
     );
   }
 
+  const exactFrameRate = getFramesPerSecond(plan.frameRate);
   const spine: string[] = [];
   plan.segments.forEach((segment, index) => {
     const offset = getVideoSegmentStartSeconds(plan, index);
     const duration = segmentDuration(segment);
+    const sourceDuration = segment.freezeFrame
+      ? 1 / exactFrameRate
+      : segment.endSeconds - segment.startSeconds;
+    const note = segment.speedCurve
+      ? `<note>Speed ramp: exported at the average speed (${averageSpeed(sourceDuration, duration).toFixed(3)}x). FCPXML cannot carry a speed curve.</note>`
+      : segment.freezeFrame
+        ? `<note>Freeze frame held for ${segment.freezeFrame.durationSeconds.toFixed(2)}s.</note>`
+        : "";
     spine.push(
       `        <clip offset="${rational(offset, plan.frameRate)}" name="${xml(clipName(plan, sources, segment.clipNumber))} ${index + 1}" ` +
       `duration="${rational(duration, plan.frameRate)}" start="${rational(segment.startSeconds, plan.frameRate)}" format="${formatId}">` +
       `<video ref="${assetIds.get(segment.clipNumber)}" offset="0s" ` +
-      `duration="${rational(duration * segment.speed, plan.frameRate)}" ` +
+      `duration="${rational(sourceDuration, plan.frameRate)}" ` +
       `start="${rational(segment.startSeconds, plan.frameRate)}"/>` +
       `<adjust-volume amount="${(segment.volume === 0 ? -60 : 20 * Math.log10(segment.volume)).toFixed(2)}dB"/>` +
+      note +
       `</clip>`
     );
   });
@@ -195,13 +289,22 @@ export function buildFcpxml(
       const offset = clip.timelineStartSeconds;
       const duration = getTrackClipDuration(clip);
       const assetId = assetIds.get(clip.clipNumber);
+      const clipSourceDuration = clip.freezeFrame
+        ? 1 / exactFrameRate
+        : clip.sourceEndSeconds - clip.sourceStartSeconds;
+      const clipNote = clip.speedCurve
+        ? `<note>Speed ramp: exported at the average speed (${averageSpeed(clipSourceDuration, duration).toFixed(3)}x). FCPXML cannot carry a speed curve.</note>`
+        : clip.freezeFrame
+          ? `<note>Freeze frame held for ${clip.freezeFrame.durationSeconds.toFixed(2)}s.</note>`
+          : "";
       spine.push(
         `        <clip offset="${rational(offset, plan.frameRate)}" name="${xml(clipName(plan, sources, clip.clipNumber))} track ${trackIndex + 1}.${clipIndex + 1}" ` +
         `duration="${rational(duration, plan.frameRate)}" start="${rational(clip.sourceStartSeconds, plan.frameRate)}" lane="${lane}" format="${formatId}">` +
         `<video ref="${assetId}" offset="0s" ` +
-        `duration="${rational(duration * clip.speed, plan.frameRate)}" ` +
+        `duration="${rational(clipSourceDuration, plan.frameRate)}" ` +
         `start="${rational(clip.sourceStartSeconds, plan.frameRate)}"/>` +
         `<adjust-volume amount="${(clip.volume === 0 ? -60 : 20 * Math.log10(clip.volume)).toFixed(2)}dB"/>` +
+        clipNote +
         `</clip>`
       );
     });
@@ -264,18 +367,39 @@ export function buildOtio(
       });
     }
     const source = clipFor(plan, sources, segment.clipNumber);
+    const segmentSourceSpan = segment.endSeconds - segment.startSeconds;
+    const segmentOutputSpan = segmentDuration(segment);
+    const segmentEffects: Record<string, unknown>[] = [];
+    if (segment.speedCurve) {
+      segmentEffects.push({
+        OTIO_SCHEMA: "LinearTimeWarp.1",
+        name: "Speed ramp (average)",
+        effect_name: "LinearTimeWarp",
+        time_scalar: averageSpeed(segmentSourceSpan, segmentOutputSpan),
+      });
+    } else if (segment.freezeFrame) {
+      segmentEffects.push({
+        OTIO_SCHEMA: "FreezeFrame.1",
+        name: "Freeze frame",
+        effect_name: "FreezeFrame",
+        metadata: { mzuka: { freezeFrame: segment.freezeFrame } },
+      });
+    } else if (segment.speed !== 1) {
+      segmentEffects.push({
+        OTIO_SCHEMA: "LinearTimeWarp.1",
+        name: "Speed",
+        effect_name: "LinearTimeWarp",
+        time_scalar: segment.speed,
+      });
+    }
     children.push({
       OTIO_SCHEMA: "Clip.1",
       name: `${clipName(plan, sources, segment.clipNumber)} ${index + 1}`,
-      source_range: range(segment.startSeconds, segment.endSeconds - segment.startSeconds),
-      effects: segment.speed !== 1
-        ? [{
-          OTIO_SCHEMA: "LinearTimeWarp.1",
-          name: "Speed",
-          effect_name: "LinearTimeWarp",
-          time_scalar: segment.speed,
-        }]
-        : [],
+      source_range: range(
+        segment.startSeconds,
+        segment.freezeFrame ? 1 / getFramesPerSecond(rate) : segmentSourceSpan
+      ),
+      effects: segmentEffects,
       media_reference: {
         OTIO_SCHEMA: "ExternalReference.1",
         name: source?.filename ?? `clip-${segment.clipNumber}.mp4`,
@@ -291,6 +415,8 @@ export function buildOtio(
           effect: segment.effect ?? null,
           motion: segment.motion ?? null,
           keyframes: segment.keyframes ?? null,
+          speedCurve: segment.speedCurve ?? null,
+          freezeFrame: segment.freezeFrame ?? null,
         },
       },
     });
@@ -319,18 +445,39 @@ export function buildOtio(
   for (const track of getRenderableTracks(plan)) {
     const trackChildren = track.clips.map((clip) => {
       const source = clipFor(plan, sources, clip.clipNumber);
+      const clipSourceSpan = clip.sourceEndSeconds - clip.sourceStartSeconds;
+      const clipOutputSpan = getTrackClipDuration(clip);
+      const clipEffects: Record<string, unknown>[] = [];
+      if (clip.speedCurve) {
+        clipEffects.push({
+          OTIO_SCHEMA: "LinearTimeWarp.1",
+          name: "Speed ramp (average)",
+          effect_name: "LinearTimeWarp",
+          time_scalar: averageSpeed(clipSourceSpan, clipOutputSpan),
+        });
+      } else if (clip.freezeFrame) {
+        clipEffects.push({
+          OTIO_SCHEMA: "FreezeFrame.1",
+          name: "Freeze frame",
+          effect_name: "FreezeFrame",
+          metadata: { mzuka: { freezeFrame: clip.freezeFrame } },
+        });
+      } else if (clip.speed !== 1) {
+        clipEffects.push({
+          OTIO_SCHEMA: "LinearTimeWarp.1",
+          name: "Speed",
+          effect_name: "LinearTimeWarp",
+          time_scalar: clip.speed,
+        });
+      }
       return {
         OTIO_SCHEMA: "Clip.1",
         name: `${clipName(plan, sources, clip.clipNumber)} ${track.name}`,
-        source_range: range(clip.sourceStartSeconds, clip.sourceEndSeconds - clip.sourceStartSeconds),
-        effects: clip.speed !== 1
-          ? [{
-            OTIO_SCHEMA: "LinearTimeWarp.1",
-            name: "Speed",
-            effect_name: "LinearTimeWarp",
-            time_scalar: clip.speed,
-          }]
-          : [],
+        source_range: range(
+          clip.sourceStartSeconds,
+          clip.freezeFrame ? 1 / getFramesPerSecond(rate) : clipSourceSpan
+        ),
+        effects: clipEffects,
         media_reference: {
           OTIO_SCHEMA: "ExternalReference.1",
           name: source?.filename ?? `clip-${clip.clipNumber}.mp4`,
@@ -350,6 +497,8 @@ export function buildOtio(
             grade: clip.grade ?? null,
             effect: clip.effect ?? null,
             motion: clip.motion ?? null,
+            speedCurve: clip.speedCurve ?? null,
+            freezeFrame: clip.freezeFrame ?? null,
           },
         },
       };
@@ -493,7 +642,7 @@ export function buildXmeml(
 
   const clipItems: string[] = [];
   plan.segments.forEach((segment, index) => {
-    const duration = frames((segment.endSeconds - segment.startSeconds) / segment.speed);
+    const duration = frames(getSegmentOutputDuration(segment));
     const source = clipFor(plan, sources, segment.clipNumber);
     const itemId = `clipitem-${index + 1}`;
     const fileId = `file-${segment.clipNumber}`;
@@ -624,6 +773,47 @@ export function edlSegmentsToPlanSegments(
       hardCutAfter: false,
     };
   });
+}
+
+/**
+ * A minimal AAF-style XML export. AAF is a binary compound document in its
+ * full form and needs the AAF SDK to write; this export is a well-formed XML
+ * sidecar that carries the same timeline data so a receiving tool can import
+ * the cut list without a proprietary writer. It is not a byte-identical AAF.
+ */
+export function buildAafXml(
+  plan: VideoEditPlan,
+  sources: VideoEditInterchangeSource[],
+  options: { width?: number; height?: number } = {}
+): string {
+  const width = options.width ?? 1920;
+  const height = options.height ?? 1080;
+  const rate = Math.max(1, Math.round(plan.frameRate));
+  const frames = (seconds: number) => Math.max(0, Math.round(seconds * rate));
+  const clipitems = plan.segments.map((segment, index) => {
+    const source = sources.find((item) => item.clipNumber === segment.clipNumber);
+    const start = frames(getVideoSegmentStartSeconds(plan, index));
+    const duration = frames(getSegmentOutputDuration(segment));
+    return [
+      `      <CompositionMob slot="${index + 1}">`,
+      `        <Name>${escapeXml(clipName(plan, sources, segment.clipNumber))}</Name>`,
+      `        <StartTime>${start}</StartTime>`,
+      `        <Length>${duration}</Length>`,
+      `        <SourceIn>${frames(segment.startSeconds)}</SourceIn>`,
+      `        <SourceOut>${frames(segment.endSeconds)}</SourceOut>`,
+      `        <MediaFile>${escapeXml(source?.filename ?? `clip-${segment.clipNumber}.mp4`)}</MediaFile>`,
+      `      </CompositionMob>`,
+    ].join("\n");
+  });
+  return [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<AAF version="1.0" width="${width}" height="${height}" frameRate="${rate}">`,
+    `  <Sequence name="${escapeXml(plan.title)}">`,
+    ...clipitems,
+    `  </Sequence>`,
+    `</AAF>`,
+    "",
+  ].join("\n");
 }
 
 export function parseEdl(edlText: string, frameRate = 30): ParsedEdlSegment[] {

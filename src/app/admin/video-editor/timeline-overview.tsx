@@ -4,6 +4,7 @@ import { useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent
 import {
   getFramesPerSecond,
   getMinimumSegmentDuration,
+  getSegmentOutputDuration,
   getVideoEditDuration,
   snapVideoLayerTimelineStart,
   snapSecondsToFrame,
@@ -15,6 +16,8 @@ interface TimelineOverviewProps {
   id?: string;
   editable?: boolean;
   sourceDurations?: number[];
+  /** Compact camera-profile label by profile id, shown on each clip. */
+  profileLabels?: Record<string, string>;
   onReorder?: (from: number, to: number) => void;
   onTrim?: (index: number, startSeconds: number, endSeconds: number) => void;
   onSplitAtPlayhead?: (timeSeconds: number) => void;
@@ -23,6 +26,8 @@ interface TimelineOverviewProps {
   onRenameMarker?: (index: number, label: string) => void;
   onRemoveMarker?: (index: number) => void;
   onSeek?: (seconds: number) => void;
+  /** Open client review comments, drawn as markers at their timecodes. */
+  reviewComments?: Array<{ id: string; timeSeconds: number | null; body: string; authorName: string; resolved: boolean }>;
 }
 
 interface TrimPreview {
@@ -61,6 +66,7 @@ export function TimelineOverview({
   id,
   editable = false,
   sourceDurations = [],
+  profileLabels = {},
   onReorder,
   onTrim,
   onSplitAtPlayhead,
@@ -69,6 +75,7 @@ export function TimelineOverview({
   onRenameMarker,
   onRemoveMarker,
   onSeek,
+  reviewComments = [],
 }: TimelineOverviewProps) {
   const [trimPreview, setTrimPreview] = useState<TrimPreview | null>(null);
   const [videoLayerMovePreview, setVideoLayerMovePreview] = useState<VideoLayerMovePreview | null>(null);
@@ -83,9 +90,9 @@ export function TimelineOverview({
       : segment
   );
   const clips = segments.map((segment, index) => {
-    const clipDuration = Math.max(0.1, (segment.endSeconds - segment.startSeconds) / segment.speed);
+    const clipDuration = Math.max(0.1, getSegmentOutputDuration(segment));
     const start = segments.slice(0, index).reduce((total, previous) => {
-      const previousDuration = (previous.endSeconds - previous.startSeconds) / previous.speed;
+      const previousDuration = getSegmentOutputDuration(previous);
       const overlap = plan.transition !== "cut" && !previous.hardCutAfter
         ? plan.transitionDurationSeconds
         : 0;
@@ -109,6 +116,27 @@ export function TimelineOverview({
       }}
     >
       ◆
+    </button>
+  ));
+
+  const openReviewComments = reviewComments.filter(
+    (comment) => !comment.resolved && comment.timeSeconds !== null
+  );
+  const reviewCommentPins = openReviewComments.map((comment) => (
+    <button
+      key={comment.id}
+      type="button"
+      aria-label={`Seek to client comment at ${formatTimecode(comment.timeSeconds as number, plan.frameRate)}`}
+      title={`Client comment from ${comment.authorName}: ${comment.body}`}
+      className="absolute bottom-0 z-10 -translate-x-1/2 px-0.5 text-[10px] leading-none text-rose-400 hover:text-white"
+      style={{ left: `${Math.min(100, ((comment.timeSeconds as number) / duration) * 100)}%` }}
+      onClick={(event) => {
+        event.stopPropagation();
+        setPlayheadSeconds(comment.timeSeconds as number);
+        onSeek?.(comment.timeSeconds as number);
+      }}
+    >
+      ●
     </button>
   ));
 
@@ -137,8 +165,10 @@ export function TimelineOverview({
     if (!trimPreview || trimPreview.pointerId !== event.pointerId) return;
     const segment = plan.segments[trimPreview.index];
     if (!segment) return;
+    const segmentOutput = Math.max(0.001, getSegmentOutputDuration(segment));
+    const sourceSecondsPerOutput = (segment.endSeconds - segment.startSeconds) / segmentOutput;
     const delta = snapSecondsToFrame(
-      ((event.clientX - trimPreview.startX) / trimPreview.trackWidth) * duration * segment.speed,
+      ((event.clientX - trimPreview.startX) / trimPreview.trackWidth) * duration * sourceSecondsPerOutput,
       plan.frameRate
     );
     const sourceDuration = sourceDurations[segment.clipNumber - 1] ?? trimPreview.initialEnd;
@@ -243,7 +273,10 @@ export function TimelineOverview({
     }
   };
 
-  const clipBars = clips.map(({ start, duration: clipDuration, segment, index }) => (
+  const clipBars = clips.map(({ start, duration: clipDuration, segment, index }) => {
+    const effectiveProfileId = segment.cameraProfileId ?? plan.cameraProfileId;
+    const profileLabel = effectiveProfileId ? profileLabels[effectiveProfileId] ?? effectiveProfileId : undefined;
+    return (
     <div
       key={`${index}-${segment.clipNumber}`}
       draggable={editable && !trimPreview}
@@ -259,7 +292,7 @@ export function TimelineOverview({
         if (editable) event.preventDefault();
       }}
       onDrop={(event) => handleDrop(event, index)}
-      title={`Clip ${segment.clipNumber} · ${formatTimecode(segment.startSeconds, plan.frameRate)}–${formatTimecode(segment.endSeconds, plan.frameRate)}`}
+      title={`Clip ${segment.clipNumber} · ${formatTimecode(segment.startSeconds, plan.frameRate)}–${formatTimecode(segment.endSeconds, plan.frameRate)}${profileLabel ? ` · ${profileLabel}` : ""}${segment.cameraProfileId ? " (clip override)" : ""}`}
       className="absolute inset-y-1 overflow-hidden rounded-sm border border-sky-400/40 bg-sky-800/80 text-left text-[11px] font-medium text-sky-50 shadow-sm"
       style={{
         left: `${(start / duration) * 100}%`,
@@ -280,11 +313,25 @@ export function TimelineOverview({
           />
         )}
         <div className="min-w-0 flex-1 truncate">
-          <span className="block truncate">V1 · Clip {segment.clipNumber}</span>
+          <span className="block truncate">
+            V1 · Clip {segment.clipNumber}
+            {segment.speedCurve && (
+              <span className="ml-1 rounded bg-amber-400/90 px-1 text-[9px] font-semibold text-zinc-950" title="Speed ramp">RAMP</span>
+            )}
+            {segment.freezeFrame && (
+              <span className="ml-1 rounded bg-cyan-300/90 px-1 text-[9px] font-semibold text-zinc-950" title={`Freeze frame ${segment.freezeFrame.durationSeconds.toFixed(1)}s`}>FREEZE</span>
+            )}
+          </span>
           <span className="block truncate text-[10px] text-sky-100/70">
             {formatTimecode(segment.startSeconds, plan.frameRate)}–{formatTimecode(segment.endSeconds, plan.frameRate)}
+            {"(output "}{getSegmentOutputDuration(segment).toFixed(2)}s{")"}
           </span>
         </div>
+        {profileLabel && (
+          <span className="max-w-[45%] shrink-0 truncate rounded bg-sky-950/80 px-1 py-0.5 text-[9px] font-normal text-sky-200" title={`Camera profile: ${profileLabel}`}>
+            {profileLabel}
+          </span>
+        )}
         {editable && (
           <button
             type="button"
@@ -299,7 +346,8 @@ export function TimelineOverview({
         )}
       </div>
     </div>
-  ));
+  );
+  });
 
   const overlayBars = plan.overlays.map((overlay, index) => (
     <div
@@ -431,7 +479,7 @@ export function TimelineOverview({
                   </span>
                 ))}
               </div>
-              <div className="absolute inset-x-0 bottom-0 h-3">{markerPins}</div>
+              <div className="absolute inset-x-0 bottom-0 h-3">{markerPins}{reviewCommentPins}</div>
             </div>
           </div>
 

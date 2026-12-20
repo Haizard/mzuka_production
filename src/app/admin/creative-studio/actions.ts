@@ -12,6 +12,7 @@ import { createR2MultipartUpload, signR2MultipartUploadPart, completeR2Multipart
 import { createS3MultipartUpload, signS3MultipartUploadPart, completeS3MultipartUpload, abortS3MultipartUpload, validateMediaFile, isS3StorageConfigured } from "@/lib/s3";
 import { isR2StorageConfigured } from "@/lib/r2";
 import { buildLongFormSectionRanges } from "@/lib/creative-studio-workflows";
+import { SOCIAL_VIDEO_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 
 const LongFormInput = z.object({
   galleryId: z.string().cuid(), sourceAssetId: z.string().cuid(), title: z.string().trim().min(2).max(120),
@@ -273,6 +274,7 @@ export async function createSocialCampaignAction(input: unknown) {
     const creativeModel = process.env.GEMINI_SOCIAL_CREATIVE_MODEL_ID?.trim() || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
     const raw = await generateGeminiText(
       [
+        SOCIAL_VIDEO_PRODUCTION_SKILL,
         "You are a senior commercial director, social-video producer, and brand-safety editor.",
         "Return only JSON matching the requested fields. Do not invent product capabilities, statistics, endorsements, discounts, guarantees, or customer results; use only claims explicitly present in the brief. If proof is missing, keep the copy descriptive and avoid the claim.",
         "Create a cohesive, production-ready shot plan. Give each shot one clear visual action, camera movement, lighting and composition direction. Keep the main subject and visual style consistent between shots. Do not ask the video model to render text, logos, captions, or UI copy into the footage; onScreenText is a separate overlay instruction.",

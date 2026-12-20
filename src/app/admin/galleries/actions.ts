@@ -1,6 +1,8 @@
 "use server";
 
 import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
 import { requireApprovedUser } from "@/lib/auth";
 import { requireAdminAccess, canManageGalleries, canUploadToGalleries } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
@@ -30,6 +32,7 @@ import {
   getVideoEditStorageProvider,
   localMediaExists,
 } from "@/lib/video-editor-storage";
+import { deleteProxyObjectsForAsset } from "@/lib/video-proxy-jobs";
 
 async function requireGalleriesUpload() {
   const user = await requireAdminAccess("/admin/galleries");
@@ -107,7 +110,8 @@ export async function uploadMediaAssetAction(
   mediaKind: "PHOTO" | "VIDEO",
   width?: number,
   height?: number,
-  sizeBytes?: number
+  sizeBytes?: number,
+  contentHash?: string
 ) {
   try {
     const user = await requireGalleriesUpload();
@@ -125,6 +129,15 @@ export async function uploadMediaAssetAction(
       return { success: false, error: "File type does not match the selected media kind" };
     }
 
+    let duplicateWarning: { id: string; filename: string } | null = null;
+    if (contentHash) {
+      const dup = await prisma.mediaAsset.findFirst({
+        where: { galleryId, contentHash },
+        select: { id: true, filename: true },
+      });
+      if (dup) duplicateWarning = dup;
+    }
+
     if (mediaKind === "VIDEO" && getVideoEditStorageProvider() === "LOCAL") {
       const originalKey = createLocalMediaKey("uploads", `${randomUUID()}.source`);
       const mediaAsset = await prisma.mediaAsset.create({
@@ -138,6 +151,7 @@ export async function uploadMediaAssetAction(
           width,
           height,
           sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+          contentHash: contentHash ?? null,
           releaseStatus: "DRAFT",
           uploadedByStaffId: user.id,
         },
@@ -157,6 +171,7 @@ export async function uploadMediaAssetAction(
         success: true,
         mediaAsset,
         uploadUrl: `/api/admin/video-editor/uploads/${mediaAsset.id}`,
+        duplicateWarning,
       };
     }
 
@@ -179,6 +194,7 @@ export async function uploadMediaAssetAction(
         width,
         height,
         sizeBytes: sizeBytes !== undefined ? BigInt(sizeBytes) : null,
+        contentHash: contentHash ?? null,
         releaseStatus: "DRAFT",
         uploadedByStaffId: user.id,
       },
@@ -198,6 +214,7 @@ export async function uploadMediaAssetAction(
       success: true,
       mediaAsset,
       uploadUrl: uploadResult.uploadUrl,
+      duplicateWarning,
     };
   } catch (error) {
     console.error("Failed to upload media asset:", error);
@@ -550,6 +567,7 @@ export async function cleanupOrphanedAssetsAction(galleryId: string) {
     }
 
     if (orphaned.length > 0) {
+      for (const assetId of orphaned) await deleteProxyObjectsForAsset(assetId).catch(() => undefined);
       await prisma.mediaAsset.deleteMany({
         where: { id: { in: orphaned } },
       });
@@ -689,4 +707,26 @@ export async function getAdminGalleries() {
     console.error("Failed to fetch galleries:", error);
     return { success: false, error: "Failed to load galleries", galleries: [] };
   }
+}
+
+const RevisionUpdateSchema = z.object({
+  requestId: z.string().cuid(),
+  status: z.enum(["OPEN", "IN_PROGRESS", "RESOLVED", "CANCELLED"]),
+  staffResponse: z.string().trim().max(2000).optional(),
+});
+
+export async function updateGalleryRevisionRequestAction(formData: FormData) {
+  const staff = await requireAdminAccess("/admin/galleries");
+  const parsed = RevisionUpdateSchema.safeParse({
+    requestId: String(formData.get("requestId") ?? ""),
+    status: String(formData.get("status") ?? ""),
+    staffResponse: String(formData.get("staffResponse") ?? "") || undefined,
+  });
+  if (!parsed.success) throw new Error("Choose a valid revision status and response.");
+  const request = await prisma.galleryRevisionRequest.findUnique({ where: { id: parsed.data.requestId }, select: { id: true, galleryId: true } });
+  if (!request) throw new Error("Revision request not found.");
+  await prisma.galleryRevisionRequest.update({ where: { id: request.id }, data: { status: parsed.data.status, staffResponse: parsed.data.staffResponse ?? null, resolvedAt: parsed.data.status === "RESOLVED" ? new Date() : null } });
+  await prisma.auditLog.create({ data: { actorId: staff.id, action: "MEDIA_RELEASED", entity: "GalleryRevisionRequest", entityId: request.id, metadata: { status: parsed.data.status } } });
+  revalidatePath(`/admin/galleries/${request.galleryId}`);
+  revalidatePath(`/client/galleries/${request.galleryId}`);
 }

@@ -5,14 +5,15 @@ import {
   snapSecondsToFrame,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { getOutputTimeForSourceTime } from "@/lib/video-edit-speed";
 
 export const VIDEO_TRANSCRIPTION_MODELS = ["tiny", "base", "small"] as const;
 export const VideoTranscriptionModelSchema = z.enum(VIDEO_TRANSCRIPTION_MODELS);
 export type VideoTranscriptionModel = (typeof VIDEO_TRANSCRIPTION_MODELS)[number];
 
 export const VideoTranscriptSchema = z.object({
-  engine: z.literal("WHISPER"),
-  model: VideoTranscriptionModelSchema,
+  engine: z.enum(["WHISPER", "ELEVENLABS"]),
+  model: z.union([VideoTranscriptionModelSchema, z.literal("scribe_v2"), z.literal("scribe_v3")]),
   clips: z.array(z.object({
     clipNumber: z.number().int().min(1).max(5),
     language: z.string().trim().min(1).max(32),
@@ -21,6 +22,7 @@ export const VideoTranscriptSchema = z.object({
       endSeconds: z.number().finite().positive(),
       text: z.string().trim().min(1).max(100),
       confidence: z.number().finite().min(0).max(1).optional(),
+      speaker_id: z.string().trim().min(1).max(80).optional(),
     }).strict().refine((word) => word.endSeconds > word.startSeconds, "Word end must follow its start."))
       .max(50_000),
   }).strict()).min(1).max(5),
@@ -34,6 +36,49 @@ export type VideoSpeechBoundaryIssue = {
   timelineSeconds: number;
   word: string;
 };
+
+export type VideoTranscriptReviewSuggestion = {
+  clipNumber: number;
+  startSeconds: number;
+  endSeconds: number;
+  kind: "FILLER" | "SILENCE" | "SPEAKER" | "VOICE";
+  text: string;
+};
+
+export type VideoSpeakerVoiceSuggestion = VideoTranscriptReviewSuggestion & {
+  speaker?: string;
+  cleanup: "NOISE_REDUCTION" | "LEVELING" | "SPEAKER_REVIEW";
+};
+
+export function findSpeakerAndVoiceSuggestions(transcript: VideoTranscript): VideoSpeakerVoiceSuggestion[] {
+  const suggestions: VideoSpeakerVoiceSuggestion[] = [];
+  for (const clip of transcript.clips) {
+    const speakerCounts = new Map<string, number>();
+    for (const word of clip.words) {
+      const speaker = (word as typeof word & { speaker?: string; speaker_id?: string }).speaker
+        ?? (word as typeof word & { speaker_id?: string }).speaker_id;
+      if (speaker) speakerCounts.set(speaker, (speakerCounts.get(speaker) ?? 0) + 1);
+    }
+    const dominant = [...speakerCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (speakerCounts.size > 1) suggestions.push({ kind: "SPEAKER", clipNumber: clip.clipNumber, startSeconds: clip.words[0]?.startSeconds ?? 0, endSeconds: clip.words.at(-1)?.endSeconds ?? 0, text: `${speakerCounts.size} speakers detected; review speaker labels`, speaker: dominant, cleanup: "SPEAKER_REVIEW" });
+    if (clip.words.length > 0) suggestions.push({ kind: "VOICE", clipNumber: clip.clipNumber, startSeconds: clip.words[0].startSeconds, endSeconds: clip.words.at(-1)?.endSeconds ?? clip.words[0].endSeconds, text: "Normalize dialogue level and reduce steady background noise", cleanup: "LEVELING" });
+  }
+  return suggestions;
+}
+
+export function findTranscriptReviewSuggestions(transcript: VideoTranscript): VideoTranscriptReviewSuggestion[] {
+  const fillerWords = new Set(["um", "uh", "erm", "er", "like", "youknow"]);
+  const suggestions: VideoTranscriptReviewSuggestion[] = [];
+  for (const clip of transcript.clips) {
+    for (const [index, word] of clip.words.entries()) {
+      const normalized = word.text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+      if (fillerWords.has(normalized)) suggestions.push({ clipNumber: clip.clipNumber, startSeconds: word.startSeconds, endSeconds: word.endSeconds, kind: "FILLER", text: word.text });
+      const next = clip.words[index + 1];
+      if (next && next.startSeconds - word.endSeconds >= 1.5) suggestions.push({ clipNumber: clip.clipNumber, startSeconds: word.endSeconds, endSeconds: next.startSeconds, kind: "SILENCE", text: `${(next.startSeconds - word.endSeconds).toFixed(1)}s gap` });
+    }
+  }
+  return suggestions.slice(0, 500);
+}
 
 export function buildPlannerTranscriptContext(
   transcript: VideoTranscript,
@@ -97,7 +142,7 @@ export function findSpeechBoundaryIssues(
         && boundary.sourceSeconds < candidate.endSeconds - 0.08
       );
       if (!word) continue;
-      const sequenceSeconds = timelineStart + (boundary.sourceSeconds - segment.startSeconds) / segment.speed;
+      const sequenceSeconds = timelineStart + getOutputTimeForSourceTime(segment, boundary.sourceSeconds - segment.startSeconds);
       if (plan.exportRange && (
         sequenceSeconds < plan.exportRange.startSeconds
         || sequenceSeconds > plan.exportRange.endSeconds
@@ -167,8 +212,8 @@ export function buildWhisperCaptionCues(
       .filter((word) => word.startSeconds >= segment.startSeconds && word.endSeconds <= segment.endSeconds)
       .map((word) => ({
         ...word,
-        timelineStart: timelineStart + (word.startSeconds - segment.startSeconds) / segment.speed,
-        timelineEnd: timelineStart + (word.endSeconds - segment.startSeconds) / segment.speed,
+        timelineStart: timelineStart + getOutputTimeForSourceTime(segment, word.startSeconds - segment.startSeconds),
+        timelineEnd: timelineStart + getOutputTimeForSourceTime(segment, word.endSeconds - segment.startSeconds),
       }));
 
     let group: typeof mappedWords = [];

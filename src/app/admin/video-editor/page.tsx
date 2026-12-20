@@ -28,8 +28,10 @@ import {
   createVideoGenerationJobAction,
   createVideoEditBatchAction,
   createVideoEditJobAction,
+  createVideoEditorPresetAction,
   createVideoEditRevisionAction,
   controlVideoEditJobAction,
+  deleteVideoEditorPresetAction,
   getVideoEditJobAction,
   getVideoEditWorkspaceAction,
   uploadVideoDirectAction,
@@ -38,6 +40,14 @@ import {
   saveVideoEditPlanDraftAction,
   submitVideoEditPlanAction,
   translateVideoCaptionsAction,
+  matchVideoEditorCamerasAction,
+  saveVideoEditPlanVersionAction,
+  deleteVideoEditPlanVersionAction,
+  saveVideoEditCloudSnapshotAction,
+  loadVideoEditCloudSnapshotAction,
+  applyObjectRemovalAction,
+  publishVideoEditJobAction,
+  cloneVideoEditVoiceAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -53,14 +63,44 @@ import {
   type VideoEditorPanelId,
 } from "@/lib/video-editor-workspaces";
 import { AudioMixer } from "./audio-mixer";
+import { AdvancedAiPanel } from "./advanced-ai-panel";
 import { ColorGrading } from "./color-grading";
 import { LoudnessMeter } from "./loudness-meter";
 import { SourceStoryboard } from "./source-storyboard";
 import { searchVideoAnalysis, summarizeVideoCoverage } from "@/lib/video-analysis-tools";
 import { buildVideoStoryDeliverablePrompt, VIDEO_STORY_DELIVERABLES } from "@/lib/video-story-deliverables";
 import { applyVideoStylePreset, VIDEO_STYLE_PRESETS, type VideoStylePresetId } from "@/lib/video-style-presets";
+import { applyCameraProfileToPlan, BUILT_IN_CAMERA_PROFILES, clampGradeToProfileLimits, getCameraProfile, getCameraProfileGradeBounds, type CameraProfile } from "@/lib/camera-profiles";
+import { CameraProfileManager } from "./camera-profile-manager";
 import { VideoScopes } from "./video-scopes";
+import { RenderedScopes } from "./rendered-scopes";
 import { TimelineOverview } from "./timeline-overview";
+import { SpeedRampEditor } from "./speed-ramp-editor";
+import { BrandKitPanel } from "./brand-kit-panel";
+import { MulticamSyncPanel } from "./multicam-sync-panel";
+import { ReviewLinksPanel, type ReviewCommentMarker } from "./review-links-panel";
+import QueueHealthBanner from "./queue-health-banner";
+import { ExportPresetsPanel } from "./export-presets-panel";
+import { ProductionToolsPanel } from "./production-tools-panel";
+import { TranscriptPanel } from "./transcript-panel";
+import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
+import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
+import { applySyncOffsets } from "@/lib/video-edit-sync";
+import { savePlanRecovery, loadPlanRecovery, clearPlanRecovery } from "@/lib/video-edit-recovery";
+import { buildPublishRequest } from "@/lib/video-edit-publish";
+import { createVersion, branchFromVersion, type PlanVersion } from "@/lib/video-edit-versions";
+import { buildLivePreviewFilters, buildLivePreviewCssFilter } from "@/lib/video-edit-live-preview";
+import { deserializeProject } from "@/lib/video-edit-cloud-sync";
+import { getRenderFailures } from "@/lib/video-edit-telemetry";
+import {
+  KEEP_AUDIO_NATURAL_BELOW_SPEED,
+  getEffectiveSpeedAtSourceTime,
+  getMinimumSpeed,
+  getOutputTimeForSourceTime,
+  getSegmentOutputDuration,
+  type VideoEditFreezeFrame,
+  type VideoEditSpeedCurve,
+} from "@/lib/video-edit-speed";
 import {
   NEUTRAL_VIDEO_EDIT_GRADE,
   NEUTRAL_VIDEO_EDIT_MOTION,
@@ -72,6 +112,7 @@ import {
   formatCaptions,
   getFramesPerSecond,
   getMinimumSegmentDuration,
+  getTrackClipDuration,
   getVideoEditDuration,
   getVideoEditOutputSize,
   getVideoSegmentStartSeconds,
@@ -91,6 +132,8 @@ import {
   type VideoEditGrade,
   type VideoEditMotion,
   type VideoEditMotionKeyframe,
+  type VideoEditPlan,
+  type VideoEditPlanSnapshot,
   type VideoEditTransition,
 } from "@/lib/video-edit-plan";
 import {
@@ -107,8 +150,9 @@ import {
 } from "@/lib/video-edit-multitrack";
 import { parseTimelineFile } from "@/lib/video-edit-import";
 import type { VideoEditQualityReport } from "@/lib/video-edit-quality";
-import { buildWhisperCaptionCues, findSpeechBoundaryIssues, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
+import { buildWhisperCaptionCues, findSpeechBoundaryIssues, findTranscriptReviewSuggestions, repairSpeechBoundaries, type VideoTranscript } from "@/lib/video-transcript";
 import {
+  buildAafXml,
   buildEdl,
   buildFcpxml,
   buildOtio,
@@ -124,6 +168,7 @@ interface VideoOption {
   id: string;
   filename: string;
   sizeBytes: string | null;
+  proxyStatus: string | null;
 }
 
 interface VideoGallery {
@@ -164,6 +209,41 @@ interface VideoEditWorkspace {
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
   generatedShots: VideoGenerationJobSummary[];
+  presets: VideoEditorPresetSummary[];
+  cameraProfiles: CameraProfile[];
+  cameraProfileStorageAvailable: boolean;
+  brandKits?: BrandKitSummary[];
+}
+
+interface BrandKitSummary {
+  id: string;
+  name: string;
+  version: number;
+  clientId: string | null;
+  lockedFields: string[];
+  tokens: { primary: string; secondary: string; accent: string; background: string; text: string; headingFontId?: string; bodyFontId?: string };
+  assets: Array<{ id: string; kind: string; name: string; mimeType: string; storageProvider: "LOCAL" | "R2" | "S3"; storageKey: string; meta: Record<string, unknown> }>;
+}
+
+interface VideoEditorPresetSummary {
+  id: string;
+  name: string;
+  settings: {
+    stylePreset?: VideoStylePresetId;
+    aspectRatio: EditPlan["aspectRatio"];
+    quality: EditPlan["quality"];
+    framing?: EditPlan["framing"];
+    style?: EditPlan["style"];
+    audio?: EditPlan["audio"];
+    captionStyle?: VideoEditCaptionStyle | null;
+    branding?: { overlays: Array<Record<string, unknown>> };
+  };
+  scope?: "private" | "studio";
+  clientId?: string | null;
+  brandKitId?: string | null;
+  version?: number;
+  createdById?: string;
+  updatedAt: string;
 }
 
 type EditTrackClip = {
@@ -172,13 +252,18 @@ type EditTrackClip = {
   sourceEndSeconds: number;
   timelineStartSeconds: number;
   speed: number;
+  speedCurve?: VideoEditSpeedCurve;
+  freezeFrame?: VideoEditFreezeFrame;
+  keepAudioNatural?: boolean;
   volume: number;
   pan?: number;
   muted?: boolean;
   grade?: VideoEditGrade;
   effect?: VideoEditEffect;
   effectIntensity?: number;
+  cameraProfileId?: string;
   motion?: VideoEditMotion;
+  lensCorrection?: { k1: number; k2: number; k3?: number; aspect?: number; chromatic?: number };
 };
 
 type EditTrack = {
@@ -227,6 +312,7 @@ interface EditPlan {
   aspectRatio: "16:9" | "9:16" | "1:1";
   frameRate: 23.976 | 24 | 25 | 29.97 | 30 | 50 | 59.94 | 60;
   quality: "preview" | "high" | "4k";
+  renderSource?: "proxy" | "original";
   framing: "fit" | "fill";
   style: "natural" | "warm" | "cinematic";
   audio: "original" | "mute" | "music" | "mix";
@@ -234,6 +320,8 @@ interface EditPlan {
   transition: VideoEditTransition;
   transitionDurationSeconds: number;
   codec?: VideoEditCodec;
+  cameraProfileId?: string;
+  cameraProfileSnapshots?: VideoEditPlanSnapshot[];
   exportRange?: { startSeconds: number; endSeconds: number };
   masterVolume?: number;
   normalizeLoudness?: boolean;
@@ -245,23 +333,41 @@ interface EditPlan {
   }>;
   captionStyle?: VideoEditCaptionStyle;
   audioChain?: {
+    gainTrimDb?: number;
     highpassHz?: number;
     lowpassHz?: number;
+    humHz?: "50" | "60" | "none";
     eq?: Array<{ frequency: number; gain: number; width?: number }>;
     compressor?: boolean;
     limiter?: boolean;
+    deEsser?: boolean | { frequencyHz: number; thresholdDb: number };
     denoise?: boolean;
+    denoiseStrength?: number;
+    voiceIsolation?: { mode: "off" | "arnndn" | "cloud"; strength: number; model?: "bd" | "mp" | "slr" };
+    deReverb?: { strength: number };
+    noisePrint?: { assetKey: string; reductionDb: number; noiseFloorDb?: number };
+    loudnessTarget?: { lufs: number; truePeakDb: number; lra: number };
   };
   duckMusic?: boolean;
   duckAmountDb?: number;
+  brandKitId?: string;
+  brandKitVersion?: number;
+  brandKitSnapshot?: BrandKitSnapshot;
+  images?: Array<{ assetKey: string; x: number; y: number; widthRatio: number; opacity: number; startSeconds?: number; endSeconds?: number }>;
   segments: Array<{
     clipNumber: number;
     startSeconds: number;
     endSeconds: number;
     speed: number;
+    speedCurve?: VideoEditSpeedCurve;
+    freezeFrame?: VideoEditFreezeFrame;
+    keepAudioNatural?: boolean;
+    stabilize?: { mode: "none" | "standard" | "strong"; cropMode: "crop" | "pad" | "none" };
+    lensCorrection?: { k1: number; k2: number; k3?: number; aspect?: number; chromatic?: number };
     volume: number;
     hardCutAfter: boolean;
     grade?: VideoEditGrade;
+    cameraProfileId?: string;
     effect?: VideoEditEffect;
     motion?: VideoEditMotion;
     keyframes?: VideoEditMotionKeyframe[];
@@ -290,7 +396,7 @@ interface EditPlan {
     startSeconds: number;
     endSeconds: number;
     position: "top" | "center" | "bottom";
-    fontFamily?: "sans" | "serif" | "mono";
+    fontFamily?: string;
     fontSizeRatio?: number;
     fontWeight?: 400 | 600 | 700 | 900;
     color?: string;
@@ -369,6 +475,11 @@ interface VideoEditJobDetail {
   } | null;
   transcript?: VideoTranscript | null;
   qualityReport?: VideoEditQualityReport | null;
+  matchReport?: unknown;
+  planVersions?: unknown;
+  cloudSync?: unknown;
+  runReport?: unknown;
+  voiceCloneUrl?: string | null;
   sourceDurations: number[] | null;
   sourceAssetIds: string[] | null;
   hasMusicTrack: boolean;
@@ -483,6 +594,7 @@ export default function AdminVideoEditorPage() {
   const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [sourceSearch, setSourceSearch] = useState("");
+  const [transcriptSearch, setTranscriptSearch] = useState("");
   const [sourceSeekTarget, setSourceSeekTarget] = useState<number | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
   const aiProvider = "GEMINI" as const;
@@ -495,6 +607,11 @@ export default function AdminVideoEditorPage() {
   const [generationPrompt, setGenerationPrompt] = useState("");
   const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
+  const [cameraProfileId, setCameraProfileId] = useState<string>(BUILT_IN_CAMERA_PROFILES[0]!.id);
+  const [presetName, setPresetName] = useState("");
+  const [presetScope, setPresetScope] = useState<"private" | "studio">("private");
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+  const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [generationDuration, setGenerationDuration] = useState(6);
   const [generationAspectRatio, setGenerationAspectRatio] = useState<"16:9" | "9:16">("16:9");
   const [generationResolution, setGenerationResolution] = useState<"720p" | "1080p" | "4k">("4k");
@@ -502,8 +619,15 @@ export default function AdminVideoEditorPage() {
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
+  const [reviewComments, setReviewComments] = useState<ReviewCommentMarker[]>([]);
+  const [matchReferenceClip, setMatchReferenceClip] = useState(1);
+  const [matchTargetClips, setMatchTargetClips] = useState<number[]>([2]);
+  const [matchStrength, setMatchStrength] = useState(1);
+  const [matchBusy, setMatchBusy] = useState(false);
+  const [matchNotice, setMatchNotice] = useState<string | null>(null);
   const [editedPlan, setEditedPlan] = useState<EditPlan | null>(null);
   const [planCheckpoints, setPlanCheckpoints] = useState<PlanCheckpoint[]>([]);
+  const [planVersions, setPlanVersions] = useState<PlanVersion[]>([]);
   const [checkpointName, setCheckpointName] = useState("");
   const [captionDraft, setCaptionDraft] = useState("");
   const [planSaveStatus, setPlanSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
@@ -556,6 +680,23 @@ export default function AdminVideoEditorPage() {
   const programVideoRef = useRef<HTMLVideoElement>(null);
   const planHistoryRef = useRef<{ past: EditPlan[]; future: EditPlan[] }>({ past: [], future: [] });
   const lastSavedPlanRef = useRef<string | null>(null);
+  const storedCameraProfiles = workspace?.cameraProfiles ?? [];
+  const availableCameraProfiles = [...BUILT_IN_CAMERA_PROFILES, ...storedCameraProfiles];
+  const findAvailableCameraProfile = (id?: string) => id ? getCameraProfile(id, storedCameraProfiles) : undefined;
+  const timelineProfileLabels = Object.fromEntries(availableCameraProfiles.map((profile) => [
+    profile.id,
+    `${profile.identity.cameraModel} · ${profile.identity.logMode.toUpperCase()}`,
+  ]));
+  const clampClipGrade = (plan: EditPlan, segment: EditPlan["segments"][number], grade: VideoEditGrade) => {
+    const profile = findAvailableCameraProfile(segment.cameraProfileId ?? plan.cameraProfileId);
+    return profile ? clampGradeToProfileLimits(profile, grade) : grade;
+  };
+
+  useEffect(() => {
+    if (!availableCameraProfiles.some((profile) => profile.id === cameraProfileId)) {
+      setCameraProfileId(availableCameraProfiles[0]?.id ?? "");
+    }
+  }, [availableCameraProfiles, cameraProfileId]);
 
   useEffect(() => {
     try {
@@ -580,6 +721,12 @@ export default function AdminVideoEditorPage() {
   const edlInputRef = useRef<HTMLInputElement>(null);
   const otioInputRef = useRef<HTMLInputElement>(null);
   const directUploadInputRef = useRef<HTMLInputElement>(null);
+  const projectJsonInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const versions = jobDetail?.planVersions;
+    setPlanVersions(Array.isArray(versions) ? versions as PlanVersion[] : []);
+  }, [jobDetail?.id, jobDetail?.planVersions]);
 
   const updatePlanDraft = (
     update: EditPlan | null | ((current: EditPlan | null) => EditPlan | null)
@@ -727,6 +874,66 @@ export default function AdminVideoEditorPage() {
     }
   }, []);
 
+  const saveProductionPreset = async () => {
+    if (!editedPlan || !presetName.trim()) return;
+    setIsSavingPreset(true);
+    setPresetNotice(null);
+    try {
+      const result = await createVideoEditorPresetAction({
+        name: presetName,
+        scope: presetScope,
+        settings: {
+          stylePreset,
+          aspectRatio: editedPlan.aspectRatio,
+          quality: editedPlan.quality,
+          framing: editedPlan.framing,
+          style: editedPlan.style,
+          audio: editedPlan.audio,
+          captionStyle: editedPlan.captionStyle ?? null,
+          branding: { overlays: editedPlan.overlays ?? [] },
+        },
+      });
+      if (!result.success) {
+        setPresetNotice(result.error);
+        return;
+      }
+      setPresetName("");
+      setPresetNotice(`Saved “${result.preset.name}”.`);
+      await loadWorkspace();
+    } catch (error) {
+      setPresetNotice(error instanceof Error ? error.message : "Could not save the preset.");
+    } finally {
+      setIsSavingPreset(false);
+    }
+  };
+
+  const applyProductionPreset = (preset: VideoEditorPresetSummary) => {
+    if (!editedPlan) return;
+    const settings = preset.settings;
+    if (settings.stylePreset) setStylePreset(settings.stylePreset);
+    updatePlanDraft((current) => current ? {
+      ...current,
+      aspectRatio: settings.aspectRatio,
+      quality: settings.quality,
+      ...(settings.framing ? { framing: settings.framing } : {}),
+      ...(settings.style ? { style: settings.style } : {}),
+      ...(settings.audio ? { audio: settings.audio } : {}),
+      ...(settings.captionStyle ? { captionStyle: settings.captionStyle } : {}),
+      ...(settings.branding ? { overlays: settings.branding.overlays as EditPlan["overlays"] } : {}),
+    } : current);
+    setPresetNotice(`Applied “${preset.name}”. Review the draft before rendering.`);
+  };
+
+  const deleteProductionPreset = async (presetId: string) => {
+    const result = await deleteVideoEditorPresetAction(presetId);
+    if (!result.success) {
+      setPresetNotice(result.error);
+      return;
+    }
+    setPresetNotice("Preset deleted.");
+    await loadWorkspace();
+  };
+
   useEffect(() => {
     void Promise.resolve().then(loadWorkspace);
   }, [loadWorkspace]);
@@ -785,6 +992,11 @@ export default function AdminVideoEditorPage() {
     }, 700);
     return () => clearTimeout(timer);
   }, [activeJobId, editedPlan, jobDetail?.status]);
+
+  useEffect(() => {
+    if (!activeJobId || !editedPlan) return;
+    savePlanRecovery(activeJobId, editedPlan, planHistoryRef.current);
+  }, [activeJobId, editedPlan]);
 
   useEffect(() => {
     if (!activeJobId || ["PAUSED", "CANCELLED", "AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED", "FAILED"].includes(jobDetail?.status ?? "")) {
@@ -1138,7 +1350,9 @@ export default function AdminVideoEditorPage() {
       void getVideoEditJobAction(job.id).then((result) => {
         if (result.success) {
           setJobDetail(result.job);
-          resetPlanDraft(result.job.plan, result.job.checkpoints ?? []);
+          const recovered = (!result.job.plan) ? loadPlanRecovery(result.job.id) : null;
+          resetPlanDraft(recovered?.plan ?? result.job.plan, result.job.checkpoints ?? []);
+          if (recovered) setPageError("Restored an unsaved draft from this browser. Review before rendering.");
         }
         else setPageError(result.error);
       }).catch((error: unknown) => {
@@ -1399,11 +1613,11 @@ export default function AdminVideoEditorPage() {
         if (sourceEnd - sourceStart < 0.08) continue;
 
         const startSeconds = snapSecondsToFrame(
-          Math.max(0, timelineStart + (sourceStart - segment.startSeconds) / segment.speed),
+          Math.max(0, timelineStart + getOutputTimeForSourceTime(segment, sourceStart - segment.startSeconds)),
           current.frameRate,
         );
         const endSeconds = snapSecondsToFrame(
-          Math.min(duration, timelineStart + (sourceEnd - segment.startSeconds) / segment.speed),
+          Math.min(duration, timelineStart + getOutputTimeForSourceTime(segment, sourceEnd - segment.startSeconds)),
           current.frameRate,
         );
         const text = cue.text.trim();
@@ -1631,7 +1845,7 @@ export default function AdminVideoEditorPage() {
     if (!current || !segment) return;
     const existing = segment.keyframes ?? [];
     if (existing.length >= 12) return;
-    const duration = (segment.endSeconds - segment.startSeconds) / segment.speed;
+    const duration = getSegmentOutputDuration(segment);
     const previousAt = existing.length === 0 ? 0 : existing[existing.length - 1].atSeconds;
     const nextAt = existing.length === 0
       ? 0
@@ -1685,11 +1899,20 @@ export default function AdminVideoEditorPage() {
     });
   };
 
-  const handleInterchangeExport = (format: "edl" | "fcpxml" | "xmeml" | "otio" | "scc") => {
+  const handleInterchangeExport = (format: "edl" | "fcpxml" | "xmeml" | "otio" | "scc" | "aaf") => {
     const plan = planRef.current ?? jobDetail?.plan;
     if (!plan) return;
     const sources = buildInterchangeSources(plan);
     const safeTitle = (plan.title || "timeline").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "timeline";
+    if (format === "aaf") {
+      try {
+        downloadTextFile(`${safeTitle}.aaf.xml`, buildAafXml(plan, sources), "application/xml");
+        setPageError(null);
+      } catch (error) {
+        setPageError(error instanceof Error ? error.message : "Could not export AAF.");
+      }
+      return;
+    }
     if (format === "scc") {
       try {
         downloadTextFile(`${safeTitle}.scc`, buildScc(plan), "text/plain");
@@ -1719,6 +1942,118 @@ export default function AdminVideoEditorPage() {
       `${JSON.stringify(buildOtio(plan, sources), null, 2)}\n`,
       "application/json"
     );
+  };
+
+  const handlePublishExport = async (platform: "youtube" | "tiktok" | "instagram" | "vimeo" | "facebook") => {
+    const plan = planRef.current ?? jobDetail?.plan;
+    if (!plan || !jobDetail?.id) return;
+    if (platform === "vimeo" || platform === "facebook") {
+      setPageError("Publishing supports YouTube, TikTok and Instagram.");
+      return;
+    }
+    const upper = platform === "youtube" ? "YOUTUBE" : platform === "tiktok" ? "TIKTOK" : "INSTAGRAM";
+    const result = await publishVideoEditJobAction({
+      jobId: jobDetail.id,
+      platforms: [upper],
+      title: plan.title,
+      caption: plan.summary ?? "",
+    });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPageError(`Queued ${result.count} publish job(s) for ${platform}.`);
+  };
+
+  const handleVoiceClone = async () => {
+    if (!jobDetail?.id) return;
+    if (!window.confirm("Clone the approved render audio with the configured ElevenLabs voice?")) return;
+    const result = await cloneVideoEditVoiceAction({ jobId: jobDetail.id });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setJobDetail((current) => current ? { ...current, voiceCloneUrl: result.url } : current);
+    setPageError("Voice clone finished. Use the download link to get the audio.");
+  };
+
+  const handleObjectRemovalApply = async (segmentIndex: number, region: { x: number; y: number; width: number; height: number } | null) => {
+    if (!jobDetail?.id) return;
+    const result = await applyObjectRemovalAction({ jobId: jobDetail.id, segmentIndex, region });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    updatePlanDraft(result.plan as unknown as EditPlan);
+    setPageError(region ? `Object removal applied to segment ${segmentIndex + 1}.` : `Object removal cleared from segment ${segmentIndex + 1}.`);
+  };
+
+  const handleScanWatchFolder = async () => {
+    if (!selectedGalleryId) return;
+    try {
+      const response = await fetch(`/api/admin/video-editor/watch-folder?galleryId=${encodeURIComponent(selectedGalleryId)}&since=${encodeURIComponent(new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())}`);
+      const payload = await response.json().catch(() => null) as { newFiles?: Array<{ name: string }>; error?: string } | null;
+      if (!response.ok) {
+        setPageError(payload?.error ?? "Could not scan the watch folder.");
+        return;
+      }
+      const count = payload?.newFiles?.length ?? 0;
+      setPageError(count > 0 ? `Found ${count} new video(s) in the last 24 hours.` : "No new videos found.");
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not scan the watch folder.");
+    }
+  };
+
+  const handleShowRenderFailures = () => {
+    const report = jobDetail?.runReport as { failure?: { message?: string; at?: string } } | null;
+    if (report?.failure?.message) {
+      setPageError(`Last render failure${report.failure.at ? ` (${new Date(report.failure.at).toLocaleString()})` : ""}: ${report.failure.message}`);
+      return;
+    }
+    setPageError(jobDetail?.error ? `Last render error: ${jobDetail.error}` : "No render failure is recorded for this job.");
+  };
+
+  const handleExportProjectJson = async () => {
+    const plan = planRef.current ?? editedPlan;
+    if (!plan || !activeJobId) return;
+    const result = await saveVideoEditCloudSnapshotAction({ jobId: activeJobId, plan });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPageError(`Saved cloud snapshot v${result.snapshot.version}.`);
+  };
+
+  const handlePullCloudSnapshot = async () => {
+    if (!activeJobId) return;
+    const result = await loadVideoEditCloudSnapshotAction(activeJobId);
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    const snapshot = result.snapshot as { plan?: unknown; version?: number };
+    const parsed = deserializeProject(JSON.stringify(snapshot));
+    if (!parsed) {
+      setPageError("The cloud snapshot is invalid.");
+      return;
+    }
+    updatePlanDraft(parsed.plan as unknown as EditPlan);
+    setPageError(`Loaded cloud snapshot${snapshot.version ? ` v${snapshot.version}` : ""}.`);
+  };
+
+  const handleImportProjectJson = async (file: File) => {
+    try {
+      const text = await file.text();
+      const project = deserializeProject(text);
+      if (!project) {
+        setPageError("Could not read the project file.");
+        return;
+      }
+      updatePlanDraft(project.plan);
+      setPageError(`Imported project “${project.name}”.`);
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Could not import the project.");
+    }
   };
 
   const handleDownloadCaptions = (format: "srt" | "vtt") => {
@@ -2366,6 +2701,37 @@ export default function AdminVideoEditorPage() {
     }
   };
 
+  const handleCreateVersion = async (name: string) => {
+    if (!editedPlan || !activeJobId) return;
+    const result = await saveVideoEditPlanVersionAction({
+      jobId: activeJobId,
+      name: name.trim() || `Version ${planVersions.length + 1}`,
+      plan: editedPlan,
+    });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPlanVersions(result.versions as PlanVersion[]);
+    setPageError(null);
+  };
+
+  const handleDeleteVersion = async (versionId: string) => {
+    if (!activeJobId) return;
+    const result = await deleteVideoEditPlanVersionAction({ jobId: activeJobId, versionId });
+    if (!result.success) {
+      setPageError(result.error);
+      return;
+    }
+    setPlanVersions(result.versions as PlanVersion[]);
+  };
+
+  const handleRestoreVersion = (version: PlanVersion) => {
+    if (!version.plan) return;
+    updatePlanDraft(version.plan);
+    setPageError(`Restored version “${version.name}”.`);
+  };
+
   const handleBatchExport = async () => {
     const plan = editedPlan ?? jobDetail?.plan;
     if (!activeJobId || !plan || batchQualities.length === 0) return;
@@ -2587,6 +2953,16 @@ export default function AdminVideoEditorPage() {
         </div>
         <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
       </header>
+      <QueueHealthBanner />
+
+      <AdvancedAiPanel
+        jobId={activeJobId}
+        galleryId={jobDetail?.galleryId ?? selectedGalleryId}
+        sourceAssetIds={jobDetail?.sourceAssetIds ?? selectedVideoIds}
+        activeSourceAssetId={activeSourceAssetId}
+        providerAvailable={Boolean(workspace?.videoGenerationAvailable)}
+        onRefresh={() => void loadWorkspace()}
+      />
 
       <div className="ve-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 text-[11px] shadow-lg shadow-black/10">
         <span className="text-zinc-500">Workspace</span>
@@ -2770,7 +3146,14 @@ export default function AdminVideoEditorPage() {
                       >
                         {video.filename}
                       </button>
-                      <span className="text-[9px] text-zinc-500">{formatBytes(video.sizeBytes)}</span>
+                      <span className="flex flex-col items-end gap-0.5 text-[9px] text-zinc-500">
+                        <span>{formatBytes(video.sizeBytes)}</span>
+                        {video.proxyStatus === "READY" ? (
+                          <span className="rounded bg-emerald-950/70 px-1 text-[8px] text-emerald-300" title="Playback uses the small proxy. Final render uses the original.">Proxy</span>
+                        ) : video.proxyStatus ? (
+                          <span className="rounded bg-zinc-800 px-1 text-[8px] text-zinc-400">{video.proxyStatus.toLowerCase()}</span>
+                        ) : null}
+                      </span>
                     </div>
                   );
                 })}
@@ -3183,7 +3566,18 @@ export default function AdminVideoEditorPage() {
                       </div>
                     </div>
                   ) : (
-                    <video ref={programVideoRef} key={jobDetail.previewUrl} controls preload="metadata" src={jobDetail.previewUrl} className="aspect-video w-full rounded-sm border border-black bg-black" />
+                    <video
+                      ref={programVideoRef}
+                      key={jobDetail.previewUrl}
+                      controls
+                      preload="metadata"
+                      src={jobDetail.previewUrl}
+                      style={{ filter: buildLivePreviewCssFilter(editedPlan, 0) }}
+                      onTimeUpdate={(event) => {
+                        event.currentTarget.style.filter = buildLivePreviewCssFilter(editedPlan, event.currentTarget.currentTime);
+                      }}
+                      className="aspect-video w-full rounded-sm border border-black bg-black"
+                    />
                   )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] text-zinc-500">
                     <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
@@ -3272,6 +3666,16 @@ export default function AdminVideoEditorPage() {
                     </span>
                   </div>
                   <p className="text-xs text-zinc-500">Technical checks only; watch the preview for pacing, framing, and creative quality.</p>
+                  {jobDetail.qualityReport.colorPipeline && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2.5 text-[11px] text-zinc-300">
+                      <span><span className="text-zinc-500">Source space:</span> {jobDetail.qualityReport.colorPipeline.sourceSpaces.join(", ")}</span>
+                      <span><span className="text-zinc-500">Output space:</span> {jobDetail.qualityReport.colorPipeline.outputSpace}</span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] ${jobDetail.qualityReport.colorPipeline.toneMapped ? "bg-amber-950 text-amber-300" : "bg-zinc-800 text-zinc-300"}`}>
+                        {jobDetail.qualityReport.colorPipeline.label}
+                      </span>
+                    </div>
+                  )}
+                  {jobDetail.qualityReport.scopes && <RenderedScopes scopes={jobDetail.qualityReport.scopes} />}
                   <div className="grid gap-2 sm:grid-cols-2">
                     {jobDetail.qualityReport.checks.map((check) => (
                       <div key={check.label} className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
@@ -3375,18 +3779,20 @@ export default function AdminVideoEditorPage() {
 
               {jobDetail.transcript && (
                 <section className="space-y-2 rounded-lg border border-violet-900/60 bg-violet-950/20 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2"><input value={transcriptSearch} onChange={(event) => setTranscriptSearch(event.target.value)} placeholder="Search transcript…" aria-label="Search transcript" className="rounded border border-violet-800/60 bg-black/30 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" /></div>
                   <h3 className="font-medium text-violet-100">Local Whisper transcript · {jobDetail.transcript.model}</h3>
                   <p className="text-xs text-violet-200/80">
                     {jobDetail.transcript.clips.map((clip) =>
                       `Clip ${clip.clipNumber}: ${clip.words.length.toLocaleString()} words · ${clip.language}`
                     ).join("  ·  ")}
                   </p>
+                  {(() => { const suggestions = findTranscriptReviewSuggestions(jobDetail.transcript); const fillers = suggestions.filter((item) => item.kind === "FILLER").length; const silences = suggestions.filter((item) => item.kind === "SILENCE").length; return <div className="rounded border border-violet-900/40 bg-black/20 p-2 text-[10px] text-zinc-400"><span className="text-violet-200">Review suggestions:</span> {fillers} filler word{fillers === 1 ? "" : "s"} · {silences} long silence gap{silences === 1 ? "" : "s"}. These are advisory only; adjust the timeline manually before rendering.{suggestions.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{suggestions.slice(0, 12).map((suggestion, index) => <span key={`${suggestion.clipNumber}-${suggestion.startSeconds}-${index}`} className={`rounded px-1.5 py-1 ${suggestion.kind === "FILLER" ? "bg-amber-950/50 text-amber-200" : "bg-sky-950/50 text-sky-200"}`}>C{suggestion.clipNumber} · {suggestion.kind.toLowerCase()} · {suggestion.text}</span>)}</div>}</div>; })()}
                   <div className="space-y-2">
                     {jobDetail.transcript.clips.map((clip) => (
                       <details key={clip.clipNumber} className="rounded border border-violet-900/40 bg-black/20 p-2">
                         <summary className="cursor-pointer text-xs text-zinc-300">Review word timings · Clip {clip.clipNumber}</summary>
                         <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1">
-                          {clip.words.slice(0, 400).map((word, index) => (
+                          {clip.words.filter((word) => !transcriptSearch.trim() || word.text.toLowerCase().includes(transcriptSearch.trim().toLowerCase())).slice(0, 400).map((word, index) => (
                             <span
                               key={`${word.startSeconds}-${index}`}
                               title={`${formatTime(word.startSeconds)}–${formatTime(word.endSeconds)}${word.confidence === undefined ? "" : ` · confidence ${Math.round(word.confidence * 100)}%`}`}
@@ -3415,6 +3821,11 @@ export default function AdminVideoEditorPage() {
                     <p className="mt-1 text-xs capitalize text-zinc-400">
                       {jobDetail.plan.quality} · {jobDetail.plan.aspectRatio} · {jobDetail.plan.framing} framing · {jobDetail.plan.style} grade · {jobDetail.plan.transition} transition · {jobDetail.plan.audio} audio
                     </p>
+                    {jobDetail.plan.cameraProfileId && (
+                      <p className="mt-1 text-[10px] text-sky-200/80">
+                        Camera profile used: {findAvailableCameraProfile(jobDetail.plan.cameraProfileId)?.name ?? jobDetail.plan.cameraProfileId}
+                      </p>
+                    )}
                   </div>
                   {jobDetail.status === "AWAITING_PLAN_REVIEW" && editedPlan && jobDetail.sourceDurations ? (
                     <div className="space-y-3">
@@ -3445,6 +3856,9 @@ export default function AdminVideoEditorPage() {
                           {planSaveStatus === "saving" ? "Saving…" :
                             planSaveStatus === "saved" ? "Draft saved" :
                               planSaveStatus === "error" ? "Save failed" : "Unsaved changes"}
+                        </span>
+                        <span className="hidden text-[10px] text-zinc-600 sm:inline" title="Live preview filters">
+                          {buildLivePreviewFilters(editedPlan).join(" · ") || "no filters"}
                         </span>
                         <span className="hidden h-4 border-l border-zinc-700 sm:block" />
                         <input
@@ -3482,7 +3896,64 @@ export default function AdminVideoEditorPage() {
                           ))}
                         </div>
                       )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-zinc-500">Versions:</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCreateVersion(checkpointName || `Version ${planVersions.length + 1}`)}
+                          disabled={!editedPlan}
+                          className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                        >
+                          Save version
+                        </button>
+                        {planVersions.map((version) => (
+                          <button
+                            key={version.id}
+                            type="button"
+                            onClick={() => handleRestoreVersion(version)}
+                            className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                          >
+                            {version.name}
+                          </button>
+                        ))}
+                      </div>
                       <div className="grid gap-3 sm:grid-cols-2">
+                        <div className="space-y-3 rounded border border-amber-900/60 bg-amber-950/10 p-3 sm:col-span-2">
+                          <div>
+                            <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-200">Staff production presets</h4>
+                            <p className="mt-1 text-[10px] text-zinc-500">Save a reusable customer-package profile. Presets apply to the internal draft only; customers never receive studio access.</p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            {workspace?.presets.map((preset) => (
+                              <div key={preset.id} className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1">
+                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}{preset.scope === "studio" ? " · shared" : ""}</button>
+                                <button type="button" onClick={() => void deleteProductionPreset(preset.id)} aria-label={`Delete ${preset.name}`} className="text-zinc-600 hover:text-red-300"><Trash2 className="h-3 w-3" /></button>
+                              </div>
+                            ))}
+                            {!workspace?.presets.length && <span className="text-[10px] text-zinc-600">No saved presets yet.</span>}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <input value={presetName} onChange={(event) => setPresetName(event.target.value)} maxLength={60} placeholder="Preset name, e.g. Wedding social package" className="min-w-56 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" />
+                            <select value={presetScope} onChange={(event) => setPresetScope(event.target.value === "studio" ? "studio" : "private")} aria-label="Preset visibility" className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white">
+                              <option value="private">Private to me</option>
+                              <option value="studio">Shared with studio</option>
+                            </select>
+                            <button type="button" onClick={() => void saveProductionPreset()} disabled={isSavingPreset || !presetName.trim()} className="rounded border border-amber-700 px-2.5 py-1.5 text-xs text-amber-200 disabled:opacity-40">{isSavingPreset ? "Saving…" : "Save current profile"}</button>
+                          </div>
+                          {presetNotice && <p role="status" className="text-[10px] text-sky-200">{presetNotice}</p>}
+                        </div>
+                        {editedPlan && (
+                          <BrandKitPanel
+                            brandKits={workspace?.brandKits ?? []}
+                            durationSeconds={getVideoEditDuration(editedPlan as never)}
+                            onRefresh={() => loadWorkspace()}
+                            onApply={(snapshot, insertLowerThirdAtSeconds) => updatePlanDraft((current) => {
+                              if (!current) return current;
+                              const withDuration = { ...current, duration: getVideoEditDuration(current as never) };
+                              return applyBrandKitToPlan(withDuration, snapshot, { addLowerThirdAtSeconds: insertLowerThirdAtSeconds }) as unknown as EditPlan;
+                            })}
+                          />
+                        )}
                         <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3 sm:col-span-2">
                           <label className="block space-y-1 text-xs text-zinc-400">
                             <span>Production treatment preset</span>
@@ -3495,6 +3966,144 @@ export default function AdminVideoEditorPage() {
                           </label>
                           <button type="button" onClick={() => updatePlanDraft((current) => current ? applyVideoStylePreset(current, stylePreset) : current)} className="rounded border border-violet-700 px-2.5 py-1.5 text-xs text-violet-200 hover:bg-violet-950/50">Apply treatment to draft</button>
                           <p className="text-[10px] text-zinc-500">Applies a consistent color look, transition, caption treatment, aspect ratio, and loudness target. All settings remain editable.</p>
+                        </div>
+                        <div className="space-y-2 rounded border border-sky-900/60 bg-sky-950/10 p-3 sm:col-span-2">
+                          <label className="block space-y-1 text-xs text-sky-200">
+                            <span>Camera profile</span>
+                            <select
+                              value={cameraProfileId}
+                              onChange={(event) => setCameraProfileId(event.target.value)}
+                              className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-white"
+                            >
+                              {availableCameraProfiles.map((profile) => (
+                                <option key={profile.id} value={profile.id}>
+                                  {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, cameraProfileId, { storedProfiles: storedCameraProfiles }) : current)}
+                              className="rounded border border-sky-700 px-2.5 py-1.5 text-xs text-sky-100 hover:bg-sky-950/50"
+                            >
+                              Apply camera profile to draft
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editedPlan.cameraProfileId}
+                              onClick={() => updatePlanDraft((current) => current ? {
+                                ...current,
+                                cameraProfileId: undefined,
+                                cameraProfileSnapshots: undefined,
+                                segments: current.segments.map((segment) => ({ ...segment, cameraProfileId: undefined })),
+                              } : current)}
+                              className="rounded border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 disabled:opacity-40"
+                            >
+                              Clear profile link
+                            </button>
+                            <span className="text-[10px] text-sky-200/80">
+                              {editedPlan.cameraProfileId
+                                ? `Active: ${availableCameraProfiles.find((profile) => profile.id === editedPlan.cameraProfileId)?.name ?? editedPlan.cameraProfileId}`
+                                : "No camera profile applied"}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-zinc-500">
+                            Sets log conversion, color, noise reduction, sharpening, camera-mic audio cleanup and output settings. A profile corrects color and noise; it cannot add detail that the source video does not have, or fix focus misses, heavy blur or clipped highlights.
+                          </p>
+                          <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
+                            <h4 className="text-[11px] font-medium text-zinc-200">Match cameras</h4>
+                            <p className="text-[10px] text-zinc-500">Match the colour of other clips to one reference clip. The solved values are written to each target clip&apos;s grade.</p>
+                            {(() => {
+                              const clipCount = Math.min(5, Math.max(1, jobDetail?.sourceAssetIds?.length ?? 0));
+                              const clips = Array.from({ length: clipCount }, (_, index) => index + 1);
+                              return (
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <label className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Reference</span>
+                                    <select value={matchReferenceClip} onChange={(event) => setMatchReferenceClip(Number(event.target.value))} className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-white">
+                                      {clips.map((clip) => <option key={clip} value={clip}>Clip {clip}</option>)}
+                                    </select>
+                                  </label>
+                                  <div className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Targets</span>
+                                    <div className="flex flex-wrap gap-1">
+                                      {clips.filter((clip) => clip !== matchReferenceClip).map((clip) => (
+                                        <button key={clip} type="button" onClick={() => setMatchTargetClips((current) => current.includes(clip) ? current.filter((item) => item !== clip) : [...current, clip])} className={`rounded px-2 py-1 text-[10px] ${matchTargetClips.includes(clip) ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-400"}`}>
+                                          Clip {clip}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                  <label className="space-y-1 text-[10px] text-zinc-400">
+                                    <span>Strength {Math.round(matchStrength * 100)}%</span>
+                                    <input type="range" min={0} max={1} step={0.1} value={matchStrength} onChange={(event) => setMatchStrength(Number(event.target.value))} className="w-28 accent-sky-500" />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    disabled={matchBusy || !jobDetail?.id || matchTargetClips.length === 0}
+                                    onClick={() => {
+                                      if (!jobDetail?.id) return;
+                                      const targets = matchTargetClips.filter((clip) => clip !== matchReferenceClip);
+                                      if (targets.length === 0) return;
+                                      setMatchBusy(true);
+                                      setMatchNotice(null);
+                                      void matchVideoEditorCamerasAction({ jobId: jobDetail.id, referenceClipNumber: matchReferenceClip, targetClipNumbers: targets, strength: matchStrength })
+                                        .then((result) => {
+                                          if (!result.success) { setMatchNotice(result.error); return; }
+                                          updatePlanDraft(() => result.plan as unknown as EditPlan);
+                                          setJobDetail((current) => current ? { ...current, matchReport: result.report } : current);
+                                          setMatchNotice(result.targets.some((target) => target.warnings.length) ? result.targets.map((target) => `Clip ${target.clipNumber}: ${target.warnings.join(" ")}`).join(" ") : "Colour match applied.");
+                                        })
+                                        .catch(() => setMatchNotice("Colour match failed."))
+                                        .finally(() => setMatchBusy(false));
+                                    }}
+                                    className="rounded border border-sky-700 px-2.5 py-1.5 text-xs text-sky-100 hover:bg-sky-950/50 disabled:opacity-40"
+                                  >
+                                    {matchBusy ? "Matching…" : "Match cameras"}
+                                  </button>
+                                </div>
+                              );
+                            })()}
+                            {matchNotice ? <p role="status" className="text-[10px] text-sky-200">{matchNotice}</p> : null}
+                            {(() => {
+                              const report = jobDetail?.matchReport as { referenceClipNumber?: number; strength?: number; createdAt?: string; results?: Array<{ clipNumber: number; confidence: number; warnings: string[]; deltas?: Record<string, number> | null; applied?: boolean }> } | null;
+                              if (!report?.results?.length) return null;
+                              return (
+                                <div className="space-y-1 rounded border border-zinc-800 bg-zinc-950/40 p-2 text-[10px] text-zinc-400">
+                                  <p className="uppercase tracking-wide text-zinc-500">
+                                    Saved match report — reference clip {report.referenceClipNumber}, strength {report.strength?.toFixed(2)}{report.createdAt ? `, ${new Date(report.createdAt).toLocaleString()}` : ""}
+                                  </p>
+                                  {report.results.map((item) => (
+                                    <div key={item.clipNumber} className="border-t border-zinc-800 pt-1">
+                                      <p className="text-zinc-300">Clip {item.clipNumber} — {item.applied === false ? "not applied" : "applied"}, confidence {(item.confidence * 100).toFixed(0)}%</p>
+                                      {item.deltas && (
+                                        <p className="font-mono">
+                                          exp {Number(item.deltas.exposure ?? 0).toFixed(3)}, temp {Number(item.deltas.temperature ?? 0).toFixed(2)}, tint {Number(item.deltas.tint ?? 0).toFixed(2)}, contrast {Number(item.deltas.contrast ?? 1).toFixed(3)}, saturation {Number(item.deltas.saturation ?? 1).toFixed(3)}
+                                        </p>
+                                      )}
+                                      {item.warnings?.length > 0 && <p className="text-amber-400">{item.warnings.join(" ")}</p>}
+                                    </div>
+                                  ))}
+                                </div>
+                              );
+                            })()}
+                          </div>
+                          <CameraProfileManager
+                            allProfiles={availableCameraProfiles}
+                            storedProfiles={storedCameraProfiles}
+                            selectedProfileId={cameraProfileId}
+                            storageAvailable={workspace?.cameraProfileStorageAvailable ?? false}
+                            onSelectProfile={setCameraProfileId}
+                            onProfilesChanged={loadWorkspace}
+                            onProfileDeleted={(profileId) => updatePlanDraft((current) => current ? {
+                              ...current,
+                              cameraProfileId: current.cameraProfileId === profileId ? undefined : current.cameraProfileId,
+                              cameraProfileSnapshots: current.cameraProfileSnapshots?.filter((snapshot) => snapshot.id !== profileId),
+                              segments: current.segments.map((segment) => segment.cameraProfileId === profileId ? { ...segment, cameraProfileId: undefined } : segment),
+                            } : current)}
+                          />
                         </div>
                         <label className="space-y-1 text-xs text-zinc-400">
                           <span>Export title</span>
@@ -3916,6 +4525,111 @@ export default function AdminVideoEditorPage() {
                                 />
                               </label>
                             )}
+                            <div className="col-span-full space-y-2 rounded border border-emerald-900/50 bg-emerald-950/10 p-2">
+                              <span className="text-[11px] font-medium text-emerald-200">Speech cleanup</span>
+                              <div className="flex flex-wrap items-end gap-2">
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Auto speech chain preset</span>
+                                  <select
+                                    defaultValue=""
+                                    onChange={(event) => {
+                                      const kind = event.target.value as "camera-mic" | "lav" | "room-mic" | "";
+                                      if (!kind) return;
+                                      const preset = buildSpeechChainPreset(kind);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, ...preset },
+                                      } : current);
+                                      event.target.value = "";
+                                    }}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="">Choose mic type…</option>
+                                    <option value="camera-mic">Camera mic</option>
+                                    <option value="lav">Lav mic</option>
+                                    <option value="room-mic">Room mic (with de-reverb)</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Voice isolation</span>
+                                  <select
+                                    value={editedPlan.audioChain?.voiceIsolation?.mode ?? "off"}
+                                    onChange={(event) => updatePlanDraft((current) => current ? {
+                                      ...current,
+                                      audioChain: {
+                                        ...current.audioChain,
+                                        voiceIsolation: event.target.value === "off" ? undefined : {
+                                          mode: event.target.value as "arnndn" | "cloud",
+                                          strength: current.audioChain?.voiceIsolation?.strength ?? 0.6,
+                                        },
+                                      },
+                                    } : current)}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="off">Off</option>
+                                    <option value="arnndn">Noise model (arnndn)</option>
+                                    <option value="cloud">Cloud (opt-in, if configured)</option>
+                                  </select>
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>De-reverb ({(editedPlan.audioChain?.deReverb?.strength ?? 0).toFixed(2)})</span>
+                                  <input
+                                    type="range" min={0} max={1} step={0.05}
+                                    value={editedPlan.audioChain?.deReverb?.strength ?? 0}
+                                    onChange={(event) => {
+                                      const strength = Number(event.target.value);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, deReverb: strength > 0 ? { strength } : undefined },
+                                      } : current);
+                                    }}
+                                    className="w-28 accent-emerald-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Noise print reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB)</span>
+                                  <input
+                                    type="range" min={0} max={30} step={1}
+                                    value={editedPlan.audioChain?.noisePrint?.reductionDb ?? 12}
+                                    onChange={(event) => {
+                                      const reductionDb = Number(event.target.value);
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        audioChain: { ...current.audioChain, noisePrint: reductionDb > 0 ? { ...(current.audioChain?.noisePrint ?? { assetKey: "room-tone" }), reductionDb } : undefined },
+                                      } : current);
+                                    }}
+                                    className="w-28 accent-emerald-500"
+                                  />
+                                </label>
+                                <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                  <span>Loudness target</span>
+                                  <select
+                                    value={editedPlan.audioChain?.loudnessTarget ? Object.entries(LOUDNESS_PRESETS).find(([, preset]) => Math.abs(preset.lufs - editedPlan.audioChain!.loudnessTarget!.lufs) < 0.01)?.[0] ?? "custom" : editedPlan.normalizeLoudness ? "web" : "off"}
+                                    onChange={(event) => {
+                                      const id = event.target.value as LoudnessPresetId | "off";
+                                      updatePlanDraft((current) => current ? {
+                                        ...current,
+                                        normalizeLoudness: id === "off" ? false : current.normalizeLoudness,
+                                        audioChain: {
+                                          ...current.audioChain,
+                                          loudnessTarget: id === "off" ? undefined : { ...LOUDNESS_PRESETS[id] },
+                                        },
+                                      } : current);
+                                    }}
+                                    className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                  >
+                                    <option value="off">Off</option>
+                                    <option value="social">Social — −14 LUFS, −1 dBTP</option>
+                                    <option value="web">Web — −16 LUFS, −1.5 dBTP</option>
+                                    <option value="broadcast">Broadcast — −23 LUFS, −1 dBTP</option>
+                                    <option value="cinema">Cinema — −27 LUFS, −1.5 dBTP</option>
+                                  </select>
+                                </label>
+                              </div>
+                              <p className="text-[10px] text-zinc-500">
+                                Order: high-pass → noise print / denoise → voice isolation → de-reverb → EQ → de-esser → compressor → limiter → loudness target. Voice isolation and de-reverb models are optional; a missing model adds a job warning and falls back.
+                              </p>
+                            </div>
                           </div>
                         </details>
                       </div>
@@ -4050,40 +4764,335 @@ export default function AdminVideoEditorPage() {
                             </div>
                             <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
                               <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Speed ramp and freeze frame
+                                {segment.speedCurve ? " · ramp on" : ""}
+                                {segment.freezeFrame ? ` · freeze ${segment.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                              </summary>
+                              <div className="mt-2 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
+                                  <span>
+                                    Output duration {getSegmentOutputDuration(segment).toFixed(2)}s from {(segment.endSeconds - segment.startSeconds).toFixed(2)}s of source.
+                                    {segment.speedCurve ? " The speed value above is ignored while a ramp is set." : ""}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const span = segment.endSeconds - segment.startSeconds;
+                                      const playhead = programPlayheadSeconds();
+                                      const atSourceSeconds = playhead >= segment.startSeconds && playhead <= segment.endSeconds
+                                        ? snapSecondsToFrame(Math.min(segment.endSeconds, playhead), editedPlan.frameRate)
+                                        : snapSecondsToFrame(segment.startSeconds + span / 2, editedPlan.frameRate);
+                                      updateSegment(index, {
+                                        freezeFrame: { atSourceSeconds, durationSeconds: 2 },
+                                        speedCurve: undefined,
+                                      });
+                                    }}
+                                    disabled={Boolean(segment.freezeFrame)}
+                                    className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                                    title="Hold one frame of this clip at the playhead for two seconds"
+                                  >
+                                    Freeze frame at playhead
+                                  </button>
+                                </div>
+                                {segment.freezeFrame ? (
+                                  <div className="flex flex-wrap items-end gap-2">
+                                    <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                      <span>Hold frame at source (s)</span>
+                                      <input
+                                        type="number"
+                                        min={segment.startSeconds}
+                                        max={segment.endSeconds}
+                                        step={1 / getFramesPerSecond(editedPlan.frameRate)}
+                                        value={segment.freezeFrame.atSourceSeconds}
+                                        onChange={(event) => updateSegment(index, {
+                                          freezeFrame: {
+                                            ...segment.freezeFrame!,
+                                            atSourceSeconds: Math.max(0, Number(event.target.value)),
+                                          },
+                                        })}
+                                        className="w-28 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                      />
+                                    </label>
+                                    <label className="space-y-0.5 text-[10px] text-zinc-400">
+                                      <span>Hold for (s)</span>
+                                      <input
+                                        type="number"
+                                        min={0.1}
+                                        max={60}
+                                        step={0.1}
+                                        value={segment.freezeFrame.durationSeconds}
+                                        onChange={(event) => updateSegment(index, {
+                                          freezeFrame: {
+                                            ...segment.freezeFrame!,
+                                            durationSeconds: Number(event.target.value),
+                                          },
+                                        })}
+                                        className="w-24 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-1 text-[11px] text-white"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      onClick={() => updateSegment(index, { freezeFrame: undefined })}
+                                      className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                    >
+                                      Remove freeze frame
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <SpeedRampEditor
+                                    curve={segment.speedCurve}
+                                    sourceDuration={segment.endSeconds - segment.startSeconds}
+                                    onChange={(curve) => updateSegment(index, {
+                                      speedCurve: curve,
+                                      ...(curve ? { freezeFrame: undefined } : {}),
+                                    })}
+                                  />
+                                )}
+                                {getMinimumSpeed(segment) < KEEP_AUDIO_NATURAL_BELOW_SPEED - 1e-9 && (
+                                  <label className="flex items-start gap-2 text-[10px] text-zinc-400">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(segment.keepAudioNatural)}
+                                      onChange={(event) => updateSegment(index, {
+                                        keepAudioNatural: event.currentTarget.checked || undefined,
+                                      })}
+                                      className="mt-0.5 accent-amber-500"
+                                    />
+                                    <span>
+                                      Keep audio natural (slow motion below 0.5x sounds robotic when stretched; audio then stays at normal speed and the rest of the slowed clip is silent).
+                                    </span>
+                                  </label>
+                                )}
+                              </div>
+                            </details>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
+                                Stabilization and lens correction
+                                {segment.stabilize && segment.stabilize.mode !== "none" ? ` · stabilize ${segment.stabilize.mode}` : ""}
+                                {segment.lensCorrection && (Math.abs(segment.lensCorrection.k1) > 1e-6 || Math.abs(segment.lensCorrection.k2) > 1e-6) ? " · lens fix on" : ""}
+                              </summary>
+                              <div className="mt-2 space-y-2 text-[10px] text-zinc-400">
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <label className="space-y-0.5">
+                                    <span>Stabilization</span>
+                                    <select
+                                      value={segment.stabilize?.mode ?? "none"}
+                                      onChange={(event) => {
+                                        const mode = event.target.value as "none" | "standard" | "strong";
+                                        updateSegment(index, { stabilize: mode === "none" ? undefined : { mode, cropMode: segment.stabilize?.cropMode ?? "crop" } });
+                                      }}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
+                                    >
+                                      <option value="none">Off</option>
+                                      <option value="standard">Standard (crop about 5%)</option>
+                                      <option value="strong">Strong (crop about 15%)</option>
+                                    </select>
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span>Border handling</span>
+                                    <select
+                                      value={segment.stabilize?.cropMode ?? "crop"}
+                                      disabled={!segment.stabilize || segment.stabilize.mode === "none"}
+                                      onChange={(event) => updateSegment(index, { stabilize: { mode: segment.stabilize?.mode === "strong" ? "strong" : "standard", cropMode: event.target.value as "crop" | "pad" | "none" } })}
+                                      className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white disabled:opacity-40"
+                                    >
+                                      <option value="crop">Crop / scale to hide borders</option>
+                                      <option value="pad">Pad with black</option>
+                                      <option value="none">Leave borders (preview only)</option>
+                                    </select>
+                                  </label>
+                                  <div className="ml-auto w-28 rounded border border-zinc-700 bg-zinc-950 p-1" aria-label="Crop preview">
+                                    <div className="relative h-14 w-full rounded bg-zinc-800">
+                                      <div
+                                        className="absolute rounded border border-emerald-400/80"
+                                        style={{ inset: `${segment.stabilize?.mode === "strong" ? 7.5 : segment.stabilize?.mode === "standard" ? 2.5 : 0}%` }}
+                                      />
+                                    </div>
+                                    <p className="mt-1 text-center text-[9px] text-zinc-500">Crop preview</p>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <span className="pb-1">Lens correction (negative k1 fixes barrel, positive fixes pincushion)</span>
+                                  {(["k1", "k2"] as const).map((key) => (
+                                    <label key={key} className="space-y-0.5">
+                                      <span>{key} ({(segment.lensCorrection?.[key] ?? 0).toFixed(2)})</span>
+                                      <input
+                                        type="range" min={-0.6} max={0.6} step={0.01}
+                                        value={segment.lensCorrection?.[key] ?? 0}
+                                        onChange={(event) => updateSegment(index, {
+                                          lensCorrection: {
+                                            k1: segment.lensCorrection?.k1 ?? 0,
+                                            k2: segment.lensCorrection?.k2 ?? 0,
+                                            [key]: Number(event.target.value),
+                                          },
+                                        })}
+                                        className="w-40 accent-emerald-500"
+                                      />
+                                    </label>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    onClick={() => updateSegment(index, { lensCorrection: undefined })}
+                                    disabled={!segment.lensCorrection}
+                                    className="rounded border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 disabled:opacity-40"
+                                  >
+                                    Reset to neutral
+                                  </button>
+                                </div>
+                                <p className="text-[10px] text-zinc-500">
+                                  Order: lens correction → stabilization → log conversion → grade → effect → motion. Stabilization needs spare pixels and does not fix rolling shutter. Very short clips (under 1 s) are skipped.
+                                </p>
+                              </div>
+                            </details>
+                            <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
+                              <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
                                 Color grade and effect
                               </summary>
+                              {(() => {
+                                const effectiveProfileId = segment.cameraProfileId ?? editedPlan.cameraProfileId;
+                                const effectiveProfile = findAvailableCameraProfile(effectiveProfileId);
+                                return (
+                                  <div className="mt-2 space-y-2 rounded border border-sky-900/50 bg-sky-950/10 p-2">
+                                    <div className="flex flex-wrap items-end gap-2">
+                                      <label className="min-w-52 flex-1 space-y-1 text-[10px] text-sky-200">
+                                        <span>Camera profile for this clip</span>
+                                        <select
+                                          value={segment.cameraProfileId ?? ""}
+                                          aria-label={`Clip ${index + 1} camera profile`}
+                                          onChange={(event) => {
+                                            const nextProfileId = event.target.value;
+                                            if (!nextProfileId) {
+                                              if (editedPlan.cameraProfileId) {
+                                                updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, current.cameraProfileId!, {
+                                                  segmentIndexes: [index],
+                                                  storedProfiles: storedCameraProfiles,
+                                                  linkPlan: false,
+                                                  applyAudio: false,
+                                                  applyOutput: false,
+                                                }) : current);
+                                              } else {
+                                                updateSegment(index, { cameraProfileId: undefined });
+                                              }
+                                              return;
+                                            }
+                                            updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, nextProfileId, {
+                                              segmentIndexes: [index],
+                                              storedProfiles: storedCameraProfiles,
+                                              linkPlan: false,
+                                              applyAudio: false,
+                                              applyOutput: false,
+                                            }) : current);
+                                          }}
+                                          className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-xs text-white"
+                                        >
+                                          <option value="">
+                                            {editedPlan.cameraProfileId ? "Inherit sequence profile" : "No clip profile"}
+                                          </option>
+                                          {availableCameraProfiles.map((profile) => (
+                                            <option key={profile.id} value={profile.id}>
+                                              {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </label>
+                                      <button
+                                        type="button"
+                                        disabled={!effectiveProfile}
+                                        onClick={() => {
+                                          if (!effectiveProfileId) return;
+                                          updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, effectiveProfileId, {
+                                            segmentIndexes: [index],
+                                            storedProfiles: storedCameraProfiles,
+                                            linkPlan: false,
+                                            applyAudio: false,
+                                            applyOutput: false,
+                                          }) : current);
+                                        }}
+                                        className="rounded border border-sky-700 px-2 py-1.5 text-[11px] text-sky-100 hover:bg-sky-950/50 disabled:opacity-40"
+                                      >
+                                        Reset to profile
+                                      </button>
+                                      {segment.cameraProfileId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (editedPlan.cameraProfileId) {
+                                              updatePlanDraft((current) => current ? applyCameraProfileToPlan(current, current.cameraProfileId!, {
+                                                segmentIndexes: [index],
+                                                storedProfiles: storedCameraProfiles,
+                                                linkPlan: false,
+                                                applyAudio: false,
+                                                applyOutput: false,
+                                              }) : current);
+                                            } else {
+                                              updateSegment(index, { cameraProfileId: undefined });
+                                            }
+                                          }}
+                                          className="rounded border border-zinc-700 px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                                        >
+                                          Remove clip override
+                                        </button>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-sky-200/80">
+                                      {effectiveProfile
+                                        ? `Active on this clip: ${effectiveProfile.name} · ${effectiveProfile.identity.logMode} · ${effectiveProfile.identity.bitDepth}-bit${segment.cameraProfileId ? " (clip override)" : ""}`
+                                        : "No camera profile on this clip"}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                               <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                {GRADE_SLIDERS.map((slider) => (
-                                  <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
-                                    <span className="flex items-center justify-between">
-                                      <span>{slider.label}</span>
-                                      <span className="text-zinc-500">
-                                        {(segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0).toFixed(2)}
+                                {GRADE_SLIDERS.map((slider) => {
+                                  const profile = findAvailableCameraProfile(segment.cameraProfileId ?? editedPlan.cameraProfileId);
+                                  const bounds = profile
+                                    ? getCameraProfileGradeBounds(profile, slider.key)
+                                    : { min: slider.min, max: slider.max };
+                                  const value = segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0;
+                                  const atProfileLimit = Boolean(profile?.limits) && (
+                                    (bounds.min !== slider.min && value <= bounds.min + 1e-6) ||
+                                    (bounds.max !== slider.max && value >= bounds.max - 1e-6)
+                                  );
+                                  return (
+                                    <label key={slider.key} className="space-y-1 text-[10px] text-zinc-400">
+                                      <span className="flex items-center justify-between gap-1">
+                                        <span>{slider.label}</span>
+                                        <span className="text-zinc-500">
+                                          {value.toFixed(2)}
+                                        </span>
                                       </span>
-                                    </span>
-                                    <input
-                                      type="range"
-                                      min={slider.min}
-                                      max={slider.max}
-                                      step={slider.step}
-                                      value={segment.grade?.[slider.key] ?? NEUTRAL_VIDEO_EDIT_GRADE[slider.key] ?? 0}
-                                      aria-label={`Clip ${index + 1} ${slider.label}`}
-                                      onChange={(event) => updateSegment(index, {
-                                        grade: {
-                                          ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE),
-                                          [slider.key]: Number(event.target.value),
-                                        },
-                                      })}
-                                      className="w-full accent-amber-500"
-                                    />
-                                  </label>
-                                ))}
+                                      <input
+                                        type="range"
+                                        min={bounds.min}
+                                        max={bounds.max}
+                                        step={slider.step}
+                                        value={value}
+                                        aria-label={`Clip ${index + 1} ${slider.label}`}
+                                        onChange={(event) => updateSegment(index, {
+                                          grade: clampClipGrade(editedPlan, segment, {
+                                            ...NEUTRAL_VIDEO_EDIT_GRADE,
+                                            ...(segment.grade ?? {}),
+                                            [slider.key]: Number(event.target.value),
+                                          }),
+                                        })}
+                                        className="w-full accent-amber-500"
+                                      />
+                                      {atProfileLimit && (
+                                        <span className="block text-[9px] text-amber-300">Limited by profile</span>
+                                      )}
+                                    </label>
+                                  );
+                                })}
                               </div>
                               <div className="mt-2">
                                 <ColorGrading
                                   grade={segment.grade}
                                   onChange={(patch) => updateSegment(index, {
-                                    grade: { ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE), ...patch },
+                                    grade: clampClipGrade(editedPlan, segment, {
+                                      ...NEUTRAL_VIDEO_EDIT_GRADE,
+                                      ...(segment.grade ?? {}),
+                                      ...patch,
+                                    }),
                                   })}
                                 />
                               </div>
@@ -5333,6 +6342,24 @@ export default function AdminVideoEditorPage() {
                             No extra tracks yet. V1 and A1 keep rendering exactly as before.
                           </p>
                         )}
+                        {activeJobId && jobDetail?.sourceDurations && jobDetail.sourceDurations.length > 1 && (
+                          <MulticamSyncPanel
+                            jobId={activeJobId}
+                            clipNumbers={jobDetail.sourceDurations.map((_, index) => index + 1)}
+                            onApply={(offsets) => updatePlanDraft((current) => {
+                              if (!current?.tracks) return current;
+                              const sourceDurations: Record<number, number> = {};
+                              jobDetail.sourceDurations?.forEach((duration, index) => { sourceDurations[index + 1] = duration; });
+                              return {
+                                ...current,
+                                tracks: current.tracks.map((track) => ({
+                                  ...track,
+                                  clips: applySyncOffsets(track.clips, offsets, sourceDurations),
+                                })),
+                              };
+                            })}
+                          />
+                        )}
                         {(editedPlan.tracks ?? []).map((track) => (
                           <div key={track.id} className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-2">
                             <div className="flex flex-wrap items-center gap-2">
@@ -5596,6 +6623,40 @@ export default function AdminVideoEditorPage() {
                                         <Trash2 className="h-3.5 w-3.5" />
                                       </button>
                                     </div>
+                                    <details className="col-span-full rounded border border-zinc-800 bg-zinc-950/40 p-1.5">
+                                      <summary className="cursor-pointer text-[10px] font-medium text-zinc-300">
+                                        Speed ramp · output {getTrackClipDuration(clip).toFixed(2)}s from {(clip.sourceEndSeconds - clip.sourceStartSeconds).toFixed(2)}s of source
+                                        {clip.speedCurve ? " · ramp on" : ""}
+                                        {clip.freezeFrame ? ` · freeze ${clip.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                                      </summary>
+                                      <div className="mt-2 space-y-2">
+                                        <SpeedRampEditor
+                                          curve={clip.speedCurve}
+                                          sourceDuration={clip.sourceEndSeconds - clip.sourceStartSeconds}
+                                          disabled={track.locked}
+                                          onChange={(curve) => updateTrackClip(track.id, index, {
+                                            speedCurve: curve,
+                                            ...(curve ? { freezeFrame: undefined } : {}),
+                                          })}
+                                        />
+                                        {track.kind === "audio" && getMinimumSpeed(clip) < KEEP_AUDIO_NATURAL_BELOW_SPEED - 1e-9 && (
+                                          <label className="flex items-start gap-2 text-[10px] text-zinc-400">
+                                            <input
+                                              type="checkbox"
+                                              checked={Boolean(clip.keepAudioNatural)}
+                                              disabled={track.locked}
+                                              onChange={(event) => updateTrackClip(track.id, index, {
+                                                keepAudioNatural: event.currentTarget.checked || undefined,
+                                              })}
+                                              className="mt-0.5 accent-amber-500"
+                                            />
+                                            <span>
+                                              Keep audio natural (audio stays at normal speed; the rest of the slowed clip is silent).
+                                            </span>
+                                          </label>
+                                        )}
+                                      </div>
+                                    </details>
                                   </div>
                                 ))}
                               </div>
@@ -5721,9 +6782,132 @@ export default function AdminVideoEditorPage() {
                       >
                         Export SCC captions
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInterchangeExport("aaf")}
+                        title="AAF XML sidecar for Avid/Resolve (binary AAF needs the AAF SDK)"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Export AAF XML
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePublishExport("youtube")}
+                        title="Queue an approved render for publishing on YouTube"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Publish to YouTube
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExportProjectJson()}
+                        title="Save this project to the server snapshot"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Save cloud snapshot
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePullCloudSnapshot()}
+                        title="Load the saved server snapshot"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Load cloud snapshot
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => projectJsonInputRef.current?.click()}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Import project JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleVoiceClone()}
+                        title="Clone the approved render audio with ElevenLabs"
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Clone voice
+                      </button>
+                      {jobDetail.voiceCloneUrl ? (
+                        <a
+                          href={jobDetail.voiceCloneUrl}
+                          className="rounded border border-emerald-700 px-3 py-2 text-xs text-emerald-200 hover:bg-emerald-950/40"
+                        >
+                          Download cloned voice
+                        </a>
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={handleShowRenderFailures}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Render failures
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleScanWatchFolder()}
+                        className="rounded border border-zinc-700 px-3 py-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Scan watch folder
+                      </button>
+                      <input
+                        ref={projectJsonInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          if (file) void handleImportProjectJson(file);
+                          if (projectJsonInputRef.current) projectJsonInputRef.current.value = "";
+                        }}
+                      />
                     </div>
                   </div>
                 </div>
+              )}
+
+              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ExportPresetsPanel
+                  jobId={jobDetail.id}
+                  status={jobDetail.status}
+                  plan={editedPlan ?? jobDetail.plan}
+                  canManage={Boolean(workspace?.canApprove)}
+                  monitorTimeSeconds={() => programVideoRef.current?.currentTime ?? 0}
+                  onQueued={() => { void loadWorkspace(); }}
+                />
+              )}
+
+              {["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ProductionToolsPanel
+                  editedPlan={editedPlan}
+                  planVersions={planVersions}
+                  onCreateVersion={(name) => void handleCreateVersion(name)}
+                  onDeleteVersion={(versionId) => void handleDeleteVersion(versionId)}
+                  onRestoreVersion={handleRestoreVersion}
+                  onScanWatchFolder={handleScanWatchFolder}
+                  renderFailures={(jobDetail.runReport as { failure?: { message: string; at: string } } | null)?.failure ? [(jobDetail.runReport as { failure: { message: string; at: string } }).failure] : []}
+                  onApplyObjectRemoval={(segmentIndex, region) => void handleObjectRemovalApply(segmentIndex, region)}
+                />
+              )}
+
+              {jobDetail?.transcript && (
+                <TranscriptPanel
+                  transcript={jobDetail.transcript}
+                  plan={editedPlan as unknown as VideoEditPlan | null}
+                  onPlanChange={(plan) => updatePlanDraft(plan as unknown as EditPlan)}
+                  onSeek={(seconds) => setSourceSeekTarget(seconds)}
+                />
+              )}
+
+              {["AWAITING_REVIEW", "APPROVED"].includes(jobDetail.status) && (
+                <ReviewLinksPanel
+                  jobId={jobDetail.id}
+                  status={jobDetail.status}
+                  canManage={Boolean(workspace?.canApprove)}
+                  onCommentsChange={setReviewComments}
+                  onUseNotes={(notes) => setRevisionPrompt(notes)}
+                />
               )}
 
               {jobDetail.status === "AWAITING_REVIEW" && workspace?.canApprove && (
@@ -5830,6 +7014,8 @@ export default function AdminVideoEditorPage() {
               : jobDetail.plan}
             editable={jobDetail.status === "AWAITING_PLAN_REVIEW" && Boolean(editedPlan)}
             sourceDurations={jobDetail.sourceDurations ?? []}
+            reviewComments={reviewComments}
+            profileLabels={timelineProfileLabels}
             onReorder={reorderSegments}
             onTrim={trimSegment}
             onSplitAtPlayhead={splitSegmentAtPlayhead}
@@ -5900,6 +7086,13 @@ export default function AdminVideoEditorPage() {
                         const video = event.currentTarget;
                         if (trimLooping && video.currentTime >= segment.endSeconds - 1e-3) {
                           video.currentTime = segment.startSeconds;
+                        }
+                        if (segment.speedCurve) {
+                          const span = segment.endSeconds - segment.startSeconds;
+                          const localSource = Math.max(0, Math.min(span, video.currentTime - segment.startSeconds));
+                          video.playbackRate = getEffectiveSpeedAtSourceTime(segment, localSource, span);
+                        } else {
+                          video.playbackRate = segment.speed;
                         }
                       }}
                       className="aspect-video w-full rounded-sm border border-black bg-black"
@@ -6031,7 +7224,7 @@ export default function AdminVideoEditorPage() {
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
                   <span>Timeline in: {formatTimecode(clip.timelineStartSeconds, editedPlan.frameRate)}</span>
                   <span>Selected: {formatTimecode(clip.sourceStartSeconds, editedPlan.frameRate)}–{formatTimecode(clip.sourceEndSeconds, editedPlan.frameRate)}</span>
-                  <span>Duration: {((clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed).toFixed(2)}s</span>
+                  <span>Duration: {getSegmentOutputDuration(clip).toFixed(2)}s</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button

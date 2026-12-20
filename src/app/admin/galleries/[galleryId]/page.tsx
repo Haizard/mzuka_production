@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { ArrowLeft, GalleryHorizontalEnd, User, CreditCard } from "lucide-react";
+import { ArrowLeft, GalleryHorizontalEnd, User, CreditCard, MessageSquare } from "lucide-react";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { notFound } from "next/navigation";
 import { GalleryDetailWrapper } from "./GalleryDetailWrapper";
+import { updateGalleryRevisionRequestAction } from "../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,8 @@ export default async function AdminGalleryDetailPage({ params }: Props) {
   });
 
   if (!gallery) notFound();
+
+  const revisionRequests = await prisma.galleryRevisionRequest.findMany({ where: { galleryId }, orderBy: { createdAt: "desc" }, select: { id: true, message: true, status: true, staffResponse: true, createdAt: true, mediaAsset: { select: { filename: true } } } });
 
   const isPaid    = gallery.booking.payments.some((p) => p.status === "PAID");
   const draftCount = gallery.mediaAssets.filter((a) => a.releaseStatus === "DRAFT").length;
@@ -117,6 +120,11 @@ export default async function AdminGalleryDetailPage({ params }: Props) {
           </p>
         </div>
       </div>
+
+      <section className="rounded-xl border border-amber-900/50 bg-amber-950/10 p-5">
+        <div className="flex items-center justify-between gap-3"><div><div className="flex items-center gap-2"><MessageSquare className="h-4 w-4 text-amber-300" /><p className="text-xs font-semibold uppercase tracking-widest text-amber-300">Customer feedback</p></div><h2 className="mt-1 text-lg font-bold text-white">Revision requests</h2></div><span className="text-xs text-zinc-500">{revisionRequests.filter((request) => request.status === "OPEN").length} open</span></div>
+        {revisionRequests.length === 0 ? <p className="mt-3 text-sm text-zinc-500">No customer revision requests for this gallery.</p> : <div className="mt-4 space-y-2">{revisionRequests.map((request) => <div key={request.id} className="rounded-lg border border-white/10 bg-black/20 p-3"><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-[11px] uppercase tracking-wide text-amber-200">{request.status.toLowerCase().replace("_", " ")}{request.mediaAsset ? ` · ${request.mediaAsset.filename}` : " · Gallery"}</span><span className="text-[11px] text-zinc-600">{new Date(request.createdAt).toLocaleString()}</span></div><p className="mt-2 text-sm text-zinc-300">{request.message}</p><form action={updateGalleryRevisionRequestAction} className="mt-3 grid gap-2 sm:grid-cols-[150px_1fr_auto]"><input type="hidden" name="requestId" value={request.id} /><select name="status" defaultValue={request.status} className="rounded border border-white/10 bg-black/30 px-2 py-2 text-xs text-white"><option value="OPEN">Open</option><option value="IN_PROGRESS">In progress</option><option value="RESOLVED">Resolved</option><option value="CANCELLED">Cancelled</option></select><input name="staffResponse" defaultValue={request.staffResponse ?? ""} placeholder="Reply or production note" className="rounded border border-white/10 bg-black/30 px-2 py-2 text-xs text-white placeholder:text-zinc-600" /><button type="submit" className="rounded bg-amber-400 px-3 py-2 text-xs font-semibold text-black">Update</button></form></div>)}</div>}
+      </section>
 
       {/* AI Analysis Panel — interactive client component */}
       <div className="rounded-xl border border-white/10 bg-[var(--surface)] p-5">

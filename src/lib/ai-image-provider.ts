@@ -1,5 +1,7 @@
 import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
+import { PHOTO_STUDIO_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
+import { generateOpenRouterImage, isOpenRouterConfigured } from "@/lib/openrouter";
 
 const GeminiImageResponse = {
   parse(value: unknown): { bytes: Buffer; mimeType: string } {
@@ -15,9 +17,17 @@ const GeminiImageResponse = {
 
 export async function generateGeminiImage(prompt: string, source?: { bytes: Buffer; mimeType: string }) {
   const apiKey = await getGeminiApiKey();
-  if (!apiKey) throw new Error("Configure Gemini in Admin > Settings or set GEMINI_API_KEY on the worker to generate images.");
+  if (!apiKey && isOpenRouterConfigured()) return generateOpenRouterImage(prompt);
+  if (!apiKey) throw new Error("Configure Gemini or OpenRouter to generate images.");
   const model = process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3";
-  const input: Array<Record<string, unknown>> = [{ type: "text", text: prompt }];
+  const taskPrompt = [
+    PHOTO_STUDIO_PRODUCTION_SKILL,
+    source
+      ? "TASK MODE: edit the supplied source. Preserve identity and every unrequested visual detail; make only the requested change."
+      : "TASK MODE: create a new production-ready image matching the brief.",
+    `USER BRIEF (creative direction): ${prompt}`,
+  ].join("\n\n");
+  const input: Array<Record<string, unknown>> = [{ type: "text", text: taskPrompt }];
   if (source) {
     if (!/^image\/(jpeg|png|webp)$/.test(source.mimeType)) throw new Error("Photo editing accepts JPEG, PNG, or WebP source images.");
     if (!source.bytes.length || source.bytes.length > 20_000_000) throw new Error("The source image is empty or exceeds the 20 MB editing limit.");
@@ -28,7 +38,11 @@ export async function generateGeminiImage(prompt: string, source?: { bytes: Buff
     headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey, "Api-Revision": "2026-05-20" },
     body: JSON.stringify({ model, input }),
   });
-  if (!response.ok) throw new Error(geminiHttpError(response.status, (await response.text()).slice(0, 500)));
+  if (!response.ok) {
+    const error = new Error(geminiHttpError(response.status, (await response.text()).slice(0, 500)));
+    if (isOpenRouterConfigured() && !source) return generateOpenRouterImage(prompt);
+    throw error;
+  }
   const image = GeminiImageResponse.parse(await response.json());
   return { ...image, model };
 }

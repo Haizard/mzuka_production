@@ -2,7 +2,7 @@ import Link from "next/link";
 import {
   CalendarDays, GalleryHorizontalEnd, ShieldCheck, UserCheck,
   Users, Clapperboard, Package, DollarSign, Wrench, RotateCcw,
-  BarChart2, Camera, Video, BookOpen, CalendarOff, ClipboardCheck, Award, Shield,
+  BarChart2, Camera, Video, BookOpen, CalendarOff, ClipboardCheck, Award, Shield, Activity,
 } from "lucide-react";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
@@ -53,6 +53,7 @@ export default async function AdminPage() {
           { href: "/admin/employees",    icon: Users,                label: "Employees",     desc: "Manage staff roles and accounts" },
           { href: "/admin/analytics",    icon: BarChart2,            label: "Analytics",     desc: "Business intelligence and reports" },
           { href: "/admin/security",     icon: ShieldCheck,          label: "Security",      desc: "Audit logs and gallery access" },
+          { href: "/admin/operations",   icon: Activity,              label: "AI Operations", desc: "Worker health, queues, budgets, and provider telemetry" },
         ]} />
       </DashboardShell>
     );

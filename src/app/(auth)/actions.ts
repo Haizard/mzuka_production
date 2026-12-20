@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { createUserSession, clearUserSession } from "@/lib/auth";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { sendWelcomeMessage } from "@/lib/messages";
@@ -100,16 +101,19 @@ export async function loginAction(
     return { error: parsed.error.issues[0]?.message ?? "Invalid login." };
   }
 
-  const user = await prisma.user.findUnique({
-    where: { email: parsed.data.email },
-    select: {
-      id: true,
-      passwordHash: true,
-      role: true,
-      staffRole: true,
-      approvalStatus: true,
-    },
-  });
+  const users = await prisma.$queryRaw<Array<{
+    id: string;
+    passwordHash: string | null;
+    role: "FOUNDER" | "ADMIN" | "STAFF" | "CLIENT";
+    staffRole: string | null;
+    approvalStatus: "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED" | "DEACTIVATED";
+  }>>(Prisma.sql`
+    SELECT "id", "passwordHash", "role", "staffRole", "approvalStatus"
+    FROM "User"
+    WHERE "email" = ${parsed.data.email}
+    LIMIT 1
+  `);
+  const user = users[0] ?? null;
 
   if (!user?.passwordHash) {
     return { error: "Invalid email or password." };

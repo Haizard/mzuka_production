@@ -5,6 +5,7 @@ import {
   AiFilmStoryBibleSchema,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 
 describe("AI Film Studio planning contracts", () => {
@@ -30,5 +31,14 @@ describe("AI Film Studio planning contracts", () => {
 
   it("extracts JSON wrapped in a model code fence", () => {
     expect(extractAiFilmJson("```json\n{\"shots\":[]}\n``` ")).toEqual({ shots: [] });
+  });
+
+  it("extracts the first balanced JSON object when a model adds trailing text", () => {
+    expect(extractAiFilmJson('{"scenes":[]}\nAdditional notes: use {approved} continuity.')).toEqual({ scenes: [] });
+  });
+
+  it("unwraps story and single-episode planner envelopes", () => {
+    const normalized = normalizeAiFilmStoryBible({ story: { logline: "A signal changes a life.", themes: ["Trust"], worldRules: ["Signals carry memory."], visualLanguage: "Naturalistic night cinematography.", audioLanguage: "Low radio hum and intimate dialogue.", characters: [], locations: [], episode: { title: "First Signal", synopsis: "A discovery begins.", beginning: "The signal appears.", middle: "The lead investigates.", ending: "The mystery deepens.", characterNames: [], locationNames: [] } } }) as { episodes: unknown[] };
+    expect(normalized.episodes).toHaveLength(1);
   });
 });

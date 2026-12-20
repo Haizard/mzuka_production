@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 
 const sessionCookieName = "mg_session";
@@ -10,6 +11,29 @@ type SessionPayload = {
   userId: string;
   expiresAt: number;
 };
+
+type SessionUser = {
+  id: string;
+  name: string;
+  email: string;
+  phone: string | null;
+  role: "FOUNDER" | "ADMIN" | "STAFF" | "CLIENT";
+  staffRole: string | null;
+  approvalStatus: "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED" | "DEACTIVATED";
+  isProductionManager: boolean;
+  createdAt: Date;
+};
+
+async function findSessionUser(id: string) {
+  const users = await prisma.$queryRaw<SessionUser[]>(Prisma.sql`
+    SELECT "id", "name", "email", "phone", "role", "staffRole", "approvalStatus", "isProductionManager", "createdAt"
+    FROM "User"
+    WHERE "id" = ${id}
+    LIMIT 1
+  `);
+
+  return users[0] ?? null;
+}
 
 function getAuthSecret() {
   const secret = process.env.AUTH_SECRET;
@@ -103,20 +127,7 @@ export async function getCurrentUser() {
     return null;
   }
 
-  const user = await prisma.user.findUnique({
-    where: { id: payload.userId },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      phone: true,
-      role: true,
-      staffRole: true,
-      approvalStatus: true,
-      isProductionManager: true,
-      createdAt: true,
-    },
-  });
+  const user = await findSessionUser(payload.userId);
 
   // Client registration is open. Activate legacy client accounts that were
   // left pending by the former admin-approval workflow, but do not change
@@ -147,20 +158,7 @@ export async function getCurrentUser() {
 
     // Another request or an administrator may have changed the account while
     // this request was running. Return the current database state.
-    return prisma.user.findUnique({
-      where: { id: user.id },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        role: true,
-        staffRole: true,
-        approvalStatus: true,
-        isProductionManager: true,
-        createdAt: true,
-      },
-    });
+    return findSessionUser(user.id);
   }
 
   return user;

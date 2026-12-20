@@ -128,7 +128,13 @@ function createPrismaClient() {
   const connectionString = resolveDatabaseUrl();
 
   return new PrismaClient({
-    adapter: new PrismaPg({ connectionString }),
+    adapter: new PrismaPg({
+      connectionString,
+      keepAlive: true,
+      max: 5,
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 10_000,
+    }),
   });
 }
 

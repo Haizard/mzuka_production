@@ -4,6 +4,12 @@ import type {
   VideoEditGrade,
   VideoEditMotion,
 } from "./video-edit-plan";
+import {
+  getSegmentOutputDuration,
+  getSourceTimeForOutputTime,
+  type VideoEditFreezeFrame,
+  type VideoEditSpeedCurve,
+} from "./video-edit-speed";
 
 /**
  * Wave 2 of the FilmCraft parity port.
@@ -28,6 +34,9 @@ export interface TrackClip {
   sourceEndSeconds: number;
   timelineStartSeconds: number;
   speed: number;
+  speedCurve?: VideoEditSpeedCurve;
+  freezeFrame?: VideoEditFreezeFrame;
+  keepAudioNatural?: boolean;
   volume: number;
   pan?: number;
   muted?: boolean;
@@ -68,11 +77,11 @@ export const MAX_NESTED_SEQUENCES = 4;
 
 const EPSILON = 1e-6;
 
-export function trackClipDuration(clip: Pick<TrackClip, "sourceStartSeconds" | "sourceEndSeconds" | "speed">): number {
-  return (clip.sourceEndSeconds - clip.sourceStartSeconds) / clip.speed;
+export function trackClipDuration(clip: Pick<TrackClip, "sourceStartSeconds" | "sourceEndSeconds" | "speed" | "speedCurve" | "freezeFrame">): number {
+  return getSegmentOutputDuration(clip);
 }
 
-export function trackClipEnd(clip: Pick<TrackClip, "timelineStartSeconds" | "sourceStartSeconds" | "sourceEndSeconds" | "speed">): number {
+export function trackClipEnd(clip: Pick<TrackClip, "timelineStartSeconds" | "sourceStartSeconds" | "sourceEndSeconds" | "speed" | "speedCurve" | "freezeFrame">): number {
   return clip.timelineStartSeconds + trackClipDuration(clip);
 }
 
@@ -100,7 +109,7 @@ function isDroppable(clip: TrackClip, frameRate?: number): boolean {
 /** Keeps the head of a clip and drops everything from `timeSeconds` on. */
 export function trimTrackClipTail(clip: TrackClip, timeSeconds: number, frameRate?: number): TrackClip {
   const sourceSeconds = clip.sourceStartSeconds +
-    (snap(timeSeconds, frameRate) - clip.timelineStartSeconds) * clip.speed;
+    getSourceTimeForOutputTime(clip, snap(timeSeconds, frameRate) - clip.timelineStartSeconds);
   return {
     ...clip,
     sourceEndSeconds: snap(Math.max(clip.sourceStartSeconds, sourceSeconds), frameRate),
@@ -110,7 +119,7 @@ export function trimTrackClipTail(clip: TrackClip, timeSeconds: number, frameRat
 /** Keeps the tail of a clip and drops everything before `timeSeconds`. */
 export function trimTrackClipHead(clip: TrackClip, timeSeconds: number, frameRate?: number): TrackClip {
   const sourceSeconds = clip.sourceStartSeconds +
-    (snap(timeSeconds, frameRate) - clip.timelineStartSeconds) * clip.speed;
+    getSourceTimeForOutputTime(clip, snap(timeSeconds, frameRate) - clip.timelineStartSeconds);
   return {
     ...clip,
     timelineStartSeconds: snap(timeSeconds, frameRate),
@@ -419,11 +428,12 @@ export function trimTrackClipSource(
     Math.min(clip.sourceEndSeconds - minimum, Math.max(0, sourceSeconds)),
     frameRate
   );
-  const delta = start - clip.sourceStartSeconds;
+  const trimmed = { ...clip, sourceStartSeconds: start };
+  const shift = trackClipDuration(clip) - trackClipDuration(trimmed);
   return {
     ...clip,
     sourceStartSeconds: start,
-    timelineStartSeconds: Math.max(0, snap(clip.timelineStartSeconds + delta / clip.speed, frameRate)),
+    timelineStartSeconds: Math.max(0, snap(clip.timelineStartSeconds + shift, frameRate)),
   };
 }
 
