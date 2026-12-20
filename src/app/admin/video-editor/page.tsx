@@ -4907,7 +4907,7 @@ export default function AdminVideoEditorPage() {
                                   >
                                     <option value="off">Off</option>
                                     <option value="arnndn">Noise model (arnndn)</option>
-                                    <option value="cloud">Cloud (opt-in, if configured)</option>
+                                    <option value="cloud" disabled>Cloud (not configured in this build)</option>
                                   </select>
                                 </label>
                                 <label className="space-y-0.5 text-[10px] text-zinc-400">
