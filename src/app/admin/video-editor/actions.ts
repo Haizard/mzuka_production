@@ -1134,24 +1134,48 @@ export async function publishVideoEditJobAction(input: unknown) {
 
 export async function searchVideoEditorSourcesAction(input: unknown) {
   const user = await requireAdminAccess("/admin/video-editor");
-  const parsed = z.object({ jobId: z.string().cuid(), query: z.string().trim().min(2).max(100) }).safeParse(input);
+  const parsed = z.object({
+    jobId: z.string().cuid(),
+    query: z.string().trim().min(2).max(100),
+    kind: z.enum(["VISUAL", "AUDIO", "TRANSCRIPT"]).optional(),
+    clipNumber: z.number().int().min(1).max(20).optional(),
+    startSeconds: z.number().finite().min(0).optional(),
+    endSeconds: z.number().finite().min(0).optional(),
+  }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Enter at least two characters to search." };
   const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true, visualAnalysis: true, transcript: true } });
   if (!job) return { success: false as const, error: "Edit job not found." };
   const needle = parsed.data.query.toLowerCase();
-  const hits: Array<{ kind: "VISUAL" | "AUDIO" | "TRANSCRIPT"; clipNumber: number; startSeconds: number; endSeconds?: number; text: string }> = [];
+  const hits: Array<{ kind: "VISUAL" | "AUDIO" | "TRANSCRIPT"; clipNumber: number; startSeconds: number; endSeconds?: number; text: string; speaker?: string }> = [];
   const analysis = VideoVisualAnalysisSchema.safeParse(job.visualAnalysis);
-  if (analysis.success) for (const clip of analysis.data.clips) {
+  if (analysis.success && (!parsed.data.kind || parsed.data.kind === "VISUAL" || parsed.data.kind === "AUDIO")) for (const clip of analysis.data.clips) {
+    if (parsed.data.clipNumber && clip.clipNumber !== parsed.data.clipNumber) continue;
     const visualText = [clip.summary, ...(clip.shots ?? []).map((shot) => `${shot.subjectDescription} ${shot.shotType} ${shot.cameraMovement}`), ...clip.highlights.map((item) => item.description)].join(" ");
-    if (visualText.toLowerCase().includes(needle)) hits.push({ kind: "VISUAL", clipNumber: clip.clipNumber, startSeconds: clip.shots?.[0]?.startSeconds ?? 0, text: visualText.slice(0, 180) });
-    for (const item of clip.audioHighlights ?? []) if (item.description.toLowerCase().includes(needle) || item.kind.toLowerCase().includes(needle)) hits.push({ kind: "AUDIO", clipNumber: clip.clipNumber, startSeconds: item.startSeconds, endSeconds: item.endSeconds, text: `${item.kind}: ${item.description}` });
+    if ((!parsed.data.kind || parsed.data.kind === "VISUAL") && visualText.toLowerCase().includes(needle)) {
+      const startSeconds = clip.shots?.[0]?.startSeconds ?? 0;
+      if ((parsed.data.startSeconds === undefined || startSeconds >= parsed.data.startSeconds) && (parsed.data.endSeconds === undefined || startSeconds <= parsed.data.endSeconds)) {
+        hits.push({ kind: "VISUAL", clipNumber: clip.clipNumber, startSeconds, text: visualText.slice(0, 180) });
+      }
+    }
+    if (!parsed.data.kind || parsed.data.kind === "AUDIO") for (const item of clip.audioHighlights ?? []) {
+      if (item.description.toLowerCase().includes(needle) || item.kind.toLowerCase().includes(needle)) {
+        if ((parsed.data.startSeconds === undefined || item.startSeconds >= parsed.data.startSeconds) && (parsed.data.endSeconds === undefined || item.startSeconds <= parsed.data.endSeconds)) {
+          hits.push({ kind: "AUDIO", clipNumber: clip.clipNumber, startSeconds: item.startSeconds, endSeconds: item.endSeconds, text: `${item.kind}: ${item.description}` });
+        }
+      }
+    }
   }
   const transcript = VideoTranscriptSchema.safeParse(job.transcript);
-  if (transcript.success) for (const clip of transcript.data.clips) {
+  if (transcript.success && (!parsed.data.kind || parsed.data.kind === "TRANSCRIPT")) for (const clip of transcript.data.clips) {
+    if (parsed.data.clipNumber && clip.clipNumber !== parsed.data.clipNumber) continue;
     const words = clip.words.filter((word) => word.text.toLowerCase().includes(needle));
-    for (const word of words.slice(0, 20)) hits.push({ kind: "TRANSCRIPT", clipNumber: clip.clipNumber, startSeconds: word.startSeconds, endSeconds: word.endSeconds, text: word.text });
+    for (const word of words.slice(0, 20)) {
+      if ((parsed.data.startSeconds === undefined || word.startSeconds >= parsed.data.startSeconds) && (parsed.data.endSeconds === undefined || word.startSeconds <= parsed.data.endSeconds)) {
+        hits.push({ kind: "TRANSCRIPT", clipNumber: clip.clipNumber, startSeconds: word.startSeconds, endSeconds: word.endSeconds, text: word.text, speaker: word.speaker_id });
+      }
+    }
   }
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { advancedSearchIndex: { query: parsed.data.query, hitCount: hits.length, searchedAt: new Date().toISOString() } } });
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { advancedSearchIndex: { query: parsed.data.query, hitCount: hits.length, searchedAt: new Date().toISOString(), filters: { kind: parsed.data.kind ?? null, clipNumber: parsed.data.clipNumber ?? null } } } }).catch(() => undefined);
   return { success: true as const, hits: hits.slice(0, 50) };
 }
 
