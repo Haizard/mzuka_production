@@ -9,17 +9,21 @@ import {
   ArrowUp,
   BookmarkPlus,
   CheckCircle2,
+  Clapperboard,
   Film,
+  Home,
   LoaderCircle,
   Music2,
   Plus,
   Pause,
   Play,
   Redo2,
+  Settings2,
   Sparkles,
   Trash2,
   Undo2,
   Upload,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -83,6 +87,8 @@ import QueueHealthBanner from "./queue-health-banner";
 import { ExportPresetsPanel } from "./export-presets-panel";
 import { ProductionToolsPanel } from "./production-tools-panel";
 import { TranscriptPanel } from "./transcript-panel";
+import { StudioSettingsHub } from "./studio-settings";
+import { StudioHome } from "./studio-home";
 import { applyBrandKitToPlan, type BrandKitSnapshot } from "@/lib/brand-kits";
 import { LOUDNESS_PRESETS, buildSpeechChainPreset, type LoudnessPresetId } from "@/lib/video-edit-dialogue";
 import { applySyncOffsets } from "@/lib/video-edit-sync";
@@ -608,6 +614,7 @@ export default function AdminVideoEditorPage() {
   const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
   const [cameraProfileId, setCameraProfileId] = useState<string>(BUILT_IN_CAMERA_PROFILES[0]!.id);
+  const [studioDefaultsHydrated, setStudioDefaultsHydrated] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetScope, setPresetScope] = useState<"private" | "studio">("private");
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
@@ -618,6 +625,8 @@ export default function AdminVideoEditorPage() {
   const [isGeneratingShot, setIsGeneratingShot] = useState(false);
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [studioMode, setStudioMode] = useState<"home" | "editor" | "ai">("home");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [jobDetail, setJobDetail] = useState<VideoEditJobDetail | null>(null);
   const [reviewComments, setReviewComments] = useState<ReviewCommentMarker[]>([]);
   const [matchReferenceClip, setMatchReferenceClip] = useState(1);
@@ -854,8 +863,51 @@ export default function AdminVideoEditorPage() {
 
   useEffect(() => {
     const jobId = new URLSearchParams(window.location.search).get("job");
-    if (jobId) setActiveJobId(jobId);
+    if (jobId) {
+      setActiveJobId(jobId);
+      setStudioMode("editor");
+    }
   }, []);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("mg.video-editor.defaults");
+      if (raw) {
+        const parsed = JSON.parse(raw) as { stylePreset?: string; cameraProfileId?: string };
+        if (VIDEO_STYLE_PRESETS.some((preset) => preset.id === parsed.stylePreset)) {
+          setStylePreset(parsed.stylePreset as VideoStylePresetId);
+        }
+        if (typeof parsed.cameraProfileId === "string") {
+          setCameraProfileId(parsed.cameraProfileId);
+        }
+      }
+    } catch {
+      // Ignore unreadable studio defaults and keep the built-in look.
+    } finally {
+      setStudioDefaultsHydrated(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!studioDefaultsHydrated) return;
+    try {
+      window.localStorage.setItem(
+        "mg.video-editor.defaults",
+        JSON.stringify({ stylePreset, cameraProfileId })
+      );
+    } catch {
+      // Keep defaults in memory when storage is blocked.
+    }
+  }, [studioDefaultsHydrated, stylePreset, cameraProfileId]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSettingsOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [settingsOpen]);
 
   const loadWorkspace = useCallback(async () => {
     try {
@@ -1253,6 +1305,7 @@ export default function AdminVideoEditorPage() {
       }
 
       setActiveJobId(result.jobId);
+      setStudioMode("editor");
       setBatchQualities([]);
       setBatchNotice(null);
       setJobDetail({
@@ -1316,6 +1369,7 @@ export default function AdminVideoEditorPage() {
       const finalJobId = created.at(-1);
       if (finalJobId) {
         setActiveJobId(finalJobId);
+        setStudioMode("editor");
         const latest = await getVideoEditJobAction(finalJobId);
         if (latest.success) setJobDetail(latest.job);
       }
@@ -1331,6 +1385,7 @@ export default function AdminVideoEditorPage() {
 
   const handleOpenJob = (job: VideoEditJobSummary) => {
     setActiveJobId(job.id);
+    setStudioMode("editor");
     setBatchQualities([]);
     setBatchNotice(null);
     setJobDetail({
@@ -2803,6 +2858,7 @@ export default function AdminVideoEditorPage() {
         return;
       }
       setActiveJobId(result.jobId);
+      setStudioMode("editor");
       setBatchQualities([]);
       setBatchNotice(null);
       resetPlanDraft(result.plan);
@@ -2881,6 +2937,7 @@ export default function AdminVideoEditorPage() {
       }
       setRevisionPrompt("");
       setActiveJobId(result.jobId);
+      setStudioMode("editor");
       setBatchQualities([]);
       setBatchNotice(null);
       setJobDetail({
@@ -2928,6 +2985,18 @@ export default function AdminVideoEditorPage() {
     }
   };
 
+  const switchStudioMode = (mode: "home" | "editor" | "ai") => {
+    setStudioMode(mode);
+    window.setTimeout(() => window.scrollTo({ top: 0 }), 0);
+  };
+
+  const handleStartNewEdit = () => {
+    setStudioMode("editor");
+    window.setTimeout(() => {
+      document.getElementById("video-workspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 80);
+  };
+
   if (isLoading) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center text-zinc-400">
@@ -2938,32 +3007,100 @@ export default function AdminVideoEditorPage() {
 
   return (
     <div className="video-editor-pro min-h-dvh space-y-5 p-3 text-zinc-100 md:p-6">
-      <header className="ve-topbar flex min-h-16 flex-wrap items-center gap-x-5 gap-y-2 rounded-2xl border border-white/10 bg-gradient-to-r from-zinc-900 via-[#211b12] to-zinc-950 px-4 py-3 shadow-xl shadow-black/20 md:px-5">
-        <div className="flex items-center gap-2 text-xs font-semibold tracking-wide text-white">
-          <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-amber-200 to-amber-500 text-[10px] font-black text-black shadow-md shadow-amber-950/40">MG</span>
-          <span className="leading-tight">MG STUDIO<span className="block text-[9px] font-normal tracking-[0.16em] text-zinc-500">AI POST PRODUCTION</span></span>
+      <header className="ve-topbar flex flex-wrap items-center gap-x-4 gap-y-3 rounded-2xl border border-white/10 bg-gradient-to-r from-zinc-950 via-[#1b160f] to-zinc-950 px-4 py-3 shadow-xl shadow-black/30 md:px-5">
+        <div className="flex items-center gap-2.5 text-xs font-semibold tracking-wide text-white">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-amber-200 to-amber-500 text-[10px] font-black text-black shadow-md shadow-amber-950/40">MG</span>
+          <span className="leading-tight">MG STUDIO<span className="block text-[9px] font-normal tracking-[0.18em] text-zinc-500">AI POST PRODUCTION</span></span>
         </div>
-        <nav aria-label="Video editor workspaces" className="flex items-center gap-1 rounded-xl border border-white/5 bg-black/30 p-1 text-xs">
-          <a href="#video-sources" className="rounded-lg px-3 py-2 text-zinc-400 transition hover:bg-white/5 hover:text-white">Import</a>
-          <a href="#video-timeline" className="rounded-lg bg-amber-400 px-3 py-2 font-semibold text-black shadow-sm shadow-amber-950/40">Edit</a>
-          <a href="#video-exports" className="rounded-lg px-3 py-2 text-zinc-400 transition hover:bg-white/5 hover:text-white">Export</a>
+        <nav aria-label="Editor modes" className="flex items-center gap-1 rounded-xl border border-white/5 bg-black/45 p-1 text-xs">
+          {([
+            ["home", "Home", Home],
+            ["editor", "Editor", Clapperboard],
+            ["ai", "AI Tools", Wand2],
+          ] as const).map(([mode, label, Icon]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => switchStudioMode(mode)}
+              aria-pressed={studioMode === mode}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 font-medium transition ${
+                studioMode === mode
+                  ? "bg-gradient-to-r from-amber-300 to-amber-500 text-black shadow-md shadow-amber-950/30"
+                  : "text-zinc-400 hover:bg-white/5 hover:text-white"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" /> {label}
+            </button>
+          ))}
         </nav>
-        <div className="min-w-0 flex-1 truncate text-center text-xs text-zinc-300">
-          {jobDetail?.plan?.title ?? selectedGallery?.title ?? "Untitled video edit"}
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+          <span className="truncate text-xs font-medium text-zinc-200">
+            {jobDetail?.plan?.title ?? selectedGallery?.title ?? (studioMode === "home" ? "Studio overview" : "Untitled studio session")}
+          </span>
+          {jobDetail && (
+            <span className="shrink-0 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[10px] capitalize text-amber-200">
+              {statusLabel(jobDetail.status)}
+            </span>
+          )}
         </div>
-        <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            aria-haspopup="dialog"
+            className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-medium text-zinc-200 transition hover:border-amber-400/50 hover:bg-amber-400/10 hover:text-amber-100"
+          >
+            <Settings2 className="h-4 w-4" />
+            <span className="hidden sm:inline">Studio settings</span>
+          </button>
+          <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
+        </div>
       </header>
       <QueueHealthBanner />
 
-      <AdvancedAiPanel
-        jobId={activeJobId}
-        galleryId={jobDetail?.galleryId ?? selectedGalleryId}
-        sourceAssetIds={jobDetail?.sourceAssetIds ?? selectedVideoIds}
-        activeSourceAssetId={activeSourceAssetId}
-        providerAvailable={Boolean(workspace?.videoGenerationAvailable)}
-        onRefresh={() => void loadWorkspace()}
-      />
+      {studioMode === "home" && (
+        <StudioHome
+          workspace={workspace}
+          stylePreset={stylePreset}
+          onStylePresetChange={setStylePreset}
+          cameraProfileId={cameraProfileId}
+          onCameraProfileChange={setCameraProfileId}
+          onRefresh={loadWorkspace}
+          onStartEdit={handleStartNewEdit}
+          onOpenAiTools={() => switchStudioMode("ai")}
+          onOpenJob={handleOpenJob}
+        />
+      )}
 
+      {studioMode === "ai" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/10 px-1 pb-3">
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-violet-300/80">AI tools</p>
+              <h1 className="mt-1 text-xl font-semibold tracking-tight text-white">Transform and extend your footage</h1>
+              <p className="mt-1 text-xs text-zinc-400">Search, transform and generate media. Requests queue for staff review.</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleStartNewEdit}
+              className="inline-flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-amber-200 transition hover:border-amber-400/60 hover:bg-amber-500/15"
+            >
+              <Clapperboard className="h-3.5 w-3.5" /> Open the Editor
+            </button>
+          </div>
+          <AdvancedAiPanel
+            jobId={activeJobId}
+            galleryId={jobDetail?.galleryId ?? selectedGalleryId}
+            sourceAssetIds={jobDetail?.sourceAssetIds ?? selectedVideoIds}
+            activeSourceAssetId={activeSourceAssetId}
+            providerAvailable={Boolean(workspace?.videoGenerationAvailable)}
+            onRefresh={() => void loadWorkspace()}
+            onOpenEditor={handleStartNewEdit}
+          />
+        </div>
+      )}
+
+      {studioMode === "editor" && (
       <div className="ve-toolbar flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-zinc-950/70 px-3 py-2 text-[11px] shadow-lg shadow-black/10">
         <span className="text-zinc-500">Workspace</span>
         {VIDEO_EDITOR_WORKSPACES.map((workspace) => (
@@ -3005,18 +3142,39 @@ export default function AdminVideoEditorPage() {
           </div>
         </details>
       </div>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-1 pb-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-white">Shape the story in your footage</h1>
-          <p className="mt-1 text-xs text-zinc-400">
-            Build a cut, refine the look and sound, then review a private master before delivery.
-          </p>
-        </div>
-        <p className="max-w-xl rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-[10px] leading-relaxed text-zinc-500">
-          Source media stays private. Full-video analysis is opt-in and sends selected videos to the configured AI provider.
-        </p>
-      </div>
+      {studioMode === "editor" && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-1">
+            <div>
+              <h1 className="text-lg font-semibold tracking-tight text-white">Shape the story in your footage</h1>
+              <p className="mt-0.5 max-w-2xl text-xs text-zinc-400">
+                Build a cut, refine the look and sound, then review a private master before delivery.
+              </p>
+            </div>
+            <p className="max-w-xl rounded-xl border border-white/5 bg-black/20 px-3 py-2 text-[10px] leading-relaxed text-zinc-500">
+              Source media stays private. Full-video analysis is opt-in and sends selected videos to the configured AI provider.
+            </p>
+          </div>
+          {!jobDetail && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-500/15 bg-gradient-to-r from-amber-500/[0.07] via-zinc-900/60 to-zinc-950/60 px-4 py-3 text-xs text-zinc-300">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300">
+                <Clapperboard className="h-4 w-4" />
+              </span>
+              <span className="min-w-0 flex-1 leading-relaxed">
+                <span className="font-medium text-white">No project is open yet.</span> Pick clips in the media bin, direct the edit in the AI Inspector and queue your first cut. Studio settings below stay available while the worker is idle.
+              </span>
+              <a
+                href="#studio-settings-inline"
+                className="shrink-0 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-amber-400/50 hover:text-amber-100"
+              >
+                Jump to settings
+              </a>
+            </div>
+          )}
+        </>
+      )}
 
       {pageError && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-900/70 bg-red-950/30 p-3 text-sm text-red-300">
@@ -3024,7 +3182,11 @@ export default function AdminVideoEditorPage() {
         </div>
       )}
 
-      <div className="flex flex-col items-start gap-2 xl:flex-row" style={{ alignItems: "start" }}>
+      <div
+        id="video-workspace"
+        className={`${studioMode === "editor" ? "flex" : "hidden"} scroll-mt-24 flex-col items-start gap-2 xl:flex-row`}
+        style={{ alignItems: "start" }}
+      >
         <section
           id="video-sources"
           aria-label="Media bin and source monitor"
@@ -3434,7 +3596,7 @@ export default function AdminVideoEditorPage() {
 
         <section
           aria-label="Program monitor and edit timeline"
-                     className={panelClass("monitor", "ve-panel w-full min-w-0 space-y-3 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20 scroll-mt-4 xl:w-auto xl:flex-1")}
+          className={panelClass("monitor", "ve-panel w-full min-w-0 space-y-3 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20 scroll-mt-4 xl:w-auto xl:flex-1")}
         >
           <div className="flex items-center justify-between">
             <div>
@@ -3659,14 +3821,42 @@ export default function AdminVideoEditorPage() {
 
             </div>
           ) : (
-            <p className="rounded-lg border border-dashed border-zinc-800 p-5 text-sm text-zinc-500">
-              Queue an edit or select a recent job to see its progress and preview.
-            </p>
+            <div className="ve-idle-monitor relative overflow-hidden rounded-xl border border-white/10 bg-black">
+              <div className="flex aspect-video w-full flex-col items-center justify-center gap-3 p-6 text-center">
+                <span className="ve-idle-glow flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/25 bg-amber-500/10 text-amber-300 shadow-inner shadow-amber-950/40">
+                  <Clapperboard className="h-5 w-5" />
+                </span>
+                <div>
+                  <p className="text-sm font-medium text-zinc-100">Program monitor ready</p>
+                  <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-zinc-500">
+                    Queue an edit or open a recent project and your rendered sequence will appear here, with transport, scopes and loudness metering.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/5 bg-zinc-950/80 px-3 py-2 font-mono text-[10px] text-zinc-500">
+                <span>PROGRAM · IDLE</span>
+                <span>00:00:00:00</span>
+              </div>
+            </div>
           )}
         </section>
       </div>
 
-      {jobDetail && (
+      {studioMode === "editor" && !jobDetail && (
+        <div id="studio-settings-inline" className="scroll-mt-24">
+          <StudioSettingsHub
+            workspace={workspace}
+            stylePreset={stylePreset}
+            onStylePresetChange={setStylePreset}
+            cameraProfileId={cameraProfileId}
+            onCameraProfileChange={setCameraProfileId}
+            onRefresh={loadWorkspace}
+            hasActiveJob={false}
+          />
+        </div>
+      )}
+
+      {studioMode === "editor" && jobDetail && (
         <section
           aria-label="Edit workspace"
           className="ve-panel w-full min-w-0 space-y-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20"
@@ -7009,7 +7199,7 @@ export default function AdminVideoEditorPage() {
       <section
         id="video-timeline"
         aria-label="Sequence timeline"
-        className={panelClass("timeline", "ve-panel scroll-mt-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20")}
+        className={studioMode === "editor" ? panelClass("timeline", "ve-panel scroll-mt-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20") : "hidden"}
       >
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Timeline</h2>
@@ -7045,7 +7235,7 @@ export default function AdminVideoEditorPage() {
         )}
       </section>
 
-      <section className={panelClass("recent", "ve-panel rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20")}>
+      <section className={studioMode === "editor" ? panelClass("recent", "ve-panel rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20") : "hidden"}>
         <div className="mb-2 flex items-center justify-between border-b border-zinc-700 pb-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-200">Recent projects</h2>
           <span className="text-[10px] text-zinc-500">{workspace?.jobs.length ?? 0} recent</span>
@@ -7264,6 +7454,43 @@ export default function AdminVideoEditorPage() {
           </div>
         );
       })()}
+
+      {settingsOpen && (
+        <div
+          className="fixed inset-0 z-50 overflow-y-auto bg-black/75 p-3 backdrop-blur-sm md:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Studio settings"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSettingsOpen(false);
+          }}
+        >
+          <div className="mx-auto w-full max-w-5xl space-y-3">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-2.5 shadow-xl shadow-black/30 backdrop-blur">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-amber-200">
+                <Settings2 className="h-4 w-4" /> Studio settings
+              </span>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(false)}
+                autoFocus
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-zinc-300 transition hover:bg-white/5 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" /> Close
+              </button>
+            </div>
+            <StudioSettingsHub
+              workspace={workspace}
+              stylePreset={stylePreset}
+              onStylePresetChange={setStylePreset}
+              cameraProfileId={cameraProfileId}
+              onCameraProfileChange={setCameraProfileId}
+              onRefresh={loadWorkspace}
+              hasActiveJob={Boolean(activeJobId && jobDetail)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
