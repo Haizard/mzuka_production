@@ -3224,7 +3224,7 @@ export default function AdminVideoEditorPage() {
                   <span className="truncate text-zinc-500">{shot.galleryTitle}</span>
                 </div>
                 <p className="line-clamp-2 text-[10px] text-zinc-500">{shot.prompt}</p>
-                {shot.error && <p className="text-[10px] text-red-300">{shot.error}</p>}
+                {shot.error && <p className="line-clamp-3 break-words text-[10px] text-red-300" title={shot.error}>{shot.error}</p>}
                 {shot.mediaAssetId && <button type="button" onClick={() => handleAddGeneratedShotAsSource(shot)} className="rounded border border-sky-800 px-2 py-1 text-[10px] text-sky-200 hover:bg-sky-950/40">Use shot as source</button>}
               </div>
             ))}
@@ -3657,6 +3657,21 @@ export default function AdminVideoEditorPage() {
                 </div>
               )}
 
+            </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-zinc-800 p-5 text-sm text-zinc-500">
+              Queue an edit or select a recent job to see its progress and preview.
+            </p>
+          )}
+        </section>
+      </div>
+
+      {jobDetail && (
+        <section
+          aria-label="Edit workspace"
+          className="ve-panel w-full min-w-0 space-y-4 rounded-2xl border border-white/10 bg-gradient-to-b from-zinc-900 to-zinc-950 p-4 shadow-xl shadow-black/20"
+        >
+          <div className="space-y-4">
               {jobDetail.qualityReport && (
                 <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
                   <div className="flex items-center justify-between gap-3">
@@ -6987,14 +7002,9 @@ export default function AdminVideoEditorPage() {
                   <CheckCircle2 className="h-4 w-4" /> Added to the gallery as a draft; it is not released to clients.
                 </p>
               )}
-            </div>
-          ) : (
-            <p className="rounded-lg border border-dashed border-zinc-800 p-5 text-sm text-zinc-500">
-              Queue an edit or select a recent job to see its progress and preview.
-            </p>
-          )}
+          </div>
         </section>
-      </div>
+      )}
 
       <section
         id="video-timeline"
