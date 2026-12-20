@@ -140,6 +140,8 @@ export function StudioSettingsHub({
   onStylePresetChange,
   cameraProfileId,
   onCameraProfileChange,
+  loudnessPreset,
+  onLoudnessPresetChange,
   onRefresh,
   hasActiveJob,
   className = "",
@@ -153,6 +155,8 @@ export function StudioSettingsHub({
   onStylePresetChange: (preset: VideoStylePresetId) => void;
   cameraProfileId: string;
   onCameraProfileChange: (profileId: string) => void;
+  loudnessPreset: keyof typeof LOUDNESS_PRESETS;
+  onLoudnessPresetChange: (preset: keyof typeof LOUDNESS_PRESETS) => void;
   onRefresh: () => Promise<void> | void;
   hasActiveJob: boolean;
   className?: string;
@@ -166,14 +170,13 @@ export function StudioSettingsHub({
     : BUILT_IN_CAMERA_PROFILES[0]?.id ?? "";
   const selectedProfile = allProfiles.find((profile) => profile.id === resolvedProfileId);
   const [grade, setGrade] = useState<VideoEditGrade>(NEUTRAL_VIDEO_EDIT_GRADE);
-  const [loudness, setLoudness] = useState<keyof typeof LOUDNESS_PRESETS>("social");
   const [tracks, setTracks] = useState<MixerTrack[]>(DEFAULT_TRACKS);
   const [buses, setBuses] = useState<MixerBus[]>(DEFAULT_BUSES);
   const [brandNotice, setBrandNotice] = useState<string | null>(null);
 
   const applyNote = hasActiveJob
-    ? "A project is open. Tune these studio settings at any time without interrupting the worker."
-    : "No job is running. Configure looks, cameras, audio, brand and delivery now. Everything here stays available while the worker is idle.";
+    ? "A project is open. Starter look, camera profile, and loudness defaults are saved for new edits and can be applied to the open draft from the Editor controls."
+    : "No job is running. Configure looks, cameras, audio, brand and delivery now. Saved defaults are used when you create a new edit.";
 
   return (
     <section
@@ -307,8 +310,8 @@ export function StudioSettingsHub({
 
             <SettingsCard
               icon={Palette}
-              title="Look lab"
-              description="Test colour wheels, curves and HSL secondary on a neutral sample. Open a project to apply grades to timeline clips."
+              title="Look lab (preview)"
+              description="Preview colour wheels, curves and HSL secondary on a neutral sample. This preview is not saved as a studio default — apply grades to timeline clips in an open project."
               tone="violet"
               action={
                 <button
@@ -316,7 +319,7 @@ export function StudioSettingsHub({
                   onClick={() => setGrade(NEUTRAL_VIDEO_EDIT_GRADE)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition hover:border-white/20 hover:bg-white/5"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" /> Reset look
+                  <RotateCcw className="h-3.5 w-3.5" /> Reset preview
                 </button>
               }
             >
@@ -409,19 +412,19 @@ export function StudioSettingsHub({
           <>
             <SettingsCard
               icon={Volume2}
-              title="Delivery loudness"
-              description="Reference targets for your usual deliverables. Apply a target to a draft's audio chain or choose it on an export preset."
+              title="Default delivery loudness"
+              description="Saved as your studio default for new edits. New jobs use this target; you can still change loudness on an open draft or export preset."
               tone="sky"
             >
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {(Object.keys(LOUDNESS_PRESETS) as Array<keyof typeof LOUDNESS_PRESETS>).map((key) => {
                   const target = LOUDNESS_PRESETS[key];
-                  const active = loudness === key;
+                  const active = loudnessPreset === key;
                   return (
                     <button
                       key={key}
                       type="button"
-                      onClick={() => setLoudness(key)}
+                      onClick={() => onLoudnessPresetChange(key)}
                       aria-pressed={active}
                       className={`rounded-2xl border p-3 text-left transition ${
                         active
@@ -447,8 +450,8 @@ export function StudioSettingsHub({
 
             <SettingsCard
               icon={SlidersHorizontal}
-              title="Mixer preview"
-              description="Work with channel strips, inserts, sends and automation even when no timeline is open."
+              title="Mixer preview (not saved)"
+              description="Preview channel strips, inserts, sends and buses. This layout is not saved as a studio default — use the Mixer inside an open project to make real timeline audio changes."
               tone="violet"
             >
               <AudioMixer

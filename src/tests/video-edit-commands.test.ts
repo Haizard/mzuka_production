@@ -117,6 +117,32 @@ describe("video edit commands", () => {
     expect(run("plan.style", { style: "cinematic" }).style).toBe("cinematic");
   });
 
+  it("keeps existing grade values when patching only one field (no default reset)", () => {
+    const graded = applyVideoEditCommand(base, "segment.grade", { index: 0, grade: { contrast: 1.4 } }, context);
+    const patched = applyVideoEditCommand(graded, "segment.grade", { index: 0, grade: { exposure: 0.5 } }, context);
+    expect(patched.segments[0]?.grade?.exposure).toBe(0.5);
+    expect(patched.segments[0]?.grade?.contrast).toBe(1.4);
+  });
+
+  it("supports real motion fields and overlay style updates", () => {
+    const motion = run("segment.motion", { index: 0, motion: { scale: 1.2, rotation: 5, opacity: 0.9 } });
+    expect(motion.segments[0]?.motion).toMatchObject({ scale: 1.2, rotation: 5, opacity: 0.9 });
+    expect(() => run("segment.motion", { index: 0, motion: { push: 0.1 } as never })).toThrow();
+
+    const titled = run("overlay.add", { text: "Hi", startSeconds: 0, endSeconds: 2, fontFamily: "sans" });
+    const updated = applyVideoEditCommand(titled, "overlay.update", { index: 0, fontSizeRatio: 0.08, outlineWidth: 3, fontFamily: "kit:brand-1" }, context);
+    expect(updated.overlays[0]).toMatchObject({ fontSizeRatio: 0.08, outlineWidth: 3, fontFamily: "kit:brand-1" });
+  });
+
+  it("supports shape path add and clears speed timing conflicts on segment.update", () => {
+    const shaped = run("shape.add", { kind: "path", path: "M 0.1 0.1 L 0.9 0.1 L 0.9 0.9 Z", startSeconds: 0, endSeconds: 1 });
+    expect(shaped.shapes?.[0]?.path).toContain("M 0.1");
+    const sped = run("segment.speed", { index: 0, speed: 1.5 });
+    const updated = applyVideoEditCommand(sped, "segment.update", { index: 0, speed: 1.25 }, context);
+    expect(updated.segments[0]?.speed).toBe(1.25);
+    expect(updated.segments[0]?.speedCurve).toBeUndefined();
+  });
+
   it("keeps curves, detail, LUT, log conversion, secondary and wheels in grade patches", () => {
     const gradePatch = {
       exposure: 0.4,

@@ -28,26 +28,39 @@ export function AdvancedAiPanel({ jobId, galleryId, sourceAssetIds, activeSource
 
   if (!jobId || !galleryId) {
     return (
-      <section className="ve-panel flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-violet-500/25 bg-gradient-to-b from-violet-950/15 to-zinc-950/60 px-5 py-12 text-center">
-        <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-violet-500/30 bg-violet-500/10 text-violet-200">
-          <Wand2 className="h-5 w-5" />
-        </span>
-        <div>
-          <h3 className="text-base font-semibold tracking-tight text-white">AI tools unlock with an open project</h3>
-          <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-zinc-400">
-            Select clips and queue an edit in the Editor, then come back here for transcript search, generative transformations, speaker cleanup, short-form repurposing and revision comparison.
-          </p>
-        </div>
-        {onOpenEditor ? (
-          <button
-            type="button"
-            onClick={onOpenEditor}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 px-4 py-2 text-xs font-semibold text-black shadow-lg shadow-amber-950/30 transition hover:brightness-105"
-          >
-            Open the Editor <ArrowRight className="h-3.5 w-3.5" />
-          </button>
-        ) : null}
-      </section>
+      <div className="space-y-3">
+        <section className="ve-panel flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-violet-500/25 bg-gradient-to-b from-violet-950/15 to-zinc-950/60 px-5 py-10 text-center">
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-violet-500/30 bg-violet-500/10 text-violet-200">
+            <Wand2 className="h-5 w-5" />
+          </span>
+          <div>
+            <h3 className="text-base font-semibold tracking-tight text-white">AI tools unlock with an open project</h3>
+            <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-zinc-400">
+              Select clips and queue an edit in the Editor, then come back here for transcript search, generative transformations, speaker cleanup, short-form repurposing and revision comparison.
+            </p>
+          </div>
+          {onOpenEditor ? (
+            <button
+              type="button"
+              onClick={onOpenEditor}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 to-amber-500 px-4 py-2 text-xs font-semibold text-black shadow-lg shadow-amber-950/30 transition hover:brightness-105"
+            >
+              Open the Editor <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </section>
+        {capabilityReport && <div className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-medium text-amber-100">Provider capability check</h4>
+              <p className="mt-1 text-[10px] text-amber-200/70">Free local/config check only — no AI jobs, no provider calls, no credits spent. Gemini can be configured in Admin Settings or by server env; specialist tools show what is actually needed.</p>
+            </div>
+            <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200">No cost</span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1">{Object.entries(capabilityReport.configuredProviders).map(([provider, configured]) => <span key={provider} className={`rounded px-2 py-1 text-[10px] ${configured ? "bg-emerald-950 text-emerald-200" : "bg-zinc-900 text-zinc-500"}`}>{provider}: {configured ? "configured" : "not configured"}</span>)}</div>
+          <div className="mt-3 grid gap-2 md:grid-cols-2">{capabilityReport.capabilities.map((item) => <div key={item.label} className="rounded bg-zinc-950/60 p-2 text-[10px] text-zinc-400"><div className="flex flex-wrap items-center gap-1"><span className="font-medium text-zinc-200">{item.label}</span><span className={`rounded px-1.5 py-0.5 ${item.currentImplementation === "LOCAL" ? "bg-emerald-950/70 text-emerald-200" : item.currentImplementation === "GEMINI" ? "bg-sky-950/70 text-sky-200" : "bg-amber-950/70 text-amber-200"}`}>{item.currentImplementation === "PROVIDER_REQUIRED" ? "Needs provider" : item.currentImplementation === "GEMINI" ? "Gemini workflow" : "Local"}</span></div>{item.currentImplementation === "PROVIDER_REQUIRED" ? <p className="mt-1 text-amber-300">Recommended: {item.recommendedProviders.join(" / ")}</p> : null}<p className="mt-1">{item.note}</p></div>)}</div>
+        </div>}
+      </div>
     );
   }
   const toggle = (list: string[], value: string, setter: (next: string[]) => void) => setter(list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
@@ -57,7 +70,7 @@ export function AdvancedAiPanel({ jobId, galleryId, sourceAssetIds, activeSource
   return <section className="space-y-3 rounded-xl border border-violet-900/50 bg-violet-950/10 p-4">
     <VideoEditCollaboration jobId={jobId} onRemoteChange={onRefresh} />
     <div><h3 className="font-medium text-violet-100">Advanced AI workflows</h3><p className="mt-1 text-xs text-zinc-500">Search every evidence source, prepare references, and queue non-destructive AI requests for staff review.</p></div>
-    {capabilityReport && <div className="rounded border border-amber-900/60 bg-amber-950/20 p-3"><h4 className="text-xs font-medium text-amber-100">Provider capability check</h4><p className="mt-1 text-[10px] text-amber-200/70">Gemini remains the default planner and vision provider. Specialist operations show the provider needed for a reliable final result.</p><div className="mt-2 flex flex-wrap gap-1">{Object.entries(capabilityReport.configuredProviders).map(([provider, configured]) => <span key={provider} className={`rounded px-2 py-1 text-[10px] ${configured ? "bg-emerald-950 text-emerald-200" : "bg-zinc-900 text-zinc-500"}`}>{provider}: {configured ? "configured" : "not configured"}</span>)}</div><div className="mt-3 grid gap-2 md:grid-cols-2">{capabilityReport.capabilities.filter((item) => item.currentImplementation === "PROVIDER_REQUIRED").map((item) => <div key={item.label} className="rounded bg-zinc-950/60 p-2 text-[10px] text-zinc-400"><span className="font-medium text-zinc-200">{item.label}</span><span className="ml-1 text-amber-300">Needs {item.recommendedProviders.join(" / ")}</span><p className="mt-1">{item.note}</p></div>)}</div></div>}
+    {capabilityReport && <div className="rounded border border-amber-900/60 bg-amber-950/20 p-3"><div className="flex flex-wrap items-start justify-between gap-2"><div><h4 className="text-xs font-medium text-amber-100">Provider capability check</h4><p className="mt-1 text-[10px] text-amber-200/70">Free local/config check only — no AI jobs, no provider calls, no credits spent. Gemini can be configured in Admin Settings or by server env.</p></div><span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200">No cost</span></div><div className="mt-2 flex flex-wrap gap-1">{Object.entries(capabilityReport.configuredProviders).map(([provider, configured]) => <span key={provider} className={`rounded px-2 py-1 text-[10px] ${configured ? "bg-emerald-950 text-emerald-200" : "bg-zinc-900 text-zinc-500"}`}>{provider}: {configured ? "configured" : "not configured"}</span>)}</div><div className="mt-3 grid gap-2 md:grid-cols-2">{capabilityReport.capabilities.map((item) => <div key={item.label} className="rounded bg-zinc-950/60 p-2 text-[10px] text-zinc-400"><div className="flex flex-wrap items-center gap-1"><span className="font-medium text-zinc-200">{item.label}</span><span className={`rounded px-1.5 py-0.5 ${item.currentImplementation === "LOCAL" ? "bg-emerald-950/70 text-emerald-200" : item.currentImplementation === "GEMINI" ? "bg-sky-950/70 text-sky-200" : "bg-amber-950/70 text-amber-200"}`}>{item.currentImplementation === "PROVIDER_REQUIRED" ? "Needs provider" : item.currentImplementation === "GEMINI" ? "Gemini workflow" : "Local"}</span></div>{item.currentImplementation === "PROVIDER_REQUIRED" ? <p className="mt-1 text-amber-300">Recommended: {item.recommendedProviders.join(" / ")}</p> : null}<p className="mt-1">{item.note}</p></div>)}</div></div>}
     <div className="grid gap-3 md:grid-cols-2">
       <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-3"><h4 className="text-xs font-medium text-zinc-200">Speaker and voice cleanup</h4><label className="flex gap-2 text-xs text-zinc-400"><input type="checkbox" checked={speakerDetection} onChange={(event) => setSpeakerDetection(event.target.checked)} className="accent-violet-500" />Detect speakers and suggest dialogue leveling/noise reduction</label><div className="flex flex-wrap gap-2"><button type="button" disabled={busy} onClick={() => void run(() => analyzeVideoEditorAudioAction(jobId))} className="rounded border border-violet-800 px-2 py-1 text-xs text-violet-200 disabled:opacity-40">Analyze dialogue</button><button type="button" disabled={busy} onClick={() => void run(() => applyVideoEditorAudioCleanupAction(jobId))} className="rounded border border-emerald-800 px-2 py-1 text-xs text-emerald-200 disabled:opacity-40">Apply cleanup</button></div></div>
       <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-3"><h4 className="text-xs font-medium text-zinc-200">Search transcript, visuals, and audio</h4><div className="flex gap-2"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="e.g. applause, close-up, vows" className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white" /><button type="button" disabled={busy || query.trim().length < 2} onClick={() => void run(async () => { const result = await searchVideoEditorSourcesAction({ jobId, query }); if (result.success) setHits(result.hits ?? []); return result; })} className="rounded border border-sky-800 px-2 py-1 text-xs text-sky-200 disabled:opacity-40">Search</button></div>{hits.slice(0, 5).map((hit, index) => <div key={`${hit.kind}-${hit.startSeconds}-${index}`} className="text-[10px] text-zinc-400">{hit.kind} · Clip {hit.clipNumber} · {hit.startSeconds.toFixed(2)}s · {hit.text}</div>)}</div>

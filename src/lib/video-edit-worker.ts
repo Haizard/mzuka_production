@@ -42,8 +42,12 @@ import {
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
 import {
+  applyCameraProfileToClip,
+  applyCameraProfileToPlan,
   buildCameraProfilePromptBlock,
+  buildProfileGrade,
   captureCameraProfileSnapshots,
+  collectCameraProfileIds,
   enforceCameraProfileAiRules,
   getCameraProfile,
   getCameraProfileFromPlan,
@@ -52,7 +56,8 @@ import {
 } from "@/lib/camera-profiles";
 import { loadCameraLutLibrary } from "@/lib/camera-luts";
 import { resolveLensCorrection, runStabilizeTwoPass, shouldStabilizeSegment } from "@/lib/video-edit-lens";
-import { resolveLoudnessTarget } from "@/lib/video-edit-dialogue";
+import { resolveLoudnessTarget, LOUDNESS_PRESETS } from "@/lib/video-edit-dialogue";
+import { applyVideoStylePreset, type VideoStylePresetId } from "@/lib/video-style-presets";
 import { buildScc } from "@/lib/video-edit-interchange";
 import {
   buildDeliveryManifest,
@@ -1295,6 +1300,68 @@ function profileIdForPlan(plan: Pick<VideoEditPlan, "cameraProfileId" | "segment
   return plan.cameraProfileId ?? plan.segments.find((segment) => segment.cameraProfileId)?.cameraProfileId;
 }
 
+async function materializePlanCameraProfiles(plan: VideoEditPlan): Promise<{ plan: VideoEditPlan; primaryProfile?: CameraProfile }> {
+  let next = plan;
+  const ids = collectCameraProfileIds(next);
+  const resolved: CameraProfile[] = [];
+  for (const id of ids) {
+    const profile = await loadCameraProfile(id, next);
+    if (profile) resolved.push(profile);
+  }
+  if (resolved.length === 0) return { plan: next };
+
+  const byId = (profileId: string | undefined) => profileId ? resolved.find((p) => p.id === profileId || p.slug === profileId) : undefined;
+
+  if (next.cameraProfileId) {
+    const profile = byId(next.cameraProfileId);
+    if (profile) {
+      next = applyCameraProfileToPlan(next, profile.id, {
+        storedProfiles: resolved,
+        preserveExistingGrade: true,
+        applyOutput: true,
+        linkPlan: true,
+        applyAudio: true,
+      });
+    }
+  }
+
+  for (let index = 0; index < next.segments.length; index++) {
+    const profile = byId(next.segments[index]?.cameraProfileId);
+    if (!profile) continue;
+    next = applyCameraProfileToClip(next, profile.id, index, {
+      storedProfiles: resolved,
+      preserveExistingGrade: true,
+      applyOutput: false,
+    });
+  }
+
+  if (next.tracks?.length) {
+    next = {
+      ...next,
+      tracks: next.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) => {
+          const profile = byId(clip.cameraProfileId ?? next.cameraProfileId);
+          if (!profile) return clip;
+          const profileGrade = buildProfileGrade(profile);
+          return {
+            ...clip,
+            grade: clip.grade ? { ...profileGrade, ...clip.grade } : profileGrade,
+            ...(profile.lensCorrection && !clip.lensCorrection ? { lensCorrection: profile.lensCorrection } : {}),
+            ...(clip.effect === undefined && profile.grade.effect ? { effect: profile.grade.effect } : {}),
+            ...(clip.effectIntensity === undefined && profile.grade.effectIntensity !== undefined ? { effectIntensity: profile.grade.effectIntensity } : {}),
+          };
+        }),
+      })),
+    };
+  }
+
+  const primary = byId(next.cameraProfileId) ?? resolved[0];
+  if (primary?.output?.codec && !next.codec) next = { ...next, codec: primary.output.codec };
+  next = captureCameraProfileSnapshots(next, resolved);
+  return { plan: next, primaryProfile: primary };
+}
+
 async function generatePlan(
   prompt: string,
   durations: number[],
@@ -1666,15 +1733,36 @@ async function processClaimedJob(jobId: string) {
     let cameraProfile: CameraProfile | undefined;
     if (job.plan) {
       plan = validateVideoEditPlan(job.plan, clipDurations, { hasMusicTrack });
-      cameraProfile = await loadCameraProfile(profileIdForPlan(plan), plan);
-      if (cameraProfile?.output?.codec && !plan.codec) {
-        plan = { ...plan, codec: cameraProfile.output.codec };
-      }
-      plan = captureCameraProfileSnapshots(plan, cameraProfile ? [cameraProfile] : []);
+      const materialized = await materializePlanCameraProfiles(plan);
+      plan = validateVideoEditPlan(materialized.plan, clipDurations, { hasMusicTrack });
+      cameraProfile = materialized.primaryProfile;
       if (!plan.summary) plan.summary = buildPlanSummary(plan);
     } else if (job.planningMode === "MANUAL") {
       plan = createManualVideoEditPlan(clipDurations);
+      const defaults = job.revisionContext && typeof job.revisionContext === "object" && !Array.isArray(job.revisionContext)
+        ? (job.revisionContext as Record<string, unknown>)
+        : undefined;
+      const stylePreset = typeof defaults?.stylePreset === "string" ? defaults.stylePreset as VideoStylePresetId : undefined;
+      const cameraProfileId = typeof defaults?.cameraProfileId === "string" ? defaults.cameraProfileId : undefined;
+      const loudnessPreset = typeof defaults?.loudnessPreset === "string" ? defaults.loudnessPreset as keyof typeof LOUDNESS_PRESETS : undefined;
+      if (stylePreset) {
+        try { plan = applyVideoStylePreset(plan, stylePreset); } catch { /* keep default */ }
+      }
+      if (cameraProfileId) {
+        try {
+          const loaded = await loadCameraProfile(cameraProfileId);
+          if (loaded) plan = applyCameraProfileToPlan(plan, loaded.id, { storedProfiles: [loaded], preserveExistingGrade: true, applyOutput: true, linkPlan: true, applyAudio: true });
+        } catch { /* keep default */ }
+      }
+      if (loudnessPreset && LOUDNESS_PRESETS[loudnessPreset]) {
+        plan = {
+          ...plan,
+          normalizeLoudness: true,
+          audioChain: { ...(plan.audioChain ?? {}), loudnessTarget: { ...LOUDNESS_PRESETS[loudnessPreset] } },
+        };
+      }
       if (!plan.summary) plan.summary = buildPlanSummary(plan);
+      plan = captureCameraProfileSnapshots(plan, cameraProfile ? [cameraProfile] : []);
       await updateProcessingJob(job.id, {
         status: "AWAITING_PLAN_REVIEW",
         progress: 45,
@@ -1685,12 +1773,20 @@ async function processClaimedJob(jobId: string) {
     } else {
       if (!job.aiProvider) throw new Error("This AI edit has no configured planner.");
       const brain = decidePlatformBrain({ studio: "VIDEO_EDITOR", task: "EDIT", prompt: job.prompt, socialShortForm: Boolean(job.socialCampaignId) });
-      const previousPlan = job.revisionContext
-        ? validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack })
+      const defaults = job.revisionContext && typeof job.revisionContext === "object" && !Array.isArray(job.revisionContext) && (job.revisionContext as Record<string, unknown>).__editorDefaults === true
+        ? (job.revisionContext as Record<string, unknown>)
         : undefined;
+      let previousPlan: VideoEditPlan | undefined;
+      if (job.revisionContext && !defaults) {
+        try {
+          previousPlan = validateVideoEditPlan(job.revisionContext, clipDurations, { hasMusicTrack });
+        } catch {
+          previousPlan = undefined;
+        }
+      }
       cameraProfile = previousPlan
         ? await loadCameraProfile(profileIdForPlan(previousPlan), previousPlan)
-        : undefined;
+        : (typeof defaults?.cameraProfileId === "string" ? await loadCameraProfile(defaults.cameraProfileId) : undefined);
       plan = await generatePlan(
         job.prompt,
         clipDurations,
@@ -1703,6 +1799,23 @@ async function processClaimedJob(jobId: string) {
       );
       if (cameraProfile?.output?.codec && !plan.codec) {
         plan = { ...plan, codec: cameraProfile.output.codec };
+      }
+      const stylePreset = typeof defaults?.stylePreset === "string" ? defaults.stylePreset as VideoStylePresetId : undefined;
+      if (stylePreset) {
+        try { plan = applyVideoStylePreset(plan, stylePreset); } catch { /* keep generated plan */ }
+      }
+      const loudnessPreset = typeof defaults?.loudnessPreset === "string" ? defaults.loudnessPreset as keyof typeof LOUDNESS_PRESETS : undefined;
+      if (loudnessPreset && LOUDNESS_PRESETS[loudnessPreset]) {
+        plan = {
+          ...plan,
+          normalizeLoudness: true,
+          audioChain: { ...(plan.audioChain ?? {}), loudnessTarget: { ...LOUDNESS_PRESETS[loudnessPreset] } },
+        };
+      }
+      if (cameraProfile && !previousPlan) {
+        try {
+          plan = applyCameraProfileToPlan(plan, cameraProfile.id, { storedProfiles: [cameraProfile], preserveExistingGrade: true, applyOutput: true, linkPlan: true, applyAudio: true });
+        } catch { /* keep generated plan */ }
       }
       await updateProcessingJob(job.id, {
         progress: 45,
@@ -1747,9 +1860,9 @@ async function processClaimedJob(jobId: string) {
     if (plan.exportPresetId && !exportPreset) {
       throw new Error(`Unknown export preset "${plan.exportPresetId}".`);
     }
-    const captionDelivery: VideoCaptionDeliveryMode = exportPreset
-      ? (plan.captionDelivery ?? exportPreset.captionMode)
-      : "burn-in";
+    // Caption delivery is a real plan setting: honor it even when no export preset is selected.
+    const captionDelivery: VideoCaptionDeliveryMode =
+      (plan.captionDelivery ?? exportPreset?.captionMode ?? "burn-in") as VideoCaptionDeliveryMode;
     const presetWarnings: string[] = [];
     if (exportPreset) {
       const presetCheck = validateExportPresetForPlan({
@@ -1820,6 +1933,9 @@ async function processClaimedJob(jobId: string) {
           backgroundColor: overlay.backgroundColor,
           backgroundOpacity: overlay.backgroundOpacity,
           shadow: overlay.shadow,
+          letterSpacing: overlay.letterSpacing,
+          italic: overlay.italic,
+          smallCaps: overlay.smallCaps,
         })
       )).png().toFile(overlayPath);
       overlayPaths.push(overlayPath);

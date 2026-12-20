@@ -3237,11 +3237,21 @@ export function buildFfmpegArgs(
     );
     if (plan.audio === "music") {
       outputAudio = "music";
+      // Music-only mode still respects master audio cleanup/EQ/loudness chain settings.
+      const chainFilters = buildAudioChainFilters(plan.audioChain, { models: options.arnndnModels, warnings: options.warnings });
+      if (chainFilters.length > 0) {
+        filters.push(`[${outputAudio}]${chainFilters.join(",")}[amusicproc]`);
+        outputAudio = "amusicproc";
+      }
     } else if (plan.duckMusic) {
       // Music keyed against the program mix: the voice track pulls the bed down.
+      // duckAmountDb controls how far the bed drops (negative dB). Default -12 dB.
+      const duckAmountDb = Math.max(-30, Math.min(0, plan.duckAmountDb ?? -12));
+      const threshold = Math.max(0.003, Math.min(0.2, dbToGain(duckAmountDb) * 0.08));
+      const ratio = duckAmountDb <= -20 ? 14 : duckAmountDb <= -10 ? 10 : 6;
       filters.push(`[${outputAudio}]asplit=2[duckprogram][duckside]`);
       filters.push(
-        "[music][duckside]sidechaincompress=threshold=0.02:ratio=10:attack=15:release=350:" +
+        `[music][duckside]sidechaincompress=threshold=${threshold.toFixed(4)}:ratio=${ratio}:attack=15:release=350:` +
         "level_sc=1:makeup=1[musicduck]"
       );
       filters.push(
@@ -3249,7 +3259,7 @@ export function buildFfmpegArgs(
       );
       outputAudio = "amixed";
     } else {
-      filters.push(`[${audioOutput}][music]amix=inputs=2:duration=first:dropout_transition=2[amixed]`);
+      filters.push(`[${outputAudio}][music]amix=inputs=2:duration=first:dropout_transition=2[amixed]`);
       outputAudio = "amixed";
     }
   }

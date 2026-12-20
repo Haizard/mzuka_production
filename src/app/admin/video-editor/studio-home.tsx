@@ -74,6 +74,8 @@ export function StudioHome({
   onStylePresetChange,
   cameraProfileId,
   onCameraProfileChange,
+  loudnessPreset,
+  onLoudnessPresetChange,
   onRefresh,
   onStartEdit,
   onOpenAiTools,
@@ -84,6 +86,8 @@ export function StudioHome({
   onStylePresetChange: (preset: VideoStylePresetId) => void;
   cameraProfileId: string;
   onCameraProfileChange: (profileId: string) => void;
+  loudnessPreset: "social" | "web" | "broadcast" | "cinema";
+  onLoudnessPresetChange: (preset: "social" | "web" | "broadcast" | "cinema") => void;
   onRefresh: () => Promise<void> | void;
   onStartEdit: () => void;
   onOpenAiTools: () => void;
@@ -275,6 +279,8 @@ export function StudioHome({
           onStylePresetChange={onStylePresetChange}
           cameraProfileId={cameraProfileId}
           onCameraProfileChange={onCameraProfileChange}
+          loudnessPreset={loudnessPreset}
+          onLoudnessPresetChange={onLoudnessPresetChange}
           onRefresh={onRefresh}
           hasActiveJob={Boolean(jobs.some((job) => ["QUEUED", "PROCESSING", "PAUSED"].includes(job.status)))}
         />

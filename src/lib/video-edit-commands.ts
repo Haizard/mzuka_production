@@ -2,9 +2,13 @@ import { z } from "zod";
 import {
   NEUTRAL_VIDEO_EDIT_GRADE,
   NEUTRAL_VIDEO_EDIT_MOTION,
+  VIDEO_EDIT_CODECS,
   VIDEO_EDIT_EFFECTS,
+  VIDEO_EDIT_FONT_FAMILY_PATTERN,
   VIDEO_EDIT_TRANSITIONS,
   VideoEditGradeSchema,
+  VideoEditTrackClipSchema,
+  getVideoEditDuration,
   rippleDeleteVideoEditSegment,
   rollVideoEditCut,
   rollVideoEditLayer,
@@ -20,6 +24,25 @@ import {
   VideoEditFreezeFrameSchema,
   VideoEditSpeedCurveSchema,
 } from "@/lib/video-edit-speed";
+import { VideoLensCorrectionSchema, VideoStabilizeSchema } from "@/lib/video-edit-lens";
+import {
+  LOUDNESS_PRESETS,
+  VideoDeEsserSettingsSchema,
+  VideoDeReverbSchema,
+  VideoLoudnessTargetSchema,
+  VideoNoisePrintSchema,
+  VideoVoiceIsolationSchema,
+  type LoudnessPresetId,
+} from "@/lib/video-edit-dialogue";
+import {
+  VIDEO_CAPTION_DELIVERY_MODES,
+  VIDEO_EXPORT_PRESET_IDS,
+  applyExportPreset,
+} from "@/lib/video-export-presets";
+import {
+  BrandKitSnapshotSchema,
+  applyBrandKitToPlan,
+} from "@/lib/brand-kits";
 
 /**
  * Command registry for the video editor.
@@ -51,8 +74,172 @@ const POSITION = z.enum(["top", "center", "bottom"]);
 const HEX_COLOR = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const EFFECTS = z.enum([...VIDEO_EDIT_EFFECTS] as [string, ...string[]]);
 const TRANSITIONS = z.enum([...VIDEO_EDIT_TRANSITIONS] as [string, ...string[]]);
-/** Partial grade patch: keeps curves, detail, LUT, log conversion, secondary and wheels. */
-const GRADE_PATCH = VideoEditGradeSchema.partial().strict();
+const FONT_FAMILY = z.string().trim().min(1).max(80)
+  .regex(VIDEO_EDIT_FONT_FAMILY_PATTERN, "Unsupported font family.");
+
+/**
+ * Partial grade patch. Every field is truly optional: unlike a `.partial()` of
+ * VideoEditGradeSchema, parsing does not insert the neutral defaults, so a
+ * patch that only sets `exposure` keeps the existing contrast, curves and LUT.
+ */
+const GRADE_SHAPE = VideoEditGradeSchema.shape;
+const GRADE_PATCH = z.object({
+  exposure: z.number().finite().min(-2).max(2).optional(),
+  contrast: z.number().finite().min(0.5).max(2).optional(),
+  saturation: z.number().finite().min(0).max(2).optional(),
+  temperature: z.number().finite().min(-1).max(1).optional(),
+  tint: z.number().finite().min(-1).max(1).optional(),
+  highlights: z.number().finite().min(-1).max(1).optional(),
+  shadows: z.number().finite().min(-1).max(1).optional(),
+  vignette: z.number().finite().min(0).max(1).optional(),
+  whites: z.number().finite().min(-1).max(1).optional(),
+  blacks: z.number().finite().min(-1).max(1).optional(),
+  vibrance: z.number().finite().min(-1).max(1).optional(),
+  wheels: GRADE_SHAPE.wheels.optional(),
+  curvePoints: GRADE_SHAPE.curvePoints.optional(),
+  curves: GRADE_SHAPE.curves.optional(),
+  logConversion: GRADE_SHAPE.logConversion.optional(),
+  detail: GRADE_SHAPE.detail.optional(),
+  lut: GRADE_SHAPE.lut.optional(),
+  secondary: GRADE_SHAPE.secondary.optional(),
+}).strict();
+
+const OVERLAY_STYLE_FIELDS = {
+  fontFamily: FONT_FAMILY.optional(),
+  fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
+  fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+  color: HEX_COLOR.optional(),
+  uppercase: z.boolean().optional(),
+  align: z.enum(["left", "center", "right"]).optional(),
+  offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
+  offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
+  outlineColor: HEX_COLOR.optional(),
+  outlineWidth: z.number().finite().min(0).max(6).optional(),
+  backgroundColor: HEX_COLOR.optional(),
+  backgroundOpacity: z.number().finite().min(0).max(1).optional(),
+  shadow: z.boolean().optional(),
+  letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
+  italic: z.boolean().optional(),
+  smallCaps: z.boolean().optional(),
+};
+
+const OVERLAY_ADD_SCHEMA = z.object({
+  text: z.string().trim().min(1).max(120),
+  startSeconds: z.number().finite().min(0),
+  endSeconds: z.number().finite().positive(),
+  position: POSITION.default("bottom"),
+  ...OVERLAY_STYLE_FIELDS,
+}).strict();
+
+const OVERLAY_UPDATE_SCHEMA = z.object({
+  index: z.number().int().min(0).max(7),
+  text: z.string().trim().min(1).max(120).optional(),
+  startSeconds: z.number().finite().min(0).optional(),
+  endSeconds: z.number().finite().positive().optional(),
+  position: POSITION.optional(),
+  ...OVERLAY_STYLE_FIELDS,
+}).strict();
+
+const SHAPE_FIELDS = {
+  kind: z.enum(["rect", "ellipse", "polygon", "path"]).optional(),
+  x: z.number().finite().min(0).max(1).optional(),
+  y: z.number().finite().min(0).max(1).optional(),
+  width: z.number().finite().min(0.01).max(1).optional(),
+  height: z.number().finite().min(0.01).max(1).optional(),
+  points: z.array(z.object({
+    x: z.number().finite().min(0).max(1),
+    y: z.number().finite().min(0).max(1),
+  }).strict()).min(3).max(24).optional(),
+  path: z.string().trim().min(1).max(4000)
+    .regex(/^[MmZzLlHhVvCcSsQqTtAa0-9+\-.,\s]*$/, "SVG path contains unsupported characters.")
+    .optional(),
+  color: HEX_COLOR.optional(),
+  opacity: z.number().finite().min(0).max(1).optional(),
+  rotation: z.number().finite().min(-180).max(180).optional(),
+  startSeconds: z.number().finite().min(0).optional(),
+  endSeconds: z.number().finite().positive().optional(),
+};
+
+function shapeGeometryComplete(shape: {
+  kind: "rect" | "ellipse" | "polygon" | "path";
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  points?: Array<{ x: number; y: number }>;
+  path?: string;
+}) {
+  if (shape.kind === "polygon") return Array.isArray(shape.points) && shape.points.length >= 3;
+  if (shape.kind === "path") return typeof shape.path === "string" && shape.path.length > 0;
+  return shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined;
+}
+
+const SHAPE_ADD_SCHEMA = z.object({
+  ...SHAPE_FIELDS,
+  kind: z.enum(["rect", "ellipse", "polygon", "path"]).default("rect"),
+  color: HEX_COLOR.default("#000000"),
+  opacity: z.number().finite().min(0).max(1).default(1),
+  rotation: z.number().finite().min(-180).max(180).default(0),
+  startSeconds: z.number().finite().min(0),
+  endSeconds: z.number().finite().positive(),
+}).strict().refine(shapeGeometryComplete, { message: "Shape geometry is incomplete for its kind." });
+
+const SHAPE_UPDATE_SCHEMA = z.object({
+  index: z.number().int().min(0).max(7),
+  ...SHAPE_FIELDS,
+}).strict();
+
+const TRACK_KINDS = z.enum(["video", "audio"]);
+const FRAME_RATE = z.union([
+  z.literal(23.976), z.literal(24), z.literal(25), z.literal(29.97),
+  z.literal(30), z.literal(50), z.literal(59.94), z.literal(60),
+]);
+const CAPTION_STYLE_PATCH = z.object({
+  position: POSITION.optional(),
+  fontFamily: FONT_FAMILY.optional(),
+  fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
+  fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
+  color: HEX_COLOR.optional(),
+  outlineColor: HEX_COLOR.optional(),
+  outlineWidth: z.number().finite().min(0).max(6).optional(),
+  backgroundColor: HEX_COLOR.optional(),
+  backgroundOpacity: z.number().finite().min(0).max(1).optional(),
+  shadow: z.boolean().optional(),
+}).strict();
+const AUDIO_CHAIN_PATCH = z.object({
+  gainTrimDb: z.number().finite().min(-12).max(12).optional(),
+  highpassHz: z.number().finite().min(20).max(2000).optional(),
+  lowpassHz: z.number().finite().min(1000).max(20000).optional(),
+  humHz: z.enum(["50", "60", "none"]).optional(),
+  eq: z.array(z.object({
+    frequency: z.number().finite().min(20).max(20000),
+    gain: z.number().finite().min(-20).max(20),
+    width: z.number().finite().min(0.1).max(4).optional(),
+  }).strict()).max(5).optional(),
+  compressor: z.boolean().optional(),
+  limiter: z.boolean().optional(),
+  deEsser: z.union([z.boolean(), VideoDeEsserSettingsSchema]).optional(),
+  denoise: z.boolean().optional(),
+  denoiseStrength: z.number().finite().min(0).max(1).optional(),
+  voiceIsolation: VideoVoiceIsolationSchema.optional(),
+  deReverb: VideoDeReverbSchema.optional(),
+  noisePrint: VideoNoisePrintSchema.optional(),
+  loudnessTarget: VideoLoudnessTargetSchema.optional(),
+}).strict();
+const TRACK_PATCH = z.object({
+  name: z.string().trim().min(1).max(40).optional(),
+  enabled: z.boolean().optional(),
+  muted: z.boolean().optional(),
+  solo: z.boolean().optional(),
+  volume: z.number().finite().min(0).max(2).optional(),
+  pan: z.number().finite().min(-1).max(1).optional(),
+  opacity: z.number().finite().min(0).max(1).optional(),
+  output: z.string().trim().min(1).max(40).optional(),
+}).strict();
+
+function planWithTrack(plan: VideoEditPlan, track: NonNullable<VideoEditPlan["tracks"]>[number]): VideoEditPlan {
+  return { ...plan, tracks: [...(plan.tracks ?? []), track] };
+}
 
 function defineCommand<S extends z.ZodType>(
   name: string,
@@ -217,28 +404,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
   defineCommand(
     "overlay.add",
     "Add a styled title card to the finished timeline.",
-    z.object({
-      text: z.string().trim().min(1).max(120),
-      startSeconds: z.number().finite().min(0),
-      endSeconds: z.number().finite().positive(),
-      position: POSITION.default("bottom"),
-      fontFamily: z.enum(["sans", "serif", "mono"]).optional(),
-      fontSizeRatio: z.number().finite().min(0.02).max(0.12).optional(),
-      fontWeight: z.union([z.literal(400), z.literal(600), z.literal(700), z.literal(900)]).optional(),
-      color: HEX_COLOR.optional(),
-      uppercase: z.boolean().optional(),
-      align: z.enum(["left", "center", "right"]).optional(),
-      offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
-      offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
-      outlineColor: HEX_COLOR.optional(),
-      outlineWidth: z.number().finite().min(0).max(6).optional(),
-      backgroundColor: HEX_COLOR.optional(),
-      backgroundOpacity: z.number().finite().min(0).max(1).optional(),
-      shadow: z.boolean().optional(),
-      letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
-      italic: z.boolean().optional(),
-      smallCaps: z.boolean().optional(),
-    }).strict(),
+    OVERLAY_ADD_SCHEMA,
     (plan, params) => ({
       ...plan,
       overlays: [...plan.overlays, params as VideoEditPlan["overlays"][number]],
@@ -256,22 +422,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
   defineCommand(
     "overlay.update",
     "Merge style or timing changes into an existing title card.",
-    z.object({
-      index: z.number().int().min(0).max(7),
-      text: z.string().trim().min(1).max(120).optional(),
-      startSeconds: z.number().finite().min(0).optional(),
-      endSeconds: z.number().finite().positive().optional(),
-      position: POSITION.optional(),
-      color: HEX_COLOR.optional(),
-      uppercase: z.boolean().optional(),
-      align: z.enum(["left", "center", "right"]).optional(),
-      offsetX: z.number().finite().min(-0.4).max(0.4).optional(),
-      offsetY: z.number().finite().min(-0.4).max(0.4).optional(),
-      shadow: z.boolean().optional(),
-      letterSpacing: z.number().finite().min(-0.1).max(0.5).optional(),
-      italic: z.boolean().optional(),
-      smallCaps: z.boolean().optional(),
-    }).strict(),
+    OVERLAY_UPDATE_SCHEMA,
     (plan, params) => {
       const overlay = plan.overlays[params.index];
       if (!overlay) throw new Error(`Title ${params.index + 1} does not exist.`);
@@ -286,28 +437,8 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
   ),
   defineCommand(
     "shape.add",
-    "Add a rectangle or ellipse plate under the title cards.",
-    z.object({
-      kind: z.enum(["rect", "ellipse", "polygon", "path"]).default("rect"),
-      x: z.number().finite().min(0).max(1).optional(),
-      y: z.number().finite().min(0).max(1).optional(),
-      width: z.number().finite().min(0.01).max(1).optional(),
-      height: z.number().finite().min(0.01).max(1).optional(),
-      points: z.array(z.object({
-        x: z.number().finite().min(0).max(1),
-        y: z.number().finite().min(0).max(1),
-      })).min(3).max(24).optional(),
-      color: HEX_COLOR.default("#000000"),
-      opacity: z.number().finite().min(0).max(1).default(1),
-      rotation: z.number().finite().min(-180).max(180).default(0),
-      startSeconds: z.number().finite().min(0),
-      endSeconds: z.number().finite().positive(),
-    }).strict().refine((shape) =>
-      shape.kind === "polygon"
-        ? Array.isArray(shape.points) && shape.points.length >= 3
-        : shape.x !== undefined && shape.y !== undefined && shape.width !== undefined && shape.height !== undefined,
-      { message: "Shape geometry is incomplete for its kind." }
-    ),
+    "Add a rectangle, ellipse, polygon or SVG path plate under the title cards.",
+    SHAPE_ADD_SCHEMA,
     (plan, params) => ({
       ...plan,
       shapes: [...(plan.shapes ?? []), params as NonNullable<VideoEditPlan["shapes"]>[number]],
@@ -325,26 +456,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
   defineCommand(
     "shape.update",
     "Merge geometry or style changes into an existing shape plate.",
-    z.object({
-      index: z.number().int().min(0).max(7),
-      kind: z.enum(["rect", "ellipse", "polygon", "path"]).optional(),
-      x: z.number().finite().min(0).max(1).optional(),
-      y: z.number().finite().min(0).max(1).optional(),
-      width: z.number().finite().min(0.01).max(1).optional(),
-      height: z.number().finite().min(0.01).max(1).optional(),
-      points: z.array(z.object({
-        x: z.number().finite().min(0).max(1),
-        y: z.number().finite().min(0).max(1),
-      })).min(3).max(24).optional(),
-      path: z.string().trim().min(1).max(4000)
-        .regex(/^[MmZzLlHhVvCcSsQqTtAa0-9+\-.,\s]*$/, "SVG path contains unsupported characters.")
-        .optional(),
-      color: HEX_COLOR.optional(),
-      opacity: z.number().finite().min(0).max(1).optional(),
-      rotation: z.number().finite().min(-180).max(180).optional(),
-      startSeconds: z.number().finite().min(0).optional(),
-      endSeconds: z.number().finite().positive().optional(),
-    }).strict(),
+    SHAPE_UPDATE_SCHEMA,
     (plan, params) => {
       const shape = (plan.shapes ?? [])[params.index];
       if (!shape) throw new Error(`Shape ${params.index + 1} does not exist.`);
@@ -383,7 +495,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     "Merge grade, effect, motion or audio changes into an existing segment.",
     z.object({
       index: z.number().int().min(0).max(99),
-      speed: z.number().finite().min(0.25).max(4).optional(),
+      speed: z.number().finite().min(0.25).max(2).optional(),
       volume: z.number().finite().min(0).max(2).optional(),
       effect: EFFECTS.optional(),
       effectIntensity: z.number().finite().min(0).max(1).optional(),
@@ -402,7 +514,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
           itemIndex === index
             ? {
                 ...item,
-                ...(speed !== undefined ? { speed } : {}),
+                ...(speed !== undefined ? { speed, speedCurve: undefined, freezeFrame: undefined } : {}),
                 ...(volume !== undefined ? { volume } : {}),
                 ...(effect !== undefined ? { effect: effect as VideoEditEffect } : {}),
                 ...(effectIntensity !== undefined ? { effectIntensity } : {}),
@@ -415,14 +527,14 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
   ),
   defineCommand(
     "segment.motion",
-    "Merge motion settings into a segment.",
+    "Merge scale, pan, rotation or opacity motion into a segment.",
     z.object({
       index: z.number().int().min(0).max(99),
       motion: z.object({
-        push: z.number().finite().min(0).max(0.4).optional(),
-        panX: z.number().finite().min(-0.5).max(0.5).optional(),
-        panY: z.number().finite().min(-0.5).max(0.5).optional(),
-        rotate: z.number().finite().min(-45).max(45).optional(),
+        scale: z.number().finite().min(1).max(2).optional(),
+        panX: z.number().finite().min(-1).max(1).optional(),
+        panY: z.number().finite().min(-1).max(1).optional(),
+        rotation: z.number().finite().min(-45).max(45).optional(),
         opacity: z.number().finite().min(0).max(1).optional(),
       }).strict(),
     }).strict(),

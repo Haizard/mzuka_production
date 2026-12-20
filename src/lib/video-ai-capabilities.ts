@@ -40,9 +40,12 @@ export function getVideoAiCapabilities() {
   return CAPABILITIES.map((capability) => ({ ...capability, recommendedProviders: [...capability.recommendedProviders] }));
 }
 
-export function getConfiguredVideoAiProviders(environment: NodeJS.ProcessEnv = process.env) {
+export type VideoProviderConfigured = Record<string, boolean>;
+
+export function getConfiguredVideoAiProviders(environment: NodeJS.ProcessEnv = process.env): VideoProviderConfigured {
   return {
     GEMINI: Boolean(environment.GEMINI_API_KEY?.trim()),
+    OPENROUTER: Boolean(environment.OPENROUTER_API_KEY?.trim()),
     RUNWAY: Boolean(environment.RUNWAY_API_KEY?.trim()),
     LUMA: Boolean(environment.LUMA_API_KEY?.trim() || environment.LUMA_AGENTS_API_KEY?.trim()),
     ELEVENLABS: Boolean(environment.ELEVENLABS_API_KEY?.trim()),
@@ -50,11 +53,35 @@ export function getConfiguredVideoAiProviders(environment: NodeJS.ProcessEnv = p
   };
 }
 
-export function buildVideoProviderCapabilityReport(environment: NodeJS.ProcessEnv = process.env) {
+export type VideoAiCapabilityReport = {
+  configuredProviders: VideoProviderConfigured;
+  providerSources?: Record<string, "environment" | "admin" | "none">;
+  capabilities: VideoAiCapability[];
+  generatedAt: string;
+  /** True when this report was computed from local config/env only (no AI calls, no jobs, no paid provider requests). */
+  analysisCost: "free";
+};
+
+export function buildVideoProviderCapabilityReport(
+  environment: NodeJS.ProcessEnv = process.env,
+  options?: { geminiConfigured?: boolean; geminiSource?: "environment" | "admin" | "none" }
+): VideoAiCapabilityReport {
   const configuredProviders = getConfiguredVideoAiProviders(environment);
+  if (options?.geminiConfigured !== undefined) {
+    configuredProviders.GEMINI = options.geminiConfigured;
+  }
   return {
     configuredProviders,
+    providerSources: {
+      GEMINI: options?.geminiSource ?? (configuredProviders.GEMINI ? "environment" : "none"),
+      OPENROUTER: configuredProviders.OPENROUTER ? "environment" : "none",
+      RUNWAY: configuredProviders.RUNWAY ? "environment" : "none",
+      LUMA: configuredProviders.LUMA ? "environment" : "none",
+      ELEVENLABS: configuredProviders.ELEVENLABS ? "environment" : "none",
+      FAL: configuredProviders.FAL ? "environment" : "none",
+    },
     capabilities: getVideoAiCapabilities(),
     generatedAt: new Date().toISOString(),
+    analysisCost: "free",
   };
 }

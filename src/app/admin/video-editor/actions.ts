@@ -28,6 +28,7 @@ import { publishVideoEditEvent } from "@/lib/realtime";
 import { applyColorMatchToPlan, type ClipColorStats } from "@/lib/video-color-match";
 import { measureClipColorStatsForAsset } from "@/lib/video-color-match-server";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
+import { getGeminiApiKeyStatus } from "@/lib/gemini-credentials";
 import { isElevenLabsConfigured, cloneVoiceWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { getSocialPublishingSetup } from "@/lib/social-publishing-auth";
 import { decidePlatformBrain } from "@/lib/platform-brain";
@@ -84,6 +85,9 @@ const CreateJobSchema = z.object({
   whisperTranscription: z.boolean().default(false),
   whisperModel: z.enum(VIDEO_TRANSCRIPTION_MODELS).default("base"),
   hasMusicTrack: z.boolean().default(false),
+  stylePreset: z.enum(["documentary", "warm_event", "social_energy", "luxury_editorial"]).optional(),
+  cameraProfileId: z.string().trim().min(1).max(120).optional(),
+  loudnessPreset: z.enum(["social", "web", "broadcast", "cinema"]).optional(),
 }).superRefine((data, context) => {
   if (data.planningMode === "AI" && data.prompt.length < 10) {
     context.addIssue({ code: "custom", path: ["prompt"], message: "Describe the edit in at least 10 characters." });
@@ -681,14 +685,22 @@ export async function saveVideoEditorAdvancedConfigAction(input: unknown) {
   const job = await prisma.videoEditJob.findFirst({ where: { id: parsed.data.jobId, createdById: user.id }, select: { id: true } });
   if (!job) return { success: false as const, error: "Edit job not found." };
   const { jobId, ...data } = parsed.data;
-  await prisma.videoEditJob.update({ where: { id: jobId }, data: { speakerDetection: data.speakerDetection, referenceAssetIds: data.referenceAssetIds, motionReferenceAssetIds: data.motionReferenceAssetIds, proxyStorageKey: data.proxyStorageKey ?? null, providerCapabilities: buildVideoProviderCapabilityReport() } });
+  const gemini = await getGeminiApiKeyStatus().catch(() => ({ configured: false, source: "none" as const }));
+  await prisma.videoEditJob.update({ where: { id: jobId }, data: { speakerDetection: data.speakerDetection, referenceAssetIds: data.referenceAssetIds, motionReferenceAssetIds: data.motionReferenceAssetIds, proxyStorageKey: data.proxyStorageKey ?? null, providerCapabilities: buildVideoProviderCapabilityReport(process.env, { geminiConfigured: gemini.configured, geminiSource: gemini.source }) } });
   await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDITOR_ADVANCED_REQUESTED", entity: "VideoEditJob", entityId: jobId, metadata: { speakerDetection: data.speakerDetection, referenceCount: data.referenceAssetIds.length, motionReferenceCount: data.motionReferenceAssetIds.length } } });
   return { success: true as const };
 }
 
 export async function getVideoAiCapabilityReportAction() {
   await requireAdminAccess("/admin/video-editor");
-  return { success: true as const, report: buildVideoProviderCapabilityReport() };
+  const gemini = await getGeminiApiKeyStatus().catch(() => ({ configured: false, source: "none" as const }));
+  return {
+    success: true as const,
+    report: buildVideoProviderCapabilityReport(process.env, {
+      geminiConfigured: gemini.configured,
+      geminiSource: gemini.source,
+    }),
+  };
 }
 
 const TranscriptEditSchema = z.object({
@@ -1389,6 +1401,15 @@ export async function createVideoEditJobAction(input: unknown) {
     return { success: false as const, error: "Select videos from the chosen gallery only." };
   }
 
+  const editorDefaults = (parsed.data.stylePreset || parsed.data.cameraProfileId || parsed.data.loudnessPreset)
+    ? {
+        __editorDefaults: true,
+        stylePreset: parsed.data.stylePreset,
+        cameraProfileId: parsed.data.cameraProfileId,
+        loudnessPreset: parsed.data.loudnessPreset,
+      }
+    : undefined;
+
   const job = await prisma.$transaction(async (transaction) => {
     const created = await transaction.videoEditJob.create({
       data: {
@@ -1403,6 +1424,7 @@ export async function createVideoEditJobAction(input: unknown) {
         whisperTranscription: parsed.data.whisperTranscription,
         whisperModel: parsed.data.whisperModel,
         outputStorageProvider: getVideoEditStorageProvider(),
+        ...(editorDefaults ? { revisionContext: editorDefaults } : {}),
         status: parsed.data.hasMusicTrack ? "AWAITING_UPLOAD" : "QUEUED",
       },
       select: { id: true },

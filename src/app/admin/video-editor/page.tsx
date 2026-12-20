@@ -614,6 +614,7 @@ export default function AdminVideoEditorPage() {
   const [generationTask, setGenerationTask] = useState<"GENERATE" | "EDIT">("GENERATE");
   const [stylePreset, setStylePreset] = useState<VideoStylePresetId>("warm_event");
   const [cameraProfileId, setCameraProfileId] = useState<string>(BUILT_IN_CAMERA_PROFILES[0]!.id);
+  const [loudnessPreset, setLoudnessPreset] = useState<"social" | "web" | "broadcast" | "cinema">("social");
   const [studioDefaultsHydrated, setStudioDefaultsHydrated] = useState(false);
   const [presetName, setPresetName] = useState("");
   const [presetScope, setPresetScope] = useState<"private" | "studio">("private");
@@ -873,12 +874,15 @@ export default function AdminVideoEditorPage() {
     try {
       const raw = window.localStorage.getItem("mg.video-editor.defaults");
       if (raw) {
-        const parsed = JSON.parse(raw) as { stylePreset?: string; cameraProfileId?: string };
+        const parsed = JSON.parse(raw) as { stylePreset?: string; cameraProfileId?: string; loudnessPreset?: string };
         if (VIDEO_STYLE_PRESETS.some((preset) => preset.id === parsed.stylePreset)) {
           setStylePreset(parsed.stylePreset as VideoStylePresetId);
         }
         if (typeof parsed.cameraProfileId === "string") {
           setCameraProfileId(parsed.cameraProfileId);
+        }
+        if (parsed.loudnessPreset === "social" || parsed.loudnessPreset === "web" || parsed.loudnessPreset === "broadcast" || parsed.loudnessPreset === "cinema") {
+          setLoudnessPreset(parsed.loudnessPreset);
         }
       }
     } catch {
@@ -893,12 +897,12 @@ export default function AdminVideoEditorPage() {
     try {
       window.localStorage.setItem(
         "mg.video-editor.defaults",
-        JSON.stringify({ stylePreset, cameraProfileId })
+        JSON.stringify({ stylePreset, cameraProfileId, loudnessPreset })
       );
     } catch {
       // Keep defaults in memory when storage is blocked.
     }
-  }, [studioDefaultsHydrated, stylePreset, cameraProfileId]);
+  }, [studioDefaultsHydrated, stylePreset, cameraProfileId, loudnessPreset]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -1298,6 +1302,9 @@ export default function AdminVideoEditorPage() {
         whisperTranscription: useWhisperTranscription,
         whisperModel,
         hasMusicTrack: Boolean(selectedMusicFile),
+        stylePreset,
+        cameraProfileId,
+        loudnessPreset,
       });
       if (!result.success) {
         setPageError(result.error);
@@ -3065,6 +3072,8 @@ export default function AdminVideoEditorPage() {
           onStylePresetChange={setStylePreset}
           cameraProfileId={cameraProfileId}
           onCameraProfileChange={setCameraProfileId}
+          loudnessPreset={loudnessPreset}
+          onLoudnessPresetChange={setLoudnessPreset}
           onRefresh={loadWorkspace}
           onStartEdit={handleStartNewEdit}
           onOpenAiTools={() => switchStudioMode("ai")}
@@ -3850,6 +3859,8 @@ export default function AdminVideoEditorPage() {
             onStylePresetChange={setStylePreset}
             cameraProfileId={cameraProfileId}
             onCameraProfileChange={setCameraProfileId}
+            loudnessPreset={loudnessPreset}
+            onLoudnessPresetChange={setLoudnessPreset}
             onRefresh={loadWorkspace}
             hasActiveJob={false}
           />
@@ -7485,6 +7496,8 @@ export default function AdminVideoEditorPage() {
               onStylePresetChange={setStylePreset}
               cameraProfileId={cameraProfileId}
               onCameraProfileChange={setCameraProfileId}
+              loudnessPreset={loudnessPreset}
+              onLoudnessPresetChange={setLoudnessPreset}
               onRefresh={loadWorkspace}
               hasActiveJob={Boolean(activeJobId && jobDetail)}
             />
