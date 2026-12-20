@@ -1,4 +1,4 @@
-﻿-- Persist per-admin video editor studio defaults (server-side, cross-device).
+-- Persist per-admin video editor studio defaults (server-side, cross-device).
 CREATE TABLE IF NOT EXISTS "VideoEditorStudioSetting" (
   "userId" TEXT NOT NULL,
   "defaults" JSONB NOT NULL,
