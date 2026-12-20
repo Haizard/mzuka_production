@@ -1024,6 +1024,15 @@ export default function AdminVideoEditorPage() {
   }, [workspace?.generatedShots, loadWorkspace]);
 
   useEffect(() => {
+    const hasPendingProxy = workspace?.galleries?.some((gallery) =>
+      gallery.videos.some((video) => video.proxyStatus && ["QUEUED", "RUNNING", "STALE"].includes(video.proxyStatus))
+    );
+    if (!hasPendingProxy) return;
+    const timer = setTimeout(() => void loadWorkspace(), 10_000);
+    return () => clearTimeout(timer);
+  }, [workspace?.galleries, loadWorkspace]);
+
+  useEffect(() => {
     const attachedShotReady = workspace?.generatedShots.some((shot) =>
       shot.status === "COMPLETED"
       && shot.videoEditJobId === activeJobId
@@ -4941,7 +4950,7 @@ export default function AdminVideoEditorPage() {
                                   />
                                 </label>
                                 <label className="space-y-0.5 text-[10px] text-zinc-400">
-                                  <span>Noise print reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB)</span>
+                                  <span>Noise reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB) · no noise-print asset</span>
                                   <input
                                     type="range" min={0} max={30} step={1}
                                     value={editedPlan.audioChain?.noisePrint?.reductionDb ?? 12}
