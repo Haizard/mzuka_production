@@ -60,6 +60,7 @@ import { resolveLoudnessTarget, LOUDNESS_PRESETS } from "@/lib/video-edit-dialog
 import { applyVideoStylePreset, type VideoStylePresetId } from "@/lib/video-style-presets";
 import { buildScc } from "@/lib/video-edit-interchange";
 import {
+  applyExportPreset,
   buildDeliveryManifest,
   buildDeliveryReadme,
   createDeliveryQc,
@@ -1856,9 +1857,17 @@ async function processClaimedJob(jobId: string) {
     // Gap 10: resolve the export preset and check platform limits against the
     // measured sources before any render work starts.
     const sourceHdr = mediaInfo.map((item) => item.hdrMode);
-    const exportPreset = getExportPreset(plan.exportPresetId);
+    let exportPreset = getExportPreset(plan.exportPresetId);
     if (plan.exportPresetId && !exportPreset) {
       throw new Error(`Unknown export preset "${plan.exportPresetId}".`);
+    }
+    // Apply export preset settings at render time so preset quality/codec/framing/loudness take effect even for older/manual plans.
+    if (exportPreset) {
+      plan = validateVideoEditPlan(applyExportPreset(plan, exportPreset.id, {
+        ...(plan.captionDelivery ? { captionMode: plan.captionDelivery } : {}),
+        ...(plan.posterFrame ? { posterFrame: plan.posterFrame } : {}),
+      }) as VideoEditPlan, clipDurations, { hasMusicTrack });
+      exportPreset = getExportPreset(plan.exportPresetId) ?? exportPreset;
     }
     // Caption delivery is a real plan setting: honor it even when no export preset is selected.
     const captionDelivery: VideoCaptionDeliveryMode =

@@ -35,8 +35,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ jobId: string }> }
 ) {
+  let user;
   try {
-    await requireAdminAccess("/admin/video-editor");
+    user = await requireAdminAccess("/admin/video-editor");
   } catch {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -57,8 +58,8 @@ export async function POST(
     return NextResponse.json({ error: "Send between 1 and 20 named commands." }, { status: 400 });
   }
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: jobId },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: jobId, createdById: user.id },
     select: {
       status: true,
       plan: true,
@@ -107,6 +108,13 @@ export async function POST(
     );
   }
 
-  await prisma.videoEditJob.update({ where: { id: jobId }, data: { plan: nextPlan } });
-  return NextResponse.json({ plan: nextPlan });
+  await prisma.videoEditJob.update({
+    where: { id: jobId },
+    data: {
+      plan: nextPlan,
+      // If a rendered review is being edited, move it back to plan review so the new cut is explicitly re-approved.
+      ...(job.status === "AWAITING_REVIEW" ? { status: "AWAITING_PLAN_REVIEW", progress: 45, error: null } : {}),
+    },
+  });
+  return NextResponse.json({ plan: nextPlan, status: job.status === "AWAITING_REVIEW" ? "AWAITING_PLAN_REVIEW" : job.status });
 }

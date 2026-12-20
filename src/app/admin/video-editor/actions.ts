@@ -960,9 +960,10 @@ export async function applyObjectRemovalAction(input: unknown) {
   if (!parsed.success) return { success: false as const, error: "Enter a valid removal rectangle." };
   const job = await prisma.videoEditJob.findFirst({
     where: { id: parsed.data.jobId, createdById: user.id },
-    select: { id: true, plan: true, sourceDurations: true, musicKey: true },
+    select: { id: true, status: true, plan: true, sourceDurations: true, musicKey: true },
   });
   if (!job || !job.plan) return { success: false as const, error: "Edit job or timeline not found." };
+  if (job.status !== "AWAITING_PLAN_REVIEW") return { success: false as const, error: "Object removal can only be applied while the timeline is under review." };
   const durations = SourceDurationsSchema.safeParse(job.sourceDurations);
   if (!durations.success) return { success: false as const, error: "Source clip durations are unavailable." };
   const current = validateVideoEditPlan(job.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
@@ -1146,11 +1147,11 @@ const AnalyzeMulticamSyncSchema = z.object({
 });
 
 export async function analyzeMulticamSyncAction(input: unknown) {
-  await requireAdminAccess("/admin/video-editor");
+  const user = await requireAdminAccess("/admin/video-editor");
   const parsed = AnalyzeMulticamSyncSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid sync request." };
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: { id: true, galleryId: true, sourceAssetIds: true, sourceDurations: true, transcript: true },
   });
   if (!job) return { success: false as const, error: "Edit job not found." };
@@ -1462,8 +1463,8 @@ export async function submitVideoEditPlanAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid timeline." };
   }
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: { id: true, status: true, sourceDurations: true, musicKey: true },
   });
   if (!job) return { success: false as const, error: "Edit job not found." };
@@ -1512,14 +1513,14 @@ export async function submitVideoEditPlanAction(input: unknown) {
 }
 
 export async function saveVideoEditPlanDraftAction(input: unknown) {
-  await requireAdminAccess("/admin/video-editor");
+  const user = await requireAdminAccess("/admin/video-editor");
   const parsed = SaveDraftSchema.safeParse(input);
   if (!parsed.success) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid timeline draft." };
   }
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: { id: true, status: true, sourceDurations: true, musicKey: true },
   });
   if (!job) return { success: false as const, error: "Edit job not found." };
@@ -1628,8 +1629,8 @@ export async function createVideoEditBatchAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid batch export." };
   }
 
-  const source = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const source = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: {
       id: true,
       galleryId: true,
@@ -1737,8 +1738,8 @@ export async function createExportPresetJobAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid export preset request." };
   }
 
-  const source = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const source = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: {
       id: true,
       galleryId: true,
@@ -1941,12 +1942,12 @@ export async function controlVideoEditJobAction(input: unknown) {
 }
 
 export async function getVideoEditJobAction(jobId: string) {
-  await requireAdminAccess("/admin/video-editor");
+  const user = await requireAdminAccess("/admin/video-editor");
   const validId = z.string().cuid().safeParse(jobId);
   if (!validId.success) return { success: false as const, error: "Invalid edit job." };
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: validId.data },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: validId.data, createdById: user.id },
     select: {
       id: true,
       galleryId: true,

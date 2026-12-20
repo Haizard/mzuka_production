@@ -806,6 +806,193 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
     }).strict(),
     (plan, params, context) => rollVideoEditLayer(plan, params.index, params.edge, params.deltaSeconds, context.durations)
   ),
+  defineCommand(
+    "plan.settings",
+    "Update plan-level output and audio settings (aspect, framing, frame rate, quality, codec, master audio).",
+    z.object({
+      title: z.string().trim().min(1).max(80).optional(),
+      summary: z.string().trim().min(1).max(500).optional(),
+      aspectRatio: z.enum(["16:9", "9:16", "1:1"]).optional(),
+      frameRate: FRAME_RATE.optional(),
+      quality: z.enum(["preview", "high", "4k"]).optional(),
+      framing: z.enum(["fit", "fill"]).optional(),
+      reframeAnchor: z.enum(["center", "top", "bottom", "left", "right"]).optional(),
+      audio: z.enum(["original", "mute", "music", "mix"]).optional(),
+      musicVolume: z.number().finite().min(0).max(2).optional(),
+      masterVolume: z.number().finite().min(0).max(2).optional(),
+      normalizeLoudness: z.boolean().optional(),
+      duckMusic: z.boolean().optional(),
+      duckAmountDb: z.number().finite().min(-30).max(0).optional(),
+      codec: z.enum(VIDEO_EDIT_CODECS).optional(),
+    }).strict(),
+    (plan, params) => ({ ...plan, ...params })
+  ),
+  defineCommand(
+    "plan.audioChain",
+    "Merge audio cleanup/EQ/compressor/loudness settings into the plan audio chain.",
+    z.object({ audioChain: AUDIO_CHAIN_PATCH }).strict(),
+    (plan, params) => ({
+      ...plan,
+      audioChain: { ...(plan.audioChain ?? {}), ...params.audioChain },
+      ...(params.audioChain.loudnessTarget ? { normalizeLoudness: true } : {}),
+    })
+  ),
+  defineCommand(
+    "plan.loudnessPreset",
+    "Apply a standard loudness target (social/web/broadcast/cinema) to the plan audio chain.",
+    z.object({ preset: z.enum(["social", "web", "broadcast", "cinema"]) }).strict(),
+    (plan, params) => ({
+      ...plan,
+      normalizeLoudness: true,
+      audioChain: { ...(plan.audioChain ?? {}), loudnessTarget: { ...LOUDNESS_PRESETS[params.preset as LoudnessPresetId] } },
+    })
+  ),
+  defineCommand(
+    "plan.captionStyle",
+    "Merge default caption style settings into the plan.",
+    z.object({ captionStyle: CAPTION_STYLE_PATCH }).strict(),
+    (plan, params) => ({ ...plan, captionStyle: { ...(plan.captionStyle ?? {}), ...params.captionStyle } })
+  ),
+  defineCommand(
+    "plan.exportPreset",
+    "Apply an export preset and optional caption/poster settings to the plan.",
+    z.object({
+      presetId: z.enum(VIDEO_EXPORT_PRESET_IDS),
+      captionMode: z.enum(VIDEO_CAPTION_DELIVERY_MODES).optional(),
+      posterFrameSeconds: z.number().finite().min(0).max(60 * 60).optional(),
+    }).strict(),
+    (plan, params) => applyExportPreset(plan, params.presetId, {
+      ...(params.captionMode ? { captionMode: params.captionMode } : {}),
+      ...(params.posterFrameSeconds !== undefined ? { posterFrame: { source: "frame" as const, timeSeconds: params.posterFrameSeconds } } : {}),
+    }) as VideoEditPlan
+  ),
+  defineCommand(
+    "plan.captionDelivery",
+    "Set caption delivery mode (burn-in, sidecar, embed, or none) independently of export preset.",
+    z.object({ mode: z.enum(VIDEO_CAPTION_DELIVERY_MODES) }).strict(),
+    (plan, params) => ({ ...plan, captionDelivery: params.mode })
+  ),
+  defineCommand(
+    "segment.objectRemoval",
+    "Set or clear a simple rectangular object-removal mask for a segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      region: z.object({
+        x: z.number().int().min(1).max(8192),
+        y: z.number().int().min(1).max(8192),
+        width: z.number().int().min(2).max(8192),
+        height: z.number().int().min(2).max(8192),
+      }).strict().nullable(),
+    }).strict(),
+    (plan, params) => {
+      const segment = segmentAt(plan, params.index);
+      const next = { ...segment } as Record<string, unknown>;
+      if (params.region) next.objectRemoval = params.region;
+      else delete next.objectRemoval;
+      return replaceSegment(plan, params.index, next as Partial<VideoEditPlan["segments"][number]>);
+    }
+  ),
+  defineCommand(
+    "segment.lensCorrection",
+    "Set or clear lens correction/distortion settings for a segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      lensCorrection: z.union([VideoLensCorrectionSchema, z.null()]),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, { lensCorrection: params.lensCorrection ?? undefined })
+  ),
+  defineCommand(
+    "segment.stabilize",
+    "Set or clear FFmpeg stabilization for a segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      stabilize: z.union([VideoStabilizeSchema, z.null()]),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, { stabilize: params.stabilize ?? undefined })
+  ),
+  defineCommand(
+    "segment.fade",
+    "Set fade in/out durations for a segment.",
+    z.object({
+      index: z.number().int().min(0).max(99),
+      fadeInSeconds: z.number().finite().min(0).max(10).optional(),
+      fadeOutSeconds: z.number().finite().min(0).max(10).optional(),
+    }).strict(),
+    (plan, params) => replaceSegment(plan, params.index, {
+      ...(params.fadeInSeconds !== undefined ? { fadeInSeconds: params.fadeInSeconds } : {}),
+      ...(params.fadeOutSeconds !== undefined ? { fadeOutSeconds: params.fadeOutSeconds } : {}),
+    })
+  ),
+  defineCommand(
+    "track.add",
+    "Add an empty video or audio track.",
+    z.object({
+      id: z.string().trim().min(1).max(40),
+      name: z.string().trim().min(1).max(40),
+      kind: TRACK_KINDS,
+    }).strict(),
+    (plan, params) => {
+      if ((plan.tracks ?? []).some((t) => t.id === params.id)) throw new Error(`Track ${params.id} already exists.`);
+      return planWithTrack(plan, { id: params.id, name: params.name, kind: params.kind, enabled: true, locked: false, solo: false, muted: false, clips: [] } as NonNullable<VideoEditPlan["tracks"]>[number]);
+    }
+  ),
+  defineCommand(
+    "track.remove",
+    "Remove a track by id.",
+    z.object({ trackId: z.string().trim().min(1).max(40) }).strict(),
+    (plan, params) => {
+      const tracks = plan.tracks ?? [];
+      if (!tracks.some((t) => t.id === params.trackId)) throw new Error(`Track ${params.trackId} does not exist.`);
+      return { ...plan, tracks: tracks.filter((t) => t.id !== params.trackId) };
+    }
+  ),
+  defineCommand(
+    "track.update",
+    "Update track properties (name, enabled, muted, solo, volume, pan, opacity, output).",
+    z.object({ trackId: z.string().trim().min(1).max(40), patch: TRACK_PATCH }).strict(),
+    (plan, params) => {
+      const tracks = plan.tracks ?? [];
+      if (!tracks.some((t) => t.id === params.trackId)) throw new Error(`Track ${params.trackId} does not exist.`);
+      return { ...plan, tracks: tracks.map((t) => t.id === params.trackId ? { ...t, ...params.patch } : t) };
+    }
+  ),
+  defineCommand(
+    "trackClip.add",
+    "Add a clip to a track (validated against source durations).",
+    z.object({ trackId: z.string().trim().min(1).max(40), clip: VideoEditTrackClipSchema }).strict(),
+    (plan, params) => {
+      const tracks = plan.tracks ?? [];
+      const track = tracks.find((t) => t.id === params.trackId);
+      if (!track) throw new Error(`Track ${params.trackId} does not exist.`);
+      return { ...plan, tracks: tracks.map((t) => t.id === params.trackId ? { ...t, clips: [...t.clips, params.clip as NonNullable<VideoEditPlan["tracks"]>[number]["clips"][number]] } : t) };
+    }
+  ),
+  defineCommand(
+    "trackClip.remove",
+    "Remove a clip from a track by index.",
+    z.object({ trackId: z.string().trim().min(1).max(40), clipIndex: z.number().int().min(0).max(39) }).strict(),
+    (plan, params) => {
+      const tracks = plan.tracks ?? [];
+      const track = tracks.find((t) => t.id === params.trackId);
+      if (!track?.clips[params.clipIndex]) throw new Error(`Track ${params.trackId} has no clip ${params.clipIndex + 1}.`);
+      return { ...plan, tracks: tracks.map((t) => t.id === params.trackId ? { ...t, clips: t.clips.filter((_, i) => i !== params.clipIndex) } : t) };
+    }
+  ),
+  defineCommand(
+    "brandKit.apply",
+    "Apply a brand kit snapshot to the plan (colors/fonts/logo overlays/caption style).",
+    z.object({
+      snapshot: BrandKitSnapshotSchema,
+      includeLogo: z.boolean().optional(),
+      addLowerThirdAtSeconds: z.number().finite().min(0).optional(),
+      replaceDefaults: z.boolean().optional(),
+    }).strict(),
+    (plan, params) => applyBrandKitToPlan({ ...plan, duration: getVideoEditDuration(plan) } as VideoEditPlan & { duration: number }, params.snapshot, {
+      includeLogo: params.includeLogo,
+      addLowerThirdAtSeconds: params.addLowerThirdAtSeconds,
+      replaceDefaults: params.replaceDefaults,
+    }) as unknown as VideoEditPlan
+  ),
 ];
 
 export const VIDEO_EDIT_COMMAND_NAMES = VIDEO_EDIT_COMMANDS.map((command) => command.name);

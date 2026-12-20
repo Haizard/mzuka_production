@@ -1,4 +1,4 @@
-import { createInterface } from "node:readline";
+﻿import { createInterface } from "node:readline";
 import { handleVideoEditMcpMessage } from "@/lib/video-edit-mcp";
 
 /**
@@ -8,30 +8,22 @@ import { handleVideoEditMcpMessage } from "@/lib/video-edit-mcp";
  */
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
-lines.on("line", (line) => {
+lines.on("line", async (line) => {
   const trimmed = line.trim();
   if (!trimmed) return;
   let message: unknown;
   try {
     message = JSON.parse(trimmed);
   } catch {
-    process.stdout.write(`${JSON.stringify({
-      jsonrpc: "2.0",
-      id: null,
-      error: { code: -32700, message: "Parse error" },
-    })}\n`);
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
     return;
   }
   try {
-    const response = handleVideoEditMcpMessage(message as { method?: string; id?: string | number | null });
+    const response = await handleVideoEditMcpMessage(message as { method?: string; id?: string | number | null });
     if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
   } catch (error) {
     process.stderr.write(`[video-edit-mcp] ${error instanceof Error ? error.message : String(error)}\n`);
-    process.stdout.write(`${JSON.stringify({
-      jsonrpc: "2.0",
-      id: (message as { id?: string | null }).id ?? null,
-      error: { code: -32603, message: "Internal error" },
-    })}\n`);
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: (message as { id?: string | number | null }).id ?? null, error: { code: -32603, message: "Internal error" } })}\n`);
   }
 });
 
