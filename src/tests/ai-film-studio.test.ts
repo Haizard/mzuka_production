@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import {
+  AiFilmEpisodeBreakdownSchema,
+  AiFilmSceneShotListSchema,
+  AiFilmStoryBibleSchema,
+  buildAiFilmStoryPrompt,
+  extractAiFilmJson,
+} from "@/lib/ai-film-studio";
+
+describe("AI Film Studio planning contracts", () => {
+  it("requests a balanced episodic arc that covers the full feature runtime", () => {
+    const prompt = buildAiFilmStoryPrompt({
+      title: "The Last Signal",
+      premise: "A radio engineer discovers a voice hidden in an old storm warning broadcast.",
+      genre: "Science fiction thriller",
+      creativeBrief: "Grounded performances, restrained science fiction, and naturalistic light.",
+      targetRuntimeMinutes: 120,
+      episodeTargetMinutes: 10,
+    });
+    expect(prompt).toContain("Episode outline count: 12");
+    expect(prompt).toContain("continuityStart and continuityEnd");
+    expect(prompt).toContain("balanced by the production planner");
+  });
+
+  it("rejects incomplete continuity bibles and shot plans", () => {
+    expect(AiFilmStoryBibleSchema.safeParse({ characters: [], episodes: [] }).success).toBe(false);
+    expect(AiFilmSceneShotListSchema.safeParse({ shots: [{ shotNumber: 1, durationSeconds: 60 }] }).success).toBe(false);
+    expect(AiFilmEpisodeBreakdownSchema.safeParse({ scenes: [] }).success).toBe(false);
+  });
+
+  it("extracts JSON wrapped in a model code fence", () => {
+    expect(extractAiFilmJson("```json\n{\"shots\":[]}\n``` ")).toEqual({ shots: [] });
+  });
+});

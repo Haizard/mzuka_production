@@ -1,0 +1,1 @@
+ALTER TYPE "MediaStorageProvider" ADD VALUE IF NOT EXISTS 'R2';
