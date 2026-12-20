@@ -20,6 +20,7 @@ import { generateGeminiText } from "@/lib/ai-client";
 import { isGeminiVideoGenerationConfigured } from "@/lib/video-generation";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { getVideoEditStorageProvider, createLocalMediaKey } from "@/lib/video-editor-storage";
+import { enqueueProxyIfNeeded } from "@/lib/video-proxy-jobs";
 import { validateMediaFile, generateS3UploadUrl } from "@/lib/s3";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -805,6 +806,17 @@ export async function createVideoProxyUploadUrlAction(input: unknown) {
     ? await generateS3UploadUrl(job.gallery.bookingId, `proxy_${parsed.data.filename}`, parsed.data.mimeType, "raw", parsed.data.sizeBytes)
     : await generateR2UploadUrl(job.gallery.bookingId, `proxy_${parsed.data.filename}`, parsed.data.mimeType, "raw", parsed.data.sizeBytes);
   return { success: true as const, uploadUrl: upload.uploadUrl, key: upload.s3Key };
+}
+
+export async function requestVideoProxyAction(mediaAssetId: string) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const valid = z.string().cuid().safeParse(mediaAssetId);
+  if (!valid.success) return { success: false as const, error: "Invalid media asset." };
+  const asset = await prisma.mediaAsset.findUnique({ where: { id: valid.data }, select: { id: true, kind: true } });
+  if (!asset || asset.kind !== "VIDEO") return { success: false as const, error: "Video asset not found." };
+  const profile = await enqueueProxyIfNeeded(asset.id);
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDIT_REQUESTED", entity: "MediaAsset", entityId: asset.id, metadata: { source: "request_proxy_action", profile } } }).catch(() => undefined);
+  return { success: true as const, queued: Boolean(profile), profile };
 }
 
 export async function analyzeVideoEditorAudioAction(jobId: string) {

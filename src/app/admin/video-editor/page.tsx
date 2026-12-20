@@ -54,6 +54,7 @@ import {
   publishVideoEditJobAction,
   cloneVideoEditVoiceAction,
   getVideoDeliveryPackageAction,
+  requestVideoProxyAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -3338,10 +3339,12 @@ export default function AdminVideoEditorPage() {
                       <span className="flex flex-col items-end gap-0.5 text-[9px] text-zinc-500">
                         <span>{formatBytes(video.sizeBytes)}</span>
                         {video.proxyStatus === "READY" ? (
-                          <span className="rounded bg-emerald-950/70 px-1 text-[8px] text-emerald-300" title="Playback uses the small proxy. Final render uses the original.">Proxy</span>
+                          <span className="rounded bg-emerald-950/70 px-1 text-[8px] text-emerald-300" title="Playback uses the small proxy. Final render uses the original.">Proxy ready</span>
                         ) : video.proxyStatus ? (
-                          <span className="rounded bg-zinc-800 px-1 text-[8px] text-zinc-400">{video.proxyStatus.toLowerCase()}</span>
-                        ) : null}
+                          <span className={`rounded px-1 text-[8px] ${video.proxyStatus === "FAILED" ? "bg-red-950/70 text-red-300" : video.proxyStatus === "RUNNING" ? "bg-sky-950/70 text-sky-300" : "bg-zinc-800 text-zinc-400"}`} title="Proxy status for fast preview playback.">{`Proxy ${video.proxyStatus.toLowerCase()}`}</span>
+                        ) : (
+                          <button type="button" className="rounded bg-zinc-800 px-1 text-[8px] text-zinc-400 hover:text-zinc-200" title="Generate a proxy for faster preview playback" onClick={async (e) => { e.stopPropagation(); const res = await requestVideoProxyAction(video.id).catch((err) => ({ success: false as const, error: err instanceof Error ? err.message : "Could not queue proxy." })); if ((res as any).success) { void loadWorkspace(); } else { console.error((res as any).error ?? "Could not queue proxy."); } }}>Build proxy</button>
+                        )}
                       </span>
                     </div>
                   );
