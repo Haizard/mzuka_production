@@ -3903,6 +3903,14 @@ export default function AdminVideoEditorPage() {
                       <span className={`rounded px-1.5 py-0.5 text-[10px] ${jobDetail.qualityReport.colorPipeline.toneMapped ? "bg-amber-950 text-amber-300" : "bg-zinc-800 text-zinc-300"}`}>
                         {jobDetail.qualityReport.colorPipeline.label}
                       </span>
+                      <span className={`rounded px-1.5 py-0.5 text-[10px] ${jobDetail.plan?.renderSource === "proxy" ? "bg-sky-950 text-sky-300" : "bg-zinc-800 text-zinc-300"}`}>
+                        Render source: {jobDetail.plan?.renderSource === "proxy" ? "Proxy (preview)" : "Original"}
+                      </span>
+                      {(jobDetail.plan as { exportPresetId?: string } | null | undefined)?.exportPresetId && (
+                        <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">
+                          Preset: {(jobDetail.plan as { exportPresetId?: string }).exportPresetId}
+                        </span>
+                      )}
                     </div>
                   )}
                   {jobDetail.qualityReport.scopes && <RenderedScopes scopes={jobDetail.qualityReport.scopes} />}

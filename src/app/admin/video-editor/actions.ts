@@ -10,6 +10,7 @@ import {
   VideoEditPlanSchema,
   type VideoEditPlan,
 } from "@/lib/video-edit-plan";
+import { persistOwnedJobPlanUpdate, loadOwnedJob, assertJobStatus } from "@/lib/video-edit-job-service";
 import { VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
 import { VideoEditQualityReportSchema } from "@/lib/video-edit-quality";
 import { isWhisperEnabled } from "@/lib/video-whisper";
@@ -764,8 +765,16 @@ export async function applyTranscriptEditAction(input: unknown) {
   const matches = findTranscriptPhraseMatches(transcript.data, parsed.data.phrase);
   if (!matches.length) return { success: false as const, error: "That phrase was not found in the transcript." };
   const nextPlan = await capturePlanCameraProfiles(validateVideoEditPlan(removeTranscriptMatchesFromPlan(currentPlan, matches), durations.data, { hasMusicTrack: Boolean(job.musicKey) }));
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: nextPlan, advancedSearchIndex: { lastTranscriptEdit: { phrase: parsed.data.phrase, operation: parsed.data.operation, matchCount: matches.length, appliedAt: new Date().toISOString() } } } });
-  await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "TRANSCRIPT_REMOVE", matchCount: matches.length }).catch(() => undefined);
+  await persistOwnedJobPlanUpdate({
+    jobId: job.id,
+    userId: user.id,
+    plan: nextPlan,
+    action: "VIDEO_EDIT_PLAN_UPDATED",
+    metadata: { source: "transcript_edit_action", phrase: parsed.data.phrase, operation: parsed.data.operation, matchCount: matches.length },
+    eventName: "timeline:changed",
+    eventPayload: { jobId: job.id, operation: "TRANSCRIPT_REMOVE", matchCount: matches.length },
+    extraData: { advancedSearchIndex: { lastTranscriptEdit: { phrase: parsed.data.phrase, operation: parsed.data.operation, matchCount: matches.length, appliedAt: new Date().toISOString() } } as Prisma.InputJsonValue },
+  });
   return { success: true as const, matches, plan: nextPlan };
 }
 
@@ -819,8 +828,16 @@ export async function applyVideoEditorAudioCleanupAction(jobId: string) {
   const transcript = VideoTranscriptSchema.safeParse(job.transcript);
   const cleanupPlan = buildAudioCleanupPlan({ speakerDetection: transcript.success });
   const nextPlan = validateVideoEditPlan({ ...plan, audioChain: { ...plan.audioChain, highpassHz: 80, lowpassHz: 12000, compressor: true, limiter: true, denoise: true }, normalizeLoudness: true }, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan: nextPlan, speakerDetection: transcript.success, voiceCleanupSuggestions: cleanupPlan as Prisma.InputJsonValue } });
-  await publishVideoEditEvent(job.id, "timeline:changed", { jobId: job.id, operation: "AUDIO_CLEANUP" }).catch(() => undefined);
+  await persistOwnedJobPlanUpdate({
+    jobId: job.id,
+    userId: user.id,
+    plan: nextPlan,
+    action: "VIDEO_EDIT_PLAN_UPDATED",
+    metadata: { source: "audio_cleanup_action", speakerDetection: transcript.success },
+    eventName: "timeline:changed",
+    eventPayload: { jobId: job.id, operation: "AUDIO_CLEANUP" },
+    extraData: { speakerDetection: transcript.success, voiceCleanupSuggestions: cleanupPlan as Prisma.InputJsonValue },
+  });
   return { success: true as const, cleanupPlan, plan: nextPlan };
 }
 
@@ -1016,8 +1033,16 @@ export async function applyObjectRemovalAction(input: unknown) {
     else delete next.objectRemoval;
     return next;
   });
-  const plan = validateVideoEditPlan({ ...current, segments }, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { plan } });
+  const plan = await capturePlanCameraProfiles(validateVideoEditPlan({ ...current, segments }, durations.data, { hasMusicTrack: Boolean(job.musicKey) }));
+  await persistOwnedJobPlanUpdate({
+    jobId: job.id,
+    userId: user.id,
+    plan,
+    action: "VIDEO_EDIT_PLAN_UPDATED",
+    metadata: { source: "object_removal_action", segmentIndex: parsed.data.segmentIndex, hasRegion: Boolean(parsed.data.region) },
+    eventName: "timeline:changed",
+    eventPayload: { jobId: job.id, operation: "OBJECT_REMOVAL" },
+  });
   return { success: true as const, plan };
 }
 
@@ -1550,6 +1575,7 @@ export async function submitVideoEditPlanAction(input: unknown) {
   });
 
   if (!updated) return { success: false as const, error: "This timeline was already submitted." };
+  await publishVideoEditEvent(job.id, "plan:submitted", { jobId: job.id, segmentCount: plan.segments.length }).catch(() => undefined);
   return { success: true as const };
 }
 
@@ -1590,6 +1616,7 @@ export async function saveVideoEditPlanDraftAction(input: unknown) {
     data: { plan },
   });
   if (saved.count !== 1) return { success: false as const, error: "The timeline is no longer editable." };
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDIT_PLAN_UPDATED", entity: "VideoEditJob", entityId: job.id, metadata: { source: "save_draft_action" } } }).catch(() => undefined);
   await publishVideoEditEvent(job.id, "timeline:saved", { jobId: job.id, savedAt: new Date().toISOString() }).catch(() => undefined);
   return { success: true as const };
 }
@@ -1601,8 +1628,8 @@ export async function saveVideoEditPlanCheckpointAction(input: unknown) {
     return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid checkpoint." };
   }
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: parsed.data.jobId },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: parsed.data.jobId, createdById: user.id },
     select: {
       id: true,
       galleryId: true,
@@ -1951,7 +1978,7 @@ export async function controlVideoEditJobAction(input: unknown) {
 
   const changed = await prisma.$transaction(async (transaction) => {
     const updated = await transaction.videoEditJob.updateMany({
-      where: { id: jobId, status: { in: [...allowedStatuses] } },
+      where: { id: jobId, createdById: user.id, status: { in: [...allowedStatuses] } },
       data: operation === "resume"
         ? { status: "QUEUED", progress: 0, startedAt: null, completedAt: null, error: null }
         : operation === "cancel"
