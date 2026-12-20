@@ -1641,6 +1641,8 @@ async function processClaimedJob(jobId: string) {
       ? job.plan as { quality?: unknown; renderSource?: unknown }
       : null;
     const allowProxySources = planObject?.quality === "preview" && planObject?.renderSource === "proxy";
+    const proxyRequested = planObject?.renderSource === "proxy";
+    const sourceWarnings: string[] = [];
     const inputPaths: string[] = [];
     let downloadedBytes = BigInt(0);
     for (let index = 0; index < orderedAssets.length; index += 1) {
@@ -1650,12 +1652,21 @@ async function processClaimedJob(jobId: string) {
       await assertJobProcessing(job.id);
       let storageProvider: "LOCAL" | "R2" | "S3" = asset.storageProvider;
       let storageKey: string = asset.originalKey;
+      let usedProxy = false;
       if (allowProxySources) {
         const readyProxy = await getReadyProxyKey(asset.id).catch(() => null);
         if (readyProxy) {
           storageProvider = readyProxy.storageProvider as "LOCAL" | "R2" | "S3";
           storageKey = readyProxy.storageKey;
+          usedProxy = true;
+        } else {
+          sourceWarnings.push(`Proxy requested for source ${index + 1} but no ready proxy was available; original was used.`);
         }
+      } else if (proxyRequested) {
+        sourceWarnings.push(`Proxy requested for source ${index + 1} but preview/proxy mode was not eligible for this render; original was used.`);
+      }
+      if (proxyRequested && usedProxy) {
+        // no-op: proxy used as requested
       }
       const bytes = storageProvider === "LOCAL"
         ? await copyLocalMediaToFile(storageKey, inputPath, remainingBytes)
@@ -1885,11 +1896,20 @@ async function processClaimedJob(jobId: string) {
       });
       if (presetCheck.errors.length > 0) throw new Error(presetCheck.errors[0]);
       presetWarnings.push(...presetCheck.warnings);
-      if (!exportPreset.hdrAllowed && sourceHdr.some((mode) => mode !== "sdr")) {
-        presetWarnings.push(`The ${exportPreset.label} preset expects SDR video; HDR sources are tone mapped to SDR.`);
-      }
     }
-    const hdrPolicy = resolveVideoEditHdrPolicy(cameraProfile, sourceHdr);
+    const baseHdrPolicy = resolveVideoEditHdrPolicy(cameraProfile, sourceHdr);
+    const hdrPolicy = exportPreset && !exportPreset.hdrAllowed && (baseHdrPolicy.outputHdr !== "sdr" || sourceHdr.some((mode) => mode !== "sdr"))
+      ? {
+          outputHdr: "sdr" as const,
+          toneMapSources: sourceHdr.map((mode) => mode !== "sdr"),
+          warnings: baseHdrPolicy.warnings,
+        }
+      : baseHdrPolicy;
+    if (exportPreset && !exportPreset.hdrAllowed && sourceHdr.some((mode) => mode !== "sdr")) {
+      presetWarnings.push(`The ${exportPreset.label} preset expects SDR video; HDR sources were tone-mapped to SDR.`);
+    } else if (exportPreset && !exportPreset.hdrAllowed && baseHdrPolicy.outputHdr !== "sdr") {
+      presetWarnings.push(`The ${exportPreset.label} preset requires SDR output; HDR output tags were disabled.`);
+    }
     if (hdrPolicy.warnings.length > 0) {
       console.warn(`[video-edit-worker] Job ${job.id}: ${hdrPolicy.warnings.join(" ")}`);
     }
@@ -1994,7 +2014,7 @@ async function processClaimedJob(jobId: string) {
     const lutLibrary = loadCameraLutLibrary();
     const lutPaths = lutLibrary.paths;
     const lutWarnings = lutLibrary.issues.map((issue) => `LUT "${issue.id}": ${issue.reason}`);
-    const renderWarnings: string[] = [...presetWarnings];
+    const renderWarnings: string[] = [...sourceWarnings, ...presetWarnings];
     const arnndnModels = resolveAudioModelPaths();
 
     // Gap 8: download brand-kit image overlays (logos). Missing assets warn and

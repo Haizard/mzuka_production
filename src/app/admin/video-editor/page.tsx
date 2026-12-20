@@ -6413,39 +6413,47 @@ export default function AdminVideoEditorPage() {
                                   className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
                                 />
                               </label>
-                              <label className="space-y-1 text-[10px] text-zinc-500">
-                                <span>Frame size ({Math.round(layer.scale * 100)}%)</span>
-                                <input
-                                  type="range"
-                                  min={0.15}
-                                  max={1}
-                                  step={0.05}
-                                  value={layer.scale}
-                                  onChange={(event) => updateVideoLayer(index, {
-                                    scale: Number(event.target.value),
-                                  })}
-                                  className="w-full accent-amber-500"
-                                />
-                              </label>
-                              <label className="space-y-1 text-[10px] text-zinc-500">
-                                <span>Corner position</span>
-                                <select
-                                  value={layer.position}
-                                  onChange={(event) => {
-                                    const position = event.target.value;
-                                    if (position === "top-left" || position === "top-right" ||
-                                      position === "bottom-left" || position === "bottom-right") {
-                                      updateVideoLayer(index, { position });
-                                    }
-                                  }}
-                                  className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
-                                >
-                                  <option value="top-left">Top left</option>
-                                  <option value="top-right">Top right</option>
-                                  <option value="bottom-left">Bottom left</option>
-                                  <option value="bottom-right">Bottom right</option>
-                                </select>
-                              </label>
+                              {(layer.blend ?? "normal") === "normal" ? (
+                                <>
+                                  <label className="space-y-1 text-[10px] text-zinc-500">
+                                    <span>Frame size ({Math.round(layer.scale * 100)}%)</span>
+                                    <input
+                                      type="range"
+                                      min={0.15}
+                                      max={1}
+                                      step={0.05}
+                                      value={layer.scale}
+                                      onChange={(event) => updateVideoLayer(index, {
+                                        scale: Number(event.target.value),
+                                      })}
+                                      className="w-full accent-amber-500"
+                                    />
+                                  </label>
+                                  <label className="space-y-1 text-[10px] text-zinc-500">
+                                    <span>Corner position</span>
+                                    <select
+                                      value={layer.position}
+                                      onChange={(event) => {
+                                        const position = event.target.value;
+                                        if (position === "top-left" || position === "top-right" ||
+                                          position === "bottom-left" || position === "bottom-right") {
+                                          updateVideoLayer(index, { position });
+                                        }
+                                      }}
+                                      className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                                    >
+                                      <option value="top-left">Top left</option>
+                                      <option value="top-right">Top right</option>
+                                      <option value="bottom-left">Bottom left</option>
+                                      <option value="bottom-right">Bottom right</option>
+                                    </select>
+                                  </label>
+                                </>
+                              ) : (
+                                <p className="sm:col-span-2 rounded border border-zinc-800 bg-zinc-950/40 px-2 py-2 text-[10px] text-zinc-500">
+                                  Non-normal blends render as full-frame layers. Switch to Normal to control size and corner position.
+                                </p>
+                              )}
                               <label className="space-y-1 text-[10px] text-zinc-500">
                                 <span>Blend mode</span>
                                 <select

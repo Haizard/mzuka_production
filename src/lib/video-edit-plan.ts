@@ -2857,12 +2857,16 @@ export function buildFfmpegArgs(
     const label = `layer${index}`;
     const compositedLabel = `vl${index}`;
 
+    const layerLens = resolveLensCorrection(undefined, options.cameraProfile?.lensCorrection);
+    const layerLensFilter = buildLensCorrectionFilter(layerLens);
+    const layerLensAspect = buildLensAspectFilter(layerLens);
     if (blendMode !== "normal") {
-      const padded = `layerpad${index}`;
       const tail = Math.max(0, outputDurationSeconds - layer.timelineStartSeconds - layerDuration);
       filters.push(
         `[${inputIndex}:v:0]trim=start=${layer.sourceStartSeconds.toFixed(6)}:end=${layer.sourceEndSeconds.toFixed(6)},` +
         `setpts=(PTS-STARTPTS)/${layer.speed.toFixed(3)},fps=${frameRate},settb=${timebase},` +
+        (layerLensFilter ? `${layerLensFilter},` : "") +
+        (layerLensAspect ? `${layerLensAspect},` : "") +
         `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},` +
         `setsar=1,format=yuv420p,` +
         `tpad=start_duration=${layer.timelineStartSeconds.toFixed(6)}:start_mode=clone:` +
@@ -2885,6 +2889,8 @@ export function buildFfmpegArgs(
     filters.push(
       `[${inputIndex}:v:0]trim=start=${layer.sourceStartSeconds.toFixed(6)}:end=${layer.sourceEndSeconds.toFixed(6)},` +
       `setpts=(PTS-STARTPTS)/${layer.speed.toFixed(3)},fps=${frameRate},settb=${timebase},` +
+      (layerLensFilter ? `${layerLensFilter},` : "") +
+      (layerLensAspect ? `${layerLensAspect},` : "") +
       `setpts=PTS+${layer.timelineStartSeconds.toFixed(6)}/TB,` +
       `scale=${layerWidth}:${layerHeight}:force_original_aspect_ratio=decrease,format=yuva420p[${label}]`
     );

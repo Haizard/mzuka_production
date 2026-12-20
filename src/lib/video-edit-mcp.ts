@@ -3,11 +3,11 @@ import {
   describeVideoEditCommandChannel,
   runVideoEditCommandChannel,
 } from "@/lib/video-edit-command-channel";
-import { applyVideoEditCommands, type VideoEditCommandInvocation } from "@/lib/video-edit-commands";
-import { validateVideoEditPlan } from "@/lib/video-edit-plan";
+import { type VideoEditCommandInvocation } from "@/lib/video-edit-commands";
 import { buildVideoProviderCapabilityReport } from "@/lib/video-ai-capabilities";
 import { getGeminiApiKeyStatus } from "@/lib/gemini-credentials";
 import { prisma } from "@/lib/db";
+import { applyCommandsToJobByIdLocal } from "@/lib/video-edit-job-service";
 
 /**
  * Model Context Protocol server for the video editor.
@@ -99,15 +99,7 @@ async function getJobPlan(jobId: string) {
 
 async function applyCommandsToJob(jobId: string, commands: VideoEditCommandInvocation[]) {
   const id = z.string().cuid().parse(jobId);
-  const job = await prisma.videoEditJob.findUnique({ where: { id }, select: { id: true, status: true, plan: true, sourceDurations: true, musicKey: true } });
-  if (!job) throw new Error("Edit job not found.");
-  if (!["AWAITING_PLAN_REVIEW", "AWAITING_REVIEW"].includes(job.status)) throw new Error("This edit is not waiting for plan changes right now.");
-  if (!job.plan) throw new Error("This edit has no plan yet.");
-  const durations = z.array(z.number().finite().positive()).min(1).max(5).parse(job.sourceDurations);
-  const currentPlan = validateVideoEditPlan(job.plan, durations, { hasMusicTrack: Boolean(job.musicKey) });
-  const nextPlan = applyVideoEditCommands(currentPlan, commands, { durations, hasMusicTrack: Boolean(job.musicKey) });
-  await prisma.videoEditJob.update({ where: { id }, data: { plan: nextPlan, ...(job.status === "AWAITING_REVIEW" ? { status: "AWAITING_PLAN_REVIEW", progress: 45, error: null } : {}) } });
-  return { jobId: id, status: job.status === "AWAITING_REVIEW" ? "AWAITING_PLAN_REVIEW" : job.status, plan: nextPlan };
+  return applyCommandsToJobByIdLocal({ jobId: id, commands, source: "mcp_local" });
 }
 
 /** Handles one JSON-RPC message and returns the response, or null for notifications. */
