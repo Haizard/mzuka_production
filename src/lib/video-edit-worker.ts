@@ -1645,6 +1645,7 @@ async function processClaimedJob(jobId: string) {
     const sourceWarnings: string[] = [];
     const inputPaths: string[] = [];
     let downloadedBytes = BigInt(0);
+    let proxySourcesUsed = 0;
     for (let index = 0; index < orderedAssets.length; index += 1) {
       const inputPath = join(workspace, `source-${index}`);
       const remainingBytes = Number(sourceLimitBytes - downloadedBytes);
@@ -1659,14 +1660,12 @@ async function processClaimedJob(jobId: string) {
           storageProvider = readyProxy.storageProvider as "LOCAL" | "R2" | "S3";
           storageKey = readyProxy.storageKey;
           usedProxy = true;
+          proxySourcesUsed += 1;
         } else {
           sourceWarnings.push(`Proxy requested for source ${index + 1} but no ready proxy was available; original was used.`);
         }
       } else if (proxyRequested) {
         sourceWarnings.push(`Proxy requested for source ${index + 1} but preview/proxy mode was not eligible for this render; original was used.`);
-      }
-      if (proxyRequested && usedProxy) {
-        // no-op: proxy used as requested
       }
       const bytes = storageProvider === "LOCAL"
         ? await copyLocalMediaToFile(storageKey, inputPath, remainingBytes)
@@ -2503,7 +2502,14 @@ async function processClaimedJob(jobId: string) {
         outputFilename: filename,
         outputSha256,
         qualityReport,
-        runReport: makeRunReport({ stageTimings: {}, encoder: "libx264", usedHardware: false }) as any,
+        runReport: makeRunReport({
+          stageTimings: {},
+          encoder: "libx264",
+          usedHardware: false,
+          warnings: renderWarnings,
+          renderSource: proxySourcesUsed > 0 ? "proxy" : "original",
+          presetId: exportPreset?.id ?? null,
+        }) as any,
         error: null,
       },
     });

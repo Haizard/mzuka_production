@@ -3949,6 +3949,36 @@ export default function AdminVideoEditorPage() {
                 </section>
               )}
 
+              {(() => {
+                const runReport = jobDetail.runReport as { warnings?: unknown; renderSource?: unknown; proxyFallback?: unknown; presetId?: unknown } | null;
+                const warnings = Array.isArray(runReport?.warnings) ? runReport!.warnings.filter((w): w is string => typeof w === "string" && w.trim().length > 0) : [];
+                const failure = (jobDetail.runReport as { failure?: { message?: string; at?: string } } | null)?.failure;
+                if (warnings.length === 0 && !failure) return null;
+                return (
+                  <section className="space-y-2 rounded-lg border border-amber-900/40 bg-amber-950/10 p-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="font-medium text-amber-100">Render warnings & status</h3>
+                      <span className="rounded-full bg-amber-950/70 px-2 py-1 text-[10px] uppercase tracking-wider text-amber-300">{warnings.length} warning{warnings.length === 1 ? "" : "s"}</span>
+                    </div>
+                    {failure?.message && (
+                      <p className="rounded border border-red-900/60 bg-red-950/30 p-2.5 text-xs text-red-200">
+                        Last render failure: {failure.message}
+                      </p>
+                    )}
+                    {warnings.length > 0 && (
+                      <ul className="space-y-1.5">
+                        {warnings.map((warning, index) => (
+                          <li key={`${index}-${warning.slice(0, 24)}`} className="rounded border border-amber-900/40 bg-zinc-950/40 px-2.5 py-2 text-xs text-amber-200">
+                            {warning}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="text-[11px] text-zinc-500">Warnings are non-blocking signals (proxy fallback, HDR tone-map, missing assets, preset adjustments). Verify the output before delivery.</p>
+                  </section>
+                );
+              })()}
+
               {jobDetail.visualAnalysis && (
                 <section className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
                   <h3 className="font-medium text-white">AI footage and audio analysis</h3>
@@ -7530,6 +7560,8 @@ export default function AdminVideoEditorPage() {
               onLoudnessPresetChange={setLoudnessPreset}
               onApplyLoudnessToDraft={editedPlan ? (preset) => updatePlanDraft((current) => current ? ({ ...current, normalizeLoudness: true, audioChain: { ...(current.audioChain ?? {}), loudnessTarget: { ...LOUDNESS_PRESETS[preset] } } }) : current) : undefined}
               onApplyGradeToDraft={editedPlan ? (grade) => updatePlanDraft((current) => current ? ({ ...current, segments: current.segments.map((segment) => ({ ...segment, grade: { ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE), ...grade } })) }) : current) : undefined}
+              onApplyStyleToDraft={editedPlan ? (preset) => updatePlanDraft((current) => current ? applyVideoStylePreset(current, preset) : current) : undefined}
+              onApplyCameraToDraft={editedPlan ? (id) => updatePlanDraft((current) => current ? ({ ...current, cameraProfileId: id || undefined }) : current) : undefined}
               onRefresh={loadWorkspace}
               hasActiveJob={Boolean(activeJobId && jobDetail)}
             />

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveVideoEditHdrPolicy, buildFfmpegArgs, validateVideoEditPlan, createManualVideoEditPlan } from "@/lib/video-edit-plan";
+import { makeRunReport } from "@/lib/video-worker-ops";
 
 function makePlan(videoLayers: any[]) {
   const base = createManualVideoEditPlan([10]);
@@ -41,5 +42,19 @@ describe("P0 render truthfulness", () => {
     });
     const filterArg = args.find((a, i) => args[i - 1] === "-filter_complex") ?? "";
     expect(filterArg).toContain("lenscorrection=");
+  });
+
+  it("includes render warnings and source metadata in run report", () => {
+    const report = makeRunReport({
+      stageTimings: {},
+      encoder: "libx264",
+      usedHardware: false,
+      warnings: ["Proxy requested for source 1 but no ready proxy was available; original was used."],
+      renderSource: "original",
+      presetId: "youtube-1080p",
+    });
+    expect(report.warnings).toEqual(["Proxy requested for source 1 but no ready proxy was available; original was used."]);
+    expect(report.renderSource).toBe("original");
+    expect(report.presetId).toBe("youtube-1080p");
   });
 });

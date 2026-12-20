@@ -144,6 +144,8 @@ export function StudioSettingsHub({
   onLoudnessPresetChange,
   onApplyLoudnessToDraft,
   onApplyGradeToDraft,
+  onApplyStyleToDraft,
+  onApplyCameraToDraft,
   onRefresh,
   hasActiveJob,
   className = "",
@@ -161,6 +163,8 @@ export function StudioSettingsHub({
   onLoudnessPresetChange: (preset: keyof typeof LOUDNESS_PRESETS) => void;
   onApplyLoudnessToDraft?: (preset: keyof typeof LOUDNESS_PRESETS) => void;
   onApplyGradeToDraft?: (grade: VideoEditGrade) => void;
+  onApplyStyleToDraft?: (stylePreset: VideoStylePresetId) => void;
+  onApplyCameraToDraft?: (cameraProfileId: string) => void;
   onRefresh: () => Promise<void> | void;
   hasActiveJob: boolean;
   className?: string;
@@ -269,9 +273,16 @@ export function StudioSettingsHub({
               description="Choose the treatment you reach for most. Each look sets the colour direction, transition feel, caption style and framing for your drafts."
               tone="amber"
               action={
-                <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium text-amber-200">
-                  Default · {VIDEO_STYLE_PRESETS.find((preset) => preset.id === stylePreset)?.label ?? stylePreset}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full border border-amber-500/25 bg-amber-500/10 px-2.5 py-1 text-[10px] font-medium text-amber-200">
+                    Default · {VIDEO_STYLE_PRESETS.find((preset) => preset.id === stylePreset)?.label ?? stylePreset}
+                  </span>
+                  {onApplyStyleToDraft && hasActiveJob ? (
+                    <button type="button" onClick={() => onApplyStyleToDraft(stylePreset)} className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-100 transition hover:bg-amber-500/20">
+                      <Check className="h-3.5 w-3.5" /> Apply to open draft
+                    </button>
+                  ) : null}
+                </div>
               }
             >
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -351,9 +362,16 @@ export function StudioSettingsHub({
               tone="sky"
               action={
                 selectedProfile ? (
-                  <span className="rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-1 text-[10px] font-medium text-sky-200">
-                    {selectedProfile.name}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-1 text-[10px] font-medium text-sky-200">
+                      {selectedProfile.name}
+                    </span>
+                    {onApplyCameraToDraft && hasActiveJob ? (
+                      <button type="button" onClick={() => onApplyCameraToDraft(selectedProfile.id)} className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-100 transition hover:bg-sky-500/20">
+                        <Check className="h-3.5 w-3.5" /> Apply to open draft
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null
               }
             >

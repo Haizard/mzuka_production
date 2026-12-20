@@ -94,6 +94,9 @@ export function makeRunReport(input: {
   aiUnits?: number;
   aiCostUsdEstimate?: number;
   outputBytes?: number;
+  warnings?: string[];
+  renderSource?: "proxy" | "original";
+  presetId?: string | null;
 }): Record<string, unknown> {
   return {
     stageTimings: input.stageTimings,
@@ -102,6 +105,9 @@ export function makeRunReport(input: {
     aiUnits: input.aiUnits ?? 0,
     aiCostUsdEstimate: input.aiCostUsdEstimate ?? 0,
     outputBytes: input.outputBytes ?? 0,
+    warnings: input.warnings ?? [],
+    renderSource: input.renderSource ?? "original",
+    presetId: input.presetId ?? null,
     recordedAt: new Date().toISOString(),
   };
 }
