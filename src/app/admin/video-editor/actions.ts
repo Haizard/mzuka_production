@@ -1127,6 +1127,7 @@ export async function publishVideoEditJobAction(input: unknown) {
       settings: {},
     })),
   });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDIT_REQUESTED", entity: "VideoEditJob", entityId: job.id, metadata: { source: "publish_action", platforms: parsed.data.platforms } } }).catch(() => undefined);
   await publishVideoEditEvent(job.id, "publish:queued", { jobId: job.id, platforms: parsed.data.platforms }).catch(() => undefined);
   return { success: true as const, count: parsed.data.platforms.length };
 }
@@ -2450,8 +2451,8 @@ export async function approveVideoEditAction(jobId: string) {
   const validId = z.string().cuid().safeParse(jobId);
   if (!validId.success) return { success: false as const, error: "Invalid edit job." };
 
-  const job = await prisma.videoEditJob.findUnique({
-    where: { id: validId.data },
+  const job = await prisma.videoEditJob.findFirst({
+    where: { id: validId.data, createdById: user.id },
     select: {
       id: true,
       galleryId: true,

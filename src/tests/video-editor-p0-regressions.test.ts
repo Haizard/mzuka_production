@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveVideoEditHdrPolicy, buildFfmpegArgs, validateVideoEditPlan, createManualVideoEditPlan } from "@/lib/video-edit-plan";
-import { makeRunReport } from "@/lib/video-worker-ops";
+import { makeRunReport, enforceExportHdrPolicy } from "@/lib/video-worker-ops";
 
 function makePlan(videoLayers: any[]) {
   const base = createManualVideoEditPlan([10]);
@@ -56,5 +56,18 @@ describe("P0 render truthfulness", () => {
     expect(report.warnings).toEqual(["Proxy requested for source 1 but no ready proxy was available; original was used."]);
     expect(report.renderSource).toBe("original");
     expect(report.presetId).toBe("youtube-1080p");
+  });
+
+  it("enforces SDR when export preset disallows HDR", () => {
+    const enforced = enforceExportHdrPolicy({ presetAllowsHdr: false, sourceHdr: ["pq", "sdr"], baseOutputHdr: "pq" });
+    expect(enforced.forcedSdr).toBe(true);
+    expect(enforced.outputHdr).toBe("sdr");
+    expect(enforced.toneMapSources).toEqual([true, false]);
+  });
+
+  it("keeps HDR when preset allows HDR", () => {
+    const enforced = enforceExportHdrPolicy({ presetAllowsHdr: true, sourceHdr: ["hlg", "hlg"], baseOutputHdr: "hlg" });
+    expect(enforced.forcedSdr).toBe(false);
+    expect(enforced.outputHdr).toBe("hlg");
   });
 });

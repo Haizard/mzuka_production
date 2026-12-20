@@ -87,6 +87,21 @@ export function buildQueueHealth(input: {
   };
 }
 
+export function enforceExportHdrPolicy(input: {
+  presetAllowsHdr: boolean;
+  sourceHdr: Array<"sdr" | "hlg" | "pq">;
+  baseOutputHdr: "sdr" | "hlg" | "pq";
+}) {
+  const hdrSourcesPresent = input.sourceHdr.some((mode) => mode !== "sdr");
+  const forceSdr = !input.presetAllowsHdr && (input.baseOutputHdr !== "sdr" || hdrSourcesPresent);
+  return {
+    outputHdr: forceSdr ? "sdr" as const : input.baseOutputHdr,
+    toneMapSources: forceSdr ? input.sourceHdr.map((mode) => mode !== "sdr") : input.sourceHdr.map((mode) => input.baseOutputHdr === "sdr" && mode !== "sdr"),
+    forcedSdr: forceSdr,
+    hdrSourcesPresent,
+  };
+}
+
 export function makeRunReport(input: {
   stageTimings: Record<string, number>;
   encoder: string;

@@ -73,7 +73,7 @@ import {
 } from "@/lib/video-export-presets";
 import { resolveAudioModelPaths } from "@/lib/video-edit-dialogue-server";
 import { resolveKitFontFamily } from "@/lib/brand-kits";
-import { makeRunReport } from "@/lib/video-worker-ops";
+import { makeRunReport, enforceExportHdrPolicy } from "@/lib/video-worker-ops";
 import { enqueueProxyIfNeeded, getReadyProxyKey, processNextMediaProxy } from "@/lib/video-proxy-jobs";
 import { computeVideoEditCacheKey, withVideoEditRenderCache } from "@/lib/video-edit-cache";
 import { validateVideoVisualAnalysis, VideoVisualAnalysisSchema } from "@/lib/video-visual-analysis";
@@ -1897,14 +1897,15 @@ async function processClaimedJob(jobId: string) {
       presetWarnings.push(...presetCheck.warnings);
     }
     const baseHdrPolicy = resolveVideoEditHdrPolicy(cameraProfile, sourceHdr);
-    const hdrPolicy = exportPreset && !exportPreset.hdrAllowed && (baseHdrPolicy.outputHdr !== "sdr" || sourceHdr.some((mode) => mode !== "sdr"))
-      ? {
-          outputHdr: "sdr" as const,
-          toneMapSources: sourceHdr.map((mode) => mode !== "sdr"),
-          warnings: baseHdrPolicy.warnings,
-        }
+    const enforcedHdr = enforceExportHdrPolicy({
+      presetAllowsHdr: exportPreset?.hdrAllowed ?? true,
+      sourceHdr,
+      baseOutputHdr: baseHdrPolicy.outputHdr,
+    });
+    const hdrPolicy = enforcedHdr.forcedSdr
+      ? { outputHdr: enforcedHdr.outputHdr, toneMapSources: enforcedHdr.toneMapSources, warnings: baseHdrPolicy.warnings }
       : baseHdrPolicy;
-    if (exportPreset && !exportPreset.hdrAllowed && sourceHdr.some((mode) => mode !== "sdr")) {
+    if (exportPreset && !exportPreset.hdrAllowed && enforcedHdr.hdrSourcesPresent) {
       presetWarnings.push(`The ${exportPreset.label} preset expects SDR video; HDR sources were tone-mapped to SDR.`);
     } else if (exportPreset && !exportPreset.hdrAllowed && baseHdrPolicy.outputHdr !== "sdr") {
       presetWarnings.push(`The ${exportPreset.label} preset requires SDR output; HDR output tags were disabled.`);
