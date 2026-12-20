@@ -55,6 +55,7 @@ import {
   cloneVideoEditVoiceAction,
   getVideoDeliveryPackageAction,
   requestVideoProxyAction,
+  searchVideoEditorSourcesAction,
 } from "./actions";
 import {
   DEFAULT_VIDEO_EDITOR_LAYOUT,
@@ -604,6 +605,9 @@ export default function AdminVideoEditorPage() {
   const [trimTrackClip, setTrimTrackClip] = useState<{ trackId: string; clipIndex: number } | null>(null);
   const [activeSourceAssetId, setActiveSourceAssetId] = useState<string | null>(null);
   const [sourceSearch, setSourceSearch] = useState("");
+  const [sourceSearchKind, setSourceSearchKind] = useState<"ALL" | "VISUAL" | "AUDIO" | "TRANSCRIPT">("ALL");
+  const [sourceSearchRemote, setSourceSearchRemote] = useState<Array<{ kind: "VISUAL" | "AUDIO" | "TRANSCRIPT"; clipNumber: number; startSeconds: number; endSeconds?: number; text: string; speaker?: string }>>([]);
+  const [sourceSearchBusy, setSourceSearchBusy] = useState(false);
   const [transcriptSearch, setTranscriptSearch] = useState("");
   const [sourceSeekTarget, setSourceSeekTarget] = useState<number | null>(null);
   const [planningMode, setPlanningMode] = useState<"AI" | "MANUAL">("AI");
@@ -4056,17 +4060,28 @@ export default function AdminVideoEditorPage() {
                   <p className="text-sm text-zinc-300">{jobDetail.visualAnalysis.summary}</p>
                   <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/50 p-3">
                     <label className="block text-xs font-medium text-zinc-300" htmlFor="video-selects-search">Search analyzed footage</label>
-                    <input id="video-selects-search" value={sourceSearch} onChange={(event) => setSourceSearch(event.target.value)} placeholder="Try: people, detail, movement, wedding…" className="w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white placeholder:text-zinc-600" />
-                    {sourceSearch.trim() && (analysisSearchHits.length ? (
+                    <div className="flex gap-2">
+                      <input id="video-selects-search" value={sourceSearch} onChange={(event) => setSourceSearch(event.target.value)} placeholder="Try: people, detail, movement, wedding..." className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white placeholder:text-zinc-600" />
+                      <select value={sourceSearchKind} onChange={(e) => setSourceSearchKind(e.target.value as any)} className="rounded border border-zinc-700 bg-zinc-950 px-2 py-2 text-[11px] text-white">
+                        <option value="ALL">All</option><option value="VISUAL">Visual</option><option value="AUDIO">Audio</option><option value="TRANSCRIPT">Transcript</option>
+                      </select>
+                      <button type="button" disabled={sourceSearchBusy || sourceSearch.trim().length < 2 || !activeJobId} onClick={async () => {
+                        if (!activeJobId || sourceSearch.trim().length < 2) return;
+                        setSourceSearchBusy(true);
+                        const res = await searchVideoEditorSourcesAction({ jobId: activeJobId, query: sourceSearch.trim(), ...(sourceSearchKind !== "ALL" ? { kind: sourceSearchKind } : {}) }).catch((err) => ({ success: false as const, error: err instanceof Error ? err.message : "Search failed." }));
+                        if ((res as any).success) setSourceSearchRemote((res as any).hits ?? []); setSourceSearchBusy(false);
+                      }} className="rounded border border-zinc-700 px-2 py-2 text-[11px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-50">{sourceSearchBusy ? "..." : "Search"}</button>
+                    </div>
+                    {sourceSearch.trim() && (((sourceSearchRemote.length ? sourceSearchRemote : analysisSearchHits.map((hit) => ({ kind: "VISUAL" as const, clipNumber: hit.clipNumber, startSeconds: hit.startSeconds, text: hit.description, speaker: undefined as string | undefined }))).length) ? (
                       <div className="space-y-1">
-                        {analysisSearchHits.map((hit, index) => (
-                          <button key={`${hit.clipNumber}-${hit.startSeconds}-${index}`} type="button" onClick={() => {
+                        {(sourceSearchRemote.length ? sourceSearchRemote : analysisSearchHits.map((hit) => ({ kind: "VISUAL" as const, clipNumber: hit.clipNumber, startSeconds: hit.startSeconds, text: hit.description, speaker: undefined as string | undefined }))).map((hit, index) => (
+                          <button key={`${hit.kind}-${hit.clipNumber}-${hit.startSeconds}-${index}`} type="button" onClick={() => {
                             const sourceId = jobDetail.sourceAssetIds?.[hit.clipNumber - 1];
                             if (jobDetail.galleryId) setSelectedGalleryId(jobDetail.galleryId);
                             if (sourceId) setActiveSourceAssetId(sourceId);
                             setSourceSeekTarget(hit.startSeconds);
                           }} className="flex w-full items-start justify-between gap-3 rounded px-2 py-1.5 text-left text-[11px] hover:bg-zinc-800">
-                            <span className="text-zinc-200">Clip {hit.clipNumber} · {hit.description}</span>
+                            <span className="text-zinc-200"><span className="mr-1 rounded bg-zinc-800 px-1 py-0.5 text-[9px] uppercase text-zinc-400">{hit.kind}</span>Clip {hit.clipNumber}{hit.speaker ? ` ? ${hit.speaker}` : ""} ? {hit.text}</span>
                             <span className="shrink-0 font-mono text-sky-300">{formatTime(hit.startSeconds)}</span>
                           </button>
                         ))}
