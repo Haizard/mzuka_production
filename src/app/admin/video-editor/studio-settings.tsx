@@ -142,6 +142,8 @@ export function StudioSettingsHub({
   onCameraProfileChange,
   loudnessPreset,
   onLoudnessPresetChange,
+  onApplyLoudnessToDraft,
+  onApplyGradeToDraft,
   onRefresh,
   hasActiveJob,
   className = "",
@@ -157,6 +159,8 @@ export function StudioSettingsHub({
   onCameraProfileChange: (profileId: string) => void;
   loudnessPreset: keyof typeof LOUDNESS_PRESETS;
   onLoudnessPresetChange: (preset: keyof typeof LOUDNESS_PRESETS) => void;
+  onApplyLoudnessToDraft?: (preset: keyof typeof LOUDNESS_PRESETS) => void;
+  onApplyGradeToDraft?: (grade: VideoEditGrade) => void;
   onRefresh: () => Promise<void> | void;
   hasActiveJob: boolean;
   className?: string;
@@ -310,17 +314,24 @@ export function StudioSettingsHub({
 
             <SettingsCard
               icon={Palette}
-              title="Look lab (preview)"
-              description="Preview colour wheels, curves and HSL secondary on a neutral sample. This preview is not saved as a studio default — apply grades to timeline clips in an open project."
+              title="Look lab"
+              description="Preview and tune colour wheels, curves and HSL secondary. Save applies to new defaults only where supported; use Apply to draft to make this grade real on the open timeline."
               tone="violet"
               action={
-                <button
-                  type="button"
-                  onClick={() => setGrade(NEUTRAL_VIDEO_EDIT_GRADE)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition hover:border-white/20 hover:bg-white/5"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" /> Reset preview
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {onApplyGradeToDraft && hasActiveJob ? (
+                    <button type="button" onClick={() => onApplyGradeToDraft(grade)} className="inline-flex items-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-500/10 px-3 py-1.5 text-[11px] text-violet-100 transition hover:bg-violet-500/20">
+                      <Check className="h-3.5 w-3.5" /> Apply to open draft
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setGrade(NEUTRAL_VIDEO_EDIT_GRADE)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 px-3 py-1.5 text-[11px] text-zinc-300 transition hover:border-white/20 hover:bg-white/5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Reset preview
+                  </button>
+                </div>
               }
             >
               <ColorGrading
@@ -413,8 +424,13 @@ export function StudioSettingsHub({
             <SettingsCard
               icon={Volume2}
               title="Default delivery loudness"
-              description="Saved as your studio default for new edits. New jobs use this target; you can still change loudness on an open draft or export preset."
+              description="Saved as your studio default for new edits. New jobs use this target; apply it to the open draft to make it take effect now."
               tone="sky"
+              action={onApplyLoudnessToDraft && hasActiveJob ? (
+                <button type="button" onClick={() => onApplyLoudnessToDraft(loudnessPreset)} className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-1.5 text-[11px] text-sky-100 transition hover:bg-sky-500/20">
+                  <Check className="h-3.5 w-3.5" /> Apply to open draft
+                </button>
+              ) : null}
             >
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {(Object.keys(LOUDNESS_PRESETS) as Array<keyof typeof LOUDNESS_PRESETS>).map((key) => {

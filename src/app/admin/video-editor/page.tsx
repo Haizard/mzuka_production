@@ -38,6 +38,7 @@ import {
   deleteVideoEditorPresetAction,
   getVideoEditJobAction,
   getVideoEditWorkspaceAction,
+  saveVideoEditorStudioDefaultsAction,
   uploadVideoDirectAction,
   retryFailedVideoEditJobAction,
   saveVideoEditPlanCheckpointAction,
@@ -894,14 +895,16 @@ export default function AdminVideoEditorPage() {
 
   useEffect(() => {
     if (!studioDefaultsHydrated) return;
+    const payload = { stylePreset, cameraProfileId, loudnessPreset };
     try {
-      window.localStorage.setItem(
-        "mg.video-editor.defaults",
-        JSON.stringify({ stylePreset, cameraProfileId, loudnessPreset })
-      );
+      window.localStorage.setItem("mg.video-editor.defaults", JSON.stringify(payload));
     } catch {
       // Keep defaults in memory when storage is blocked.
     }
+    const timer = window.setTimeout(() => {
+      void saveVideoEditorStudioDefaultsAction(payload).catch(() => undefined);
+    }, 600);
+    return () => window.clearTimeout(timer);
   }, [studioDefaultsHydrated, stylePreset, cameraProfileId, loudnessPreset]);
 
   useEffect(() => {
@@ -917,6 +920,17 @@ export default function AdminVideoEditorPage() {
     try {
       const result = await getVideoEditWorkspaceAction();
       setWorkspace(result);
+      if (result.studioDefaults) {
+        if (result.studioDefaults.stylePreset && VIDEO_STYLE_PRESETS.some((preset) => preset.id === result.studioDefaults?.stylePreset)) {
+          setStylePreset(result.studioDefaults.stylePreset as VideoStylePresetId);
+        }
+        if (typeof result.studioDefaults.cameraProfileId === "string" && result.studioDefaults.cameraProfileId) {
+          setCameraProfileId(result.studioDefaults.cameraProfileId);
+        }
+        if (result.studioDefaults.loudnessPreset === "social" || result.studioDefaults.loudnessPreset === "web" || result.studioDefaults.loudnessPreset === "broadcast" || result.studioDefaults.loudnessPreset === "cinema") {
+          setLoudnessPreset(result.studioDefaults.loudnessPreset);
+        }
+      }
       setSelectedGalleryId((current) =>
         result.galleries.some((gallery) => gallery.id === current)
           ? current
@@ -7498,6 +7512,8 @@ export default function AdminVideoEditorPage() {
               onCameraProfileChange={setCameraProfileId}
               loudnessPreset={loudnessPreset}
               onLoudnessPresetChange={setLoudnessPreset}
+              onApplyLoudnessToDraft={editedPlan ? (preset) => updatePlanDraft((current) => current ? ({ ...current, normalizeLoudness: true, audioChain: { ...(current.audioChain ?? {}), loudnessTarget: { ...LOUDNESS_PRESETS[preset] } } }) : current) : undefined}
+              onApplyGradeToDraft={editedPlan ? (grade) => updatePlanDraft((current) => current ? ({ ...current, segments: current.segments.map((segment) => ({ ...segment, grade: { ...(segment.grade ?? NEUTRAL_VIDEO_EDIT_GRADE), ...grade } })) }) : current) : undefined}
               onRefresh={loadWorkspace}
               hasActiveJob={Boolean(activeJobId && jobDetail)}
             />

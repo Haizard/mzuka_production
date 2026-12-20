@@ -304,10 +304,49 @@ async function loadVisiblePresets(userId: string) {
   }
 }
 
+const StudioDefaultsSchema = z.object({
+  stylePreset: z.enum(["documentary", "warm_event", "social_energy", "luxury_editorial"]).optional(),
+  cameraProfileId: z.string().trim().min(1).max(120).optional(),
+  loudnessPreset: z.enum(["social", "web", "broadcast", "cinema"]).optional(),
+}).strict();
+
+export type StudioDefaults = z.infer<typeof StudioDefaultsSchema>;
+
+async function loadStudioDefaults(userId: string): Promise<StudioDefaults> {
+  try {
+    const row = await (prisma as any).videoEditorStudioSetting.findUnique({ where: { userId }, select: { defaults: true } });
+    const parsed = StudioDefaultsSchema.safeParse(row?.defaults ?? {});
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function getVideoEditorStudioDefaultsAction() {
+  const user = await requireAdminAccess("/admin/video-editor");
+  return { success: true as const, defaults: await loadStudioDefaults(user.id) };
+}
+
+export async function saveVideoEditorStudioDefaultsAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/video-editor");
+  const parsed = StudioDefaultsSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Invalid studio defaults." };
+  try {
+    await (prisma as any).videoEditorStudioSetting.upsert({
+      where: { userId: user.id },
+      create: { userId: user.id, defaults: parsed.data },
+      update: { defaults: parsed.data },
+    });
+  } catch {
+    return { success: false as const, error: "Studio defaults storage is not available yet. Run the latest Prisma migration." };
+  }
+  return { success: true as const, defaults: parsed.data };
+}
+
 export async function getVideoEditWorkspaceAction() {
   const user = await requireAdminAccess("/admin/video-editor");
 
-  const [galleries, jobs, generatedShots, presets, cameraProfileStore, brandKits] = await Promise.all([
+  const [galleries, jobs, generatedShots, presets, cameraProfileStore, brandKits, studioDefaults] = await Promise.all([
     prisma.gallery.findMany({
       where: { mediaAssets: { some: { kind: "VIDEO" } } },
       select: {
@@ -358,6 +397,7 @@ export async function getVideoEditWorkspaceAction() {
       orderBy: { updatedAt: "desc" },
       include: { assets: { orderBy: { createdAt: "asc" } } },
     }).catch(() => []),
+    loadStudioDefaults(user.id),
   ]);
 
   return {
@@ -410,6 +450,7 @@ export async function getVideoEditWorkspaceAction() {
     })),
     cameraProfiles: cameraProfileStore.profiles,
     cameraProfileStorageAvailable: cameraProfileStore.storageAvailable,
+    studioDefaults,
     brandKits: brandKits.map((kit) => ({
       id: kit.id,
       name: kit.name,
