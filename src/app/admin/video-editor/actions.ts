@@ -825,8 +825,23 @@ export async function analyzeVideoEditorAudioAction(jobId: string) {
   if (!job) return { success: false as const, error: "Edit job not found." };
   const transcript = VideoTranscriptSchema.safeParse(job.transcript);
   const suggestions = transcript.success ? findSpeakerAndVoiceSuggestions(transcript.data) : [];
-  await prisma.videoEditJob.update({ where: { id: job.id }, data: { speakerDetection: true, voiceCleanupSuggestions: suggestions as Prisma.InputJsonValue } });
-  return { success: true as const, suggestions };
+  const speakerSegments = transcript.success ? transcript.data.clips.flatMap((clip) => {
+    const segments: Array<{ clipNumber: number; speakerId: string; startSeconds: number; endSeconds: number; confidence?: number }> = [];
+    for (const word of clip.words) {
+      const speakerId = (word as any).speaker_id ?? (word as any).speaker;
+      if (!speakerId) continue;
+      const last = segments[segments.length - 1];
+      if (last && last.speakerId === speakerId && word.startSeconds - last.endSeconds <= 1.0) {
+        last.endSeconds = word.endSeconds;
+        if (typeof word.confidence === "number") last.confidence = typeof last.confidence === "number" ? (last.confidence + word.confidence) / 2 : word.confidence;
+      } else {
+        segments.push({ clipNumber: clip.clipNumber, speakerId, startSeconds: word.startSeconds, endSeconds: word.endSeconds, confidence: typeof word.confidence === "number" ? word.confidence : undefined });
+      }
+    }
+    return segments;
+  }) : [];
+  await prisma.videoEditJob.update({ where: { id: job.id }, data: { speakerDetection: true, voiceCleanupSuggestions: { suggestions, speakerSegments } as unknown as Prisma.InputJsonValue } });
+  return { success: true as const, suggestions, speakerSegments };
 }
 
 export async function applyVideoEditorAudioCleanupAction(jobId: string) {
