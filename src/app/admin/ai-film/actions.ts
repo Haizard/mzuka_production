@@ -530,9 +530,13 @@ export async function developAiFilmEpisodeAction(input: unknown) {
   if (!parsed.success) return { success: false as const, error: "Choose a valid episode." };
   const episode = await prisma.aiFilmEpisode.findFirst({
     where: { id: parsed.data.episodeId, projectId: parsed.data.projectId, project: { createdById: user.id, approvedStoryAt: { not: null } } },
-    include: { project: true },
+    include: { project: { include: { episodes: { orderBy: { episodeNumber: "asc" }, select: { id: true, episodeNumber: true, status: true, outputKey: true, rawOutputKey: true, deliveryOutputKey: true } } } } },
   });
   if (!episode) return { success: false as const, error: "Approve the story and confirm this episode exists before breaking it down." };
+  const earlierIncomplete = episode.project.episodes.find((ep) => ep.episodeNumber < episode.episodeNumber && !["APPROVED", "DELIVERY_REVIEW", "REVIEW", "SOUND_EDIT", "SUBTITLE_EDIT"].includes(ep.status) && !ep.outputKey && !ep.rawOutputKey && !ep.deliveryOutputKey);
+  if (earlierIncomplete) return { success: false as const, error: `Finish Episode ${earlierIncomplete.episodeNumber} before starting Episode ${episode.episodeNumber}. Generate episodes in order, one at a time.` };
+  const activeOtherJob = await prisma.aiFilmProductionJob.findFirst({ where: { projectId: episode.projectId, episodeId: { not: episode.id }, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true, episode: { select: { episodeNumber: true } } } });
+  if (activeOtherJob) return { success: false as const, error: `Episode ${activeOtherJob.episode?.episodeNumber ?? "another episode"} is already in progress. Finish one episode before starting the next.` };
   const activeJob = await prisma.aiFilmProductionJob.findFirst({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
   if (activeJob) return { success: false as const, error: "This episode is already being created. Stop the active episode job before starting a fresh attempt." };
   const story = AiFilmStoryBibleSchema.safeParse(episode.project.storyBible);
