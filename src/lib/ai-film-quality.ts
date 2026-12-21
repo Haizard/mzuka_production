@@ -49,21 +49,22 @@ export type AiFilmContinuityInput = {
   locations: Array<{ id: string; name: string; referenceAssetIds?: unknown; continuityState: unknown }>;
   scenes: Array<{ sceneNumber: number; heading: string; continuityIn: unknown; continuityOut: unknown; continuityGraph: unknown; shots: Array<{ id: string; shotNumber: number; characterIds: unknown; continuityIn: unknown; continuityOut: unknown; durationSeconds: number; status: string }> }>;
   voiceRecords: Array<{ shotId: string | null; episodeId: string | null; consentStatus: string; lipSyncStatus: string }>;
+  continuityLedger?: unknown;
 };
 
 export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
   const warnings: Array<{ severity: "HIGH" | "MEDIUM"; location: string; message: string }> = [];
   const characters = new Map(input.characters.map((character) => [character.id, character]));
   for (const character of input.characters) {
-    if (!Array.isArray(character.referenceAssetIds) || character.referenceAssetIds.length === 0) warnings.push({ severity: "HIGH", location: `Character · ${character.name}`, message: "Attach a canonical identity reference before generating more shots." });
-    if (!character.continuityState) warnings.push({ severity: "MEDIUM", location: `Character · ${character.name}`, message: "Wardrobe, props, injuries, and performance state are not recorded." });
+    if (!Array.isArray(character.referenceAssetIds) || character.referenceAssetIds.length === 0) warnings.push({ severity: "HIGH", location: `Character - ${character.name}`, message: "Attach a canonical identity reference before generating more shots." });
+    if (!character.continuityState) warnings.push({ severity: "MEDIUM", location: `Character - ${character.name}`, message: "Wardrobe, props, injuries, and performance state are not recorded." });
   }
   for (const scene of input.scenes) {
-    const location = `Scene ${scene.sceneNumber} · ${scene.heading}`;
+    const location = `Scene ${scene.sceneNumber} - ${scene.heading}`;
     if (!scene.continuityIn || !scene.continuityOut || !scene.continuityGraph) warnings.push({ severity: "MEDIUM", location, message: "Scene continuity graph is incomplete; validate time, location, wardrobe, props, blocking, and emotional state." });
     for (const shot of scene.shots) {
-      const shotLocation = `${location} · Shot ${shot.shotNumber}`;
-      if (shot.durationSeconds < 3 || shot.durationSeconds > 15) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot duration is outside the provider-safe 3–15 second range." });
+      const shotLocation = `${location} - Shot ${shot.shotNumber}`;
+      if (shot.durationSeconds < 3 || shot.durationSeconds > 15) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot duration is outside the provider-safe 3-15 second range." });
       if (!shot.continuityIn || !shot.continuityOut) warnings.push({ severity: "MEDIUM", location: shotLocation, message: "Shot has no continuity handoff." });
       const ids = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
       for (const id of ids) if (!characters.has(id)) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot references a character outside the canonical story bible." });
@@ -73,6 +74,19 @@ export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
       }
     }
   }
+
+  const ledgerRoot = input.continuityLedger && typeof input.continuityLedger === "object" && !Array.isArray(input.continuityLedger)
+    ? input.continuityLedger as Record<string, unknown>
+    : null;
+  const events = Array.isArray(ledgerRoot?.events) ? (ledgerRoot!.events as unknown[]) : Array.isArray(input.continuityLedger) ? (input.continuityLedger as unknown[]) : [];
+  const eventIds = new Set(events.map((event) => event && typeof event === "object" && typeof (event as any).id === "string" ? (event as any).id : "").filter(Boolean));
+  for (const raw of events) {
+    if (!raw || typeof raw !== "object") continue;
+    const event = raw as { id?: string; type?: string; title?: string; paysOffEventId?: string; episodeNumber?: number };
+    if (event.type === "PAYOFF" && !event.paysOffEventId) warnings.push({ severity: "MEDIUM", location: `Ledger - ep ${event.episodeNumber ?? "?"}`, message: `Payoff "${event.title ?? event.id ?? "event"}" has no paysOffEventId link.` });
+    if (event.paysOffEventId && !eventIds.has(event.paysOffEventId)) warnings.push({ severity: "HIGH", location: `Ledger - ep ${event.episodeNumber ?? "?"}`, message: `Event "${event.title ?? event.id ?? "event"}" references missing planted event ${event.paysOffEventId}.` });
+  }
+
   return { warnings, pass: !warnings.some((warning) => warning.severity === "HIGH") };
 }
 

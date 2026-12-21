@@ -119,6 +119,7 @@ export async function getAiFilmContinuityReportAction(projectId: string) {
     where: { id: projectId, createdById: user.id },
     select: {
       id: true,
+      continuityLedger: true,
       characters: { select: { id: true, name: true, referenceAssetIds: true, continuityState: true } },
       locations: { select: { id: true, name: true, referenceAssetIds: true, continuityState: true } },
       voiceRecords: { select: { shotId: true, episodeId: true, consentStatus: true, lipSyncStatus: true } },
@@ -145,7 +146,7 @@ export async function getAiFilmContinuityReportAction(projectId: string) {
       }
     }
   }
-  const quality = validateAiFilmContinuity({ characters: project.characters, locations: project.locations, scenes: project.episodes.flatMap((episode) => episode.scenes), voiceRecords: project.voiceRecords });
+  const quality = validateAiFilmContinuity({ characters: project.characters, locations: project.locations, scenes: project.episodes.flatMap((episode) => episode.scenes), voiceRecords: project.voiceRecords, continuityLedger: project.continuityLedger });
   warnings.push(...quality.warnings);
   return { success: true as const, checkedAt: new Date().toISOString(), warnings, summary: { high: warnings.filter((warning) => warning.severity === "HIGH").length, medium: warnings.filter((warning) => warning.severity === "MEDIUM").length, low: warnings.filter((warning) => warning.severity === "LOW").length } };
 }
@@ -746,7 +747,7 @@ export async function queueAiFilmEpisodeAssemblyAction(input: unknown) {
   if (shots.length === 0 || shots.some((shot) => shot.status !== "APPROVED" || !shot.selectedOutputKey)) {
     return { success: false as const, error: "Approve a generated clip for every shot before assembling the episode." };
   }
-  const continuity = validateAiFilmContinuity({ characters: episode.project.characters, locations: episode.project.locations, scenes: episode.scenes, voiceRecords: episode.project.voiceRecords.filter((record) => record.episodeId === episode.id) });
+  const continuity = validateAiFilmContinuity({ characters: episode.project.characters, locations: episode.project.locations, scenes: episode.scenes, voiceRecords: episode.project.voiceRecords.filter((record) => record.episodeId === episode.id), continuityLedger: episode.project.continuityLedger });
   if (!continuity.pass) return { success: false as const, error: `Continuity validation blocked assembly: ${continuity.warnings.filter((warning) => warning.severity === "HIGH").map((warning) => warning.message).slice(0, 2).join(" ")}` };
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "IN_PRODUCTION" } });
@@ -963,7 +964,7 @@ export async function runAiFilmFinalQcAction(projectId: string) {
   const user = await requireAdminAccess("/admin/ai-film");
   const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId, createdById: user.id }, include: { characters: true, locations: true, episodes: { include: { scenes: { include: { shots: true } } } }, voiceRecords: true, deliveryPackages: true } });
   if (!project) return { success: false as const, error: "Film project not found." };
-  const continuity = validateAiFilmContinuity({ characters: project.characters, locations: project.locations, scenes: project.episodes.flatMap((episode) => episode.scenes), voiceRecords: project.voiceRecords });
+  const continuity = validateAiFilmContinuity({ characters: project.characters, locations: project.locations, scenes: project.episodes.flatMap((episode) => episode.scenes), voiceRecords: project.voiceRecords, continuityLedger: project.continuityLedger });
   const checks = [{ key: "story", label: "Approved story bible", pass: Boolean(project.approvedStoryAt) }, { key: "shots", label: "All shots approved", pass: project.episodes.length > 0 && project.episodes.every((episode) => episode.scenes.length > 0 && episode.scenes.every((scene) => scene.shots.length > 0 && scene.shots.every((shot) => shot.status === "APPROVED"))) }, { key: "continuity", label: "Continuity graph and canonical references valid", pass: continuity.pass }, { key: "audio", label: "Episode audio finished", pass: project.episodes.length > 0 && project.episodes.every((episode) => Boolean(episode.audioFinishedAt)) }, { key: "captions", label: "Captions reviewed", pass: project.episodes.length > 0 && project.episodes.every((episode) => Boolean(episode.subtitlesReviewedAt)) }, { key: "voice", label: "Voice consent and lip-sync reviewed", pass: project.voiceRecords.every((record) => ["GRANTED", "NOT_REQUIRED"].includes(record.consentStatus) && record.lipSyncStatus === "APPROVED") }, { key: "packages", label: "Requested delivery packages recorded", pass: project.deliveryPackages.length > 0 }];
   const overall = checks.every((check) => check.pass) ? "PASS" : "BLOCKED";
   await prisma.aiFilmProject.update({ where: { id: project.id }, data: { finalQc: { overall, checks, continuityWarnings: continuity.warnings, checkedAt: new Date().toISOString() }, finalQcAt: new Date() } });
