@@ -62,7 +62,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 
 ### 2.3 Missing (major gaps)
 
-- [~] Continuity ledger v1 added to story bible schema/prompt (plant/remind/payoff/state-change events, callback IDs, season arc). Needs richer per-episode state snapshots and enforcement.
+- [~] Continuity ledger v1 added to story bible schema/prompt (plant/remind/payoff/state-change events, callback IDs, season arc) and shown in AI Film Studio story bible UI. Needs richer per-episode state snapshots and enforcement.
 - [ ] No character state snapshots per episode/scene (wardrobe, injury, emotion, relationship, knowledge).
 - [ ] No location/prop inventory system used in generation.
 - [ ] No automatic prop master reference generation (characters/locations now auto-queued).

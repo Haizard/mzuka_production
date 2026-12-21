@@ -497,13 +497,17 @@ function FilmStudioWorkspace({ projects, selectedProject, form, setForm, loading
 
 function StoryBible({ data, approved }: { data: unknown; approved: boolean }) {
   if (!data || typeof data !== "object") return null;
-  const bible = data as { logline?: string; themes?: string[]; visualLanguage?: string; audioLanguage?: string; worldRules?: string[] };
+  const bible = data as { logline?: string; themes?: string[]; visualLanguage?: string; audioLanguage?: string; worldRules?: string[]; storyArc?: { seasonObjective?: string; majorTurns?: string[]; endingPromise?: string }; continuityLedger?: Array<{ id?: string; type?: string; title?: string; description?: string; episodeNumber?: number; paysOffEventId?: string }>; episodes?: Array<{ episodeNumber?: number; hook?: string; cliffhanger?: string; callbackEventIds?: string[]; plantsEventIds?: string[] }> };
+  const ledger = Array.isArray(bible.continuityLedger) ? bible.continuityLedger : [];
   return <div className="space-y-3 rounded-lg border border-zinc-800 bg-black/20 p-4">
     <div className="flex items-start justify-between gap-3"><div><p className="text-xs uppercase tracking-wide text-zinc-500">Story logline</p><p className="mt-1 text-sm leading-relaxed text-zinc-200">{bible.logline}</p></div><span className={`rounded-full px-2 py-1 text-[10px] ${approved ? "bg-emerald-950 text-emerald-300" : "bg-amber-950 text-amber-200"}`}>{approved ? "Approved" : "Needs review"}</span></div>
-    {bible.themes?.length ? <p className="text-xs text-zinc-400"><span className="text-zinc-500">Themes: </span>{bible.themes.join(" · ")}</p> : null}
+    {bible.themes?.length ? <p className="text-xs text-zinc-400"><span className="text-zinc-500">Themes: </span>{bible.themes.join(" / ")}</p> : null}
     {bible.visualLanguage && <p className="text-xs leading-relaxed text-zinc-400"><span className="text-zinc-500">Visual language: </span>{bible.visualLanguage}</p>}
     {bible.audioLanguage && <p className="text-xs leading-relaxed text-zinc-400"><span className="text-zinc-500">Sound: </span>{bible.audioLanguage}</p>}
+    {bible.storyArc?.seasonObjective && <p className="text-xs leading-relaxed text-zinc-400"><span className="text-zinc-500">Season objective: </span>{bible.storyArc.seasonObjective}</p>}
+    {bible.storyArc?.endingPromise && <p className="text-xs leading-relaxed text-zinc-400"><span className="text-zinc-500">Ending promise: </span>{bible.storyArc.endingPromise}</p>}
     {bible.worldRules?.length ? <ul className="list-inside list-disc space-y-1 text-xs text-zinc-500">{bible.worldRules.slice(0, 8).map((rule) => <li key={rule}>{rule}</li>)}</ul> : null}
+    {ledger.length > 0 && <div className="rounded-md border border-violet-900/40 bg-violet-950/10 p-3"><p className="text-xs font-medium text-violet-200">Continuity ledger ({ledger.length})</p><div className="mt-2 space-y-1">{ledger.slice(0, 12).map((event, i) => <p key={`${String(event.id ?? i)}`} className="text-[11px] text-zinc-400"><span className="text-violet-300">{event.type ?? "EVENT"}</span>{event.episodeNumber ? ` ep ${event.episodeNumber}` : ""} - {event.title ?? event.description}{event.paysOffEventId ? <span className="text-emerald-300"> pays off {event.paysOffEventId}</span> : ""}</p>)}</div></div>}
   </div>;
 }
 
