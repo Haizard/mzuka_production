@@ -605,30 +605,8 @@ export async function reviewAiFilmShotAction(input: unknown) {
   return { success: true as const };
 }
 
-/**
- * Human approval is the only gate here. Once approved, the internal studio
- * agents own screenplay breakdown, shot planning, reference preparation, and
- * shot queueing. The customer/admin does not fill production fields manually.
- */
-export async function approveAndStartAiFilmPipelineAction(projectIdInput: unknown) {
-  const user = await requireAdminAccess("/admin/ai-film");
-  const projectId = z.string().cuid().safeParse(projectIdInput);
-  if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
-  const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id }, select: { id: true, status: true, approvedStoryAt: true } });
-  if (!project) return { success: false as const, error: "Film project not found." };
-  if (!project.approvedStoryAt) {
-    const approved = await prisma.aiFilmProject.updateMany({ where: { id: project.id, createdById: user.id, status: "PLANNING" }, data: { approvedStoryAt: new Date(), status: "IN_PRODUCTION" } });
-    if (approved.count !== 1) return { success: false as const, error: "Develop the story before starting production." };
-  }
-  const episodes = await prisma.aiFilmEpisode.findMany({ where: { projectId: project.id }, orderBy: { episodeNumber: "asc" }, select: { id: true, episodeNumber: true } });
-  let queuedEpisodes = 0;
-  for (const episode of episodes) {
-    const breakdown = await developAiFilmEpisodeAction({ projectId: project.id, episodeId: episode.id });
-    if (!breakdown.success) return { success: false as const, error: `Episode ${episode.episodeNumber}: ${breakdown.error}` };
-    queuedEpisodes += 1;
-  }
-  return { success: true as const, queuedEpisodes };
-}
+// Story approval only unlocks episode creation. Production is started one episode at a time
+// from the studio UI so a test episode does not queue the entire series and spend credits.
 
 export async function getAiFilmShotRevisionComparisonAction(shotIdInput: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
