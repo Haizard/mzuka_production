@@ -121,6 +121,7 @@ import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
+import { isFalConfigured } from "@/lib/fal-ai";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
@@ -820,16 +821,20 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     }
     const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
     const fallbackProvider = job?.shotId && job.attempts < job.maxAttempts
-      ? isOpenRouterConfigured() && !providerAttempts.has("OPENROUTER")
-        ? "OPENROUTER"
-        : !geminiVideoProviderDisabled && await getGeminiApiKey() && !providerAttempts.has("GEMINI")
-          ? "GEMINI"
-          : null
+      ? isFalConfigured() && !providerAttempts.has("FAL")
+        ? "FAL"
+        : isOpenRouterConfigured() && !providerAttempts.has("OPENROUTER")
+          ? "OPENROUTER"
+          : !geminiVideoProviderDisabled && await getGeminiApiKey() && !providerAttempts.has("GEMINI")
+            ? "GEMINI"
+            : null
       : null;
     if (job?.shotId && fallbackProvider) {
-      const fallbackModel = fallbackProvider === "OPENROUTER"
-        ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash"
-        : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
+      const fallbackModel = fallbackProvider === "FAL"
+        ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video"
+        : fallbackProvider === "OPENROUTER"
+          ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash"
+          : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
       providerAttempts.add(fallbackProvider);
       await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { provider: fallbackProvider, modelId: fallbackModel, result: { providerAttempts: [...providerAttempts], fallbackFrom: job.provider, fallbackError: message } as Prisma.InputJsonValue, status: "QUEUED", error: `Provider ${job.provider} failed; queued ${fallbackProvider} fallback: ${message}`.slice(0, 5000), finishedAt: null } });
       await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "QUEUED" } });
