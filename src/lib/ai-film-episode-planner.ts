@@ -41,19 +41,27 @@ export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, tar
       sceneNumber: scenesValue.length < desiredSceneCount ? index + 1 : typeof scene.sceneNumber === "number" && Number.isInteger(scene.sceneNumber) ? scene.sceneNumber : index + 1,
       heading,
       summary,
+      beat: textValue(scene.beat ?? scene.storyBeat ?? scene.beatTitle ?? scene.purpose, `Beat ${index + 1}`, 3, 400),
       screenplay,
       targetDurationSeconds: Math.min(300, Math.max(30, rawDuration)),
       continuityIn: textValue(scene.continuityIn ?? scene.continuityStart ?? scene.continuityInput, "Continue from the previous scene's established continuity", 3, 500),
       continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd ?? scene.continuityOutput, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3, 500),
     };
   });
+  const topLevel = {
+    producerPlan: candidate.producerPlan,
+    storyBeats: candidate.storyBeats,
+    directorPlan: candidate.directorPlan,
+    cinematographyPlan: candidate.cinematographyPlan,
+    continuityChecks: candidate.continuityChecks,
+  };
   const totalDuration = scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0);
   if (Math.abs(totalDuration - targetRuntimeSeconds) > targetRuntimeSeconds * 0.15 && targetRuntimeSeconds / scenes.length <= 300) {
     const balancedBase = Math.max(30, Math.floor(targetRuntimeSeconds / scenes.length));
     let balancedRemainder = Math.max(0, targetRuntimeSeconds - balancedBase * scenes.length);
-    return { scenes: scenes.map((scene) => ({ ...scene, targetDurationSeconds: balancedBase + (balancedRemainder-- > 0 ? 1 : 0) })) };
+    return { ...topLevel, scenes: scenes.map((scene) => ({ ...scene, targetDurationSeconds: balancedBase + (balancedRemainder-- > 0 ? 1 : 0) })) };
   }
-  return { scenes };
+  return { ...topLevel, scenes };
 }
 
 export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown, depth = 0): unknown {

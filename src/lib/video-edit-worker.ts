@@ -557,11 +557,33 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
             callbackEventIds: (outline as unknown as { callbackEventIds?: string[] }).callbackEventIds ?? [],
             plantsEventIds: (outline as unknown as { plantsEventIds?: string[] }).plantsEventIds ?? [],
           },
+          producerPlan: (breakdown as unknown as { producerPlan?: unknown }).producerPlan ?? null,
+          storyBeats: (breakdown as unknown as { storyBeats?: unknown }).storyBeats ?? [],
+          directorPlan: (breakdown as unknown as { directorPlan?: unknown }).directorPlan ?? null,
+          cinematographyPlan: (breakdown as unknown as { cinematographyPlan?: unknown }).cinematographyPlan ?? null,
+          continuityChecks: (breakdown as unknown as { continuityChecks?: unknown }).continuityChecks ?? [],
         } as Prisma.InputJsonValue,
       },
     });
-    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, scenes: breakdown.scenes }, finishedAt: new Date() } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, producerPlan: (breakdown as any).producerPlan ?? null, storyBeats: (breakdown as any).storyBeats ?? [], directorPlan: (breakdown as any).directorPlan ?? null, cinematographyPlan: (breakdown as any).cinematographyPlan ?? null, continuityChecks: (breakdown as any).continuityChecks ?? [], scenes: breakdown.scenes }, finishedAt: new Date() } });
   });
+
+  try {
+    const artifactPath = join(tmpdir(), `ai-film-breakdown-${job.episode!.id}.json`);
+    await writeFile(artifactPath, JSON.stringify({ episodeNumber: job.episode!.episodeNumber, title: job.episode!.title, breakdown }, null, 2), "utf8");
+    await storeAiFilmSidecar({
+      projectId: job.projectId,
+      episodeNumber: job.episode!.episodeNumber,
+      kind: "episode",
+      area: "plan",
+      filename: `episode-${String(job.episode!.episodeNumber).padStart(2, "0")}-breakdown.json`,
+      path: artifactPath,
+      contentType: "application/json",
+    });
+    await rm(artifactPath, { force: true });
+  } catch (error) {
+    console.warn(`[ai-film] Failed to store episode ${job.episode!.episodeNumber} breakdown artifact:`, error);
+  }
 }
 
 async function processAiFilmStoryboardJob(jobId: string) {

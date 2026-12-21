@@ -69,6 +69,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [ ] No keyframe-first generation (script beat -> keyframe image -> image-conditioned video).
 - [ ] No camera grammar/preset system enforced by planner and QA.
 - [~] Expert-agent prompt shaping started (showrunner/architect/writer/director/cinematography/continuity language in prompts; episode plan stored in continuity graph). No separate agent artifacts/gates yet.
+- [~] Episode breakdown schema now requests/stores producerPlan, storyBeats, directorPlan, cinematographyPlan, continuityChecks, and per-scene beat; breakdown JSON is saved as inventory sidecar artifact.
 - [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt; enforcement still weak.
 - [ ] No shot QA gate that rejects inconsistent camera/identity/environment before approval.
 - [ ] No “Open in Video Editor” handoff for manual AI-film episode fixes.

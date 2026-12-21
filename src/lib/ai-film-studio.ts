@@ -68,10 +68,33 @@ export const AiFilmStoryBibleSchema = z.object({
 }).strict();
 
 export const AiFilmEpisodeBreakdownSchema = z.object({
+  producerPlan: z.object({
+    episodeObjective: z.string().min(5).max(600),
+    audiencePromise: z.string().min(5).max(500),
+    hook: z.string().min(5).max(400),
+    cliffhanger: z.string().min(5).max(400),
+  }).strict().default({ episodeObjective: "Advance the main story with a clear emotional turn.", audiencePromise: "Deliver a meaningful reveal and a reason to watch next.", hook: "Open with a question or threat.", cliffhanger: "End with a consequence that demands the next episode." }),
+  storyBeats: z.array(z.object({
+    beatNumber: z.number().int().positive(),
+    title: z.string().min(2).max(160),
+    purpose: z.string().min(5).max(400),
+    callbackEventIds: z.array(z.string().max(120)).max(8).default([]),
+  }).strict()).max(16).default([]),
+  directorPlan: z.object({
+    visualTone: z.string().min(5).max(500),
+    performanceNotes: z.array(z.string().min(3).max(300)).max(12).default([]),
+  }).strict().default({ visualTone: "Cinematic, character-focused, continuity-locked.", performanceNotes: [] }),
+  cinematographyPlan: z.object({
+    cameraStyle: z.string().min(5).max(400),
+    lightingStyle: z.string().min(5).max(400),
+    lensAndMovementRules: z.array(z.string().min(3).max(300)).max(12).default([]),
+  }).strict().default({ cameraStyle: "Stable cinematic coverage with motivated movement.", lightingStyle: "Consistent motivated lighting matching scene time and mood.", lensAndMovementRules: ["Keep 180-degree axis and screen direction consistent."] }),
+  continuityChecks: z.array(z.string().min(3).max(300)).max(20).default([]),
   scenes: z.array(z.object({
     sceneNumber: z.number().int().positive(),
     heading: z.string().min(3).max(160),
     summary: z.string().min(10).max(1000),
+    beat: z.string().min(3).max(400).default("Story beat"),
     screenplay: z.string().min(20).max(5000),
     targetDurationSeconds: z.number().int().min(30).max(300),
     continuityIn: z.string().min(3).max(500),
@@ -370,12 +393,13 @@ export function buildAiFilmEpisodePrompt(input: {
 }) {
   return [
     AI_FILM_PRODUCTION_SKILL,
-    "You are the episode writer + director + cinematography planner. Break this approved episode into a production-ready scene plan.",
+    "You are the episode producer + screenwriter + director + cinematographer + continuity supervisor. Break this approved episode into a production-ready scene plan.",
     "Return JSON only. Target runtime seconds: " + input.targetRuntimeSeconds + ". Scene coverage must support the full runtime without padding; use plausible dialogue and purposeful visual beats.",
+    "Return this shape: {\"producerPlan\":{\"episodeObjective\":\"string\",\"audiencePromise\":\"string\",\"hook\":\"string\",\"cliffhanger\":\"string\"},\"storyBeats\":[{\"beatNumber\":1,\"title\":\"string\",\"purpose\":\"string\",\"callbackEventIds\":[\"evt-1\"]}],\"directorPlan\":{\"visualTone\":\"string\",\"performanceNotes\":[\"string\"]},\"cinematographyPlan\":{\"cameraStyle\":\"string\",\"lightingStyle\":\"string\",\"lensAndMovementRules\":[\"string\"]},\"continuityChecks\":[\"string\"],\"scenes\":[{\"sceneNumber\":1,\"heading\":\"string\",\"summary\":\"string\",\"beat\":\"string\",\"screenplay\":\"string\",\"targetDurationSeconds\":60,\"continuityIn\":\"string\",\"continuityOut\":\"string\"}]}",
     "Break this episode into 4-12 scenes with targetDurationSeconds that add up to the episode target within 15%.",
     "For each scene, write a real screenplay-style block in `screenplay` (INT/EXT heading context, action, short dialogue lines with character names, emotional beat, camera intention). Do not write vague summaries as screenplay.",
     "Each scene must move the story forward (new information, decision, conflict, reveal, or emotional shift). Include continuityIn/continuityOut as concrete state snapshots (time/place/costume/props/injuries/emotion/knowledge/open thread).",
-    "Respect the story bible, continuity ledger, episode hook/cliffhanger, and character/location continuity. Do not create individual video shots yet.",
+    "Respect the story bible, continuity ledger, episode hook/cliffhanger, and character/location continuity. Use callbackEventIds when a beat pays off or reminds an earlier planted event. Do not create individual video shots yet.",
     JSON.stringify(input),
   ].join("\n\n");
 }
