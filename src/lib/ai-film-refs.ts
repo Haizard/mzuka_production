@@ -135,3 +135,67 @@ export async function queueMissingAiFilmLocationReferenceJobs(input: {
 
   return { queued: toQueue.length, missing: missing.length, locationIds: toQueue.map((location) => location.id) };
 }
+
+export function buildAiFilmShotKeyframePrompt(input: {
+  shotPrompt: string;
+  cameraDirection?: string | null;
+  action?: string | null;
+  locationName?: string | null;
+  characterNames: string[];
+}) {
+  const names = input.characterNames.length ? `Characters in frame: ${input.characterNames.join(", ")}.` : "No specific character close-up unless implied.";
+  const location = input.locationName ? `Location: ${input.locationName}.` : "";
+  const camera = input.cameraDirection ? `Camera/composition: ${input.cameraDirection}.` : "";
+  const action = input.action ? `Action moment: ${input.action}.` : "";
+  return `Create a cinematic film still keyframe for this shot. ${names} ${location} ${camera} ${action} Shot description: ${input.shotPrompt} Keep character identity, wardrobe, environment, lighting, and composition consistent. No text, no logos, no watermark.`.slice(0, 3500);
+}
+
+export async function queueMissingAiFilmShotKeyframeJobs(input: {
+  projectId: string;
+  createdById: string;
+  sceneId: string;
+  modelId?: string | null;
+}) {
+  const shots = await prisma.aiFilmShot.findMany({
+    where: { sceneId: input.sceneId },
+    select: { id: true, prompt: true, cameraDirection: true, action: true, characterIds: true, continuityIn: true, keyframeAssetId: true },
+    orderBy: { shotNumber: "asc" },
+  });
+  const missing = shots.filter((shot) => !shot.keyframeAssetId);
+  if (missing.length === 0) return { queued: 0, missing: 0 };
+
+  const existing = await prisma.aiImageJob.findMany({
+    where: { filmProjectId: input.projectId, shotId: { in: missing.map((shot) => shot.id) }, status: { in: ["QUEUED", "PROCESSING"] } },
+    select: { shotId: true },
+  });
+  const alreadyQueued = new Set(existing.map((job) => job.shotId).filter((id): id is string => Boolean(id)));
+
+  const characters = await prisma.aiFilmCharacter.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true } });
+  const nameById = new Map(characters.map((c) => [c.id, c.name]));
+
+  let queued = 0;
+  for (const shot of missing) {
+    if (alreadyQueued.has(shot.id)) continue;
+    const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
+    const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
+    const locationName = typeof continuityIn?.locationName === "string" ? continuityIn.locationName : null;
+    await prisma.aiImageJob.create({
+      data: {
+        createdById: input.createdById,
+        prompt: buildAiFilmShotKeyframePrompt({
+          shotPrompt: shot.prompt,
+          cameraDirection: shot.cameraDirection,
+          action: shot.action,
+          locationName,
+          characterNames: characterIds.map((id) => nameById.get(id)).filter((name): name is string => Boolean(name)),
+        }),
+        modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
+        filmProjectId: input.projectId,
+        shotId: shot.id,
+      },
+    });
+    queued += 1;
+  }
+
+  return { queued, missing: missing.length };
+}

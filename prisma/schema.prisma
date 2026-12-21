@@ -1300,6 +1300,7 @@ model AiImageJob {
   filmProjectId        String?
   characterId          String?
   locationId           String?
+  shotId               String?
   error                String?          @db.Text
   attempts             Int              @default(0)
   maxAttempts          Int              @default(3)
@@ -1313,6 +1314,7 @@ model AiImageJob {
   filmProject          AiFilmProject?   @relation(fields: [filmProjectId], references: [id], onDelete: Cascade)
   character            AiFilmCharacter? @relation(fields: [characterId], references: [id], onDelete: SetNull)
   location             AiFilmLocation?  @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  shot                 AiFilmShot?      @relation(fields: [shotId], references: [id], onDelete: SetNull)
   output               AiImageAsset?    @relation("AiImageJobOutput")
 
   @@index([status, createdAt])
@@ -1321,6 +1323,7 @@ model AiImageJob {
   @@unique([createdById, idempotencyKey])
   @@index([filmProjectId, characterId])
   @@index([filmProjectId, locationId])
+  @@index([filmProjectId, shotId])
 }
 
 model AiImageAsset {
@@ -1388,6 +1391,7 @@ model AiFilmShot {
   status                        AiFilmShotStatus      @default(PLANNED)
   selectedOutputKey             String?
   selectedOutputStorageProvider MediaStorageProvider?
+  keyframeAssetId               String?
   createdAt                     DateTime              @default(now())
   updatedAt                     DateTime              @updatedAt
   timecodeStartSeconds          Float?
@@ -1397,6 +1401,7 @@ model AiFilmShot {
   productionJobs                AiFilmProductionJob[]
   comments                      AiFilmComment[]
   voiceRecords                  AiFilmVoiceRecord[]
+  keyframeImageJobs             AiImageJob[]
 
   @@unique([sceneId, shotNumber])
   @@index([sceneId, status])

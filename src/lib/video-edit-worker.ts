@@ -117,7 +117,7 @@ import {
 import { AiFilmStoryBibleSchema } from "@/lib/ai-film-studio";
 import { generateAiFilmEpisodeBreakdown, generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { buildShotContinuityPrompt } from "@/lib/ai-film-quality";
-import { buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs } from "@/lib/ai-film-refs";
+import { buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmShotKeyframeJobs } from "@/lib/ai-film-refs";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
@@ -297,7 +297,8 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "BYTEPLUS" || provider === "COMFYUI") {
     let referenceImageUrl: string | undefined;
     const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
-    const firstRef = refIds[0];
+    const keyframeRef = (shot as { keyframeAssetId?: string | null }).keyframeAssetId ? `aiimage:${(shot as { keyframeAssetId?: string | null }).keyframeAssetId}` : null;
+    const firstRef = keyframeRef ?? refIds[0];
     if (firstRef && provider === "FAL") {
       try {
         if (firstRef.startsWith("aiimage:")) {
@@ -633,6 +634,12 @@ async function processAiFilmStoryboardJob(jobId: string) {
     await tx.aiFilmShot.createMany({ data: coverage.shots.map((shot) => ({ sceneId: scene.id, shotNumber: shot.shotNumber, durationSeconds: shot.durationSeconds, prompt: shot.prompt, cameraDirection: shot.cameraDirection, action: shot.action, dialogue: shot.dialogue, characterIds: shot.characterNames.map((name) => idByName.get(name)).filter((id): id is string => Boolean(id)), continuityIn: { summary: shot.continuityIn, locationName: shot.locationName }, continuityOut: { summary: shot.continuityOut, locationName: shot.locationName } })) });
     await tx.aiFilmScene.update({ where: { id: scene.id }, data: { continuityGraph: { status: "SHOT_PLAN_READY", shotCount: coverage.shots.length, totalSeconds: shotTotalSeconds, targetSeconds: scene.targetDurationSeconds, validatedAt: new Date().toISOString() } } });
   });
+  try {
+    const keyframes = await queueMissingAiFilmShotKeyframeJobs({ projectId: job.projectId, createdById: job.createdById, sceneId: scene.id });
+    if (keyframes.queued > 0) console.info(`[ai-film] Queued ${keyframes.queued} shot keyframe image job(s) for scene ${scene.sceneNumber}.`);
+  } catch (error) {
+    console.warn(`[ai-film] Shot keyframe queue failed for scene ${scene.id}:`, error);
+  }
   const queued = await queueAiFilmSceneShots(scene.id);
   console.info(`[ai-film] Scene ${scene.sceneNumber} queued ${queued.queuedCount} shot videos for job ${job.id} (${queued.blockedCount} blocked).`);
   await assertAiFilmJobProcessing(job.id);
@@ -705,6 +712,10 @@ async function processAiImageJob(jobId: string, workspace: string) {
         const refs = Array.isArray(location.referenceAssetIds) ? location.referenceAssetIds.filter((item): item is string => typeof item === "string" && !item.startsWith("aiimage:")) : [];
         await tx.aiFilmLocation.update({ where: { id: location.id }, data: { referenceAssetIds: [`aiimage:${output.id}`, ...refs] } });
       }
+    }
+    if (job.shotId && job.filmProjectId) {
+      const shot = await tx.aiFilmShot.findFirst({ where: { id: job.shotId, scene: { episode: { projectId: job.filmProjectId, project: { createdById: job.createdById } } } }, select: { id: true } });
+      if (shot) await tx.aiFilmShot.update({ where: { id: shot.id }, data: { keyframeAssetId: output.id } });
     }
     await tx.aiImageJob.update({ where: { id: job.id }, data: { status: "COMPLETED", finishedAt: new Date(), modelId: generated.model } });
   });

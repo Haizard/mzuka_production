@@ -66,7 +66,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [ ] No character state snapshots per episode/scene (wardrobe, injury, emotion, relationship, knowledge).
 - [ ] No location/prop inventory system used in generation.
 - [ ] No automatic prop master reference generation (characters/locations now auto-queued).
-- [~] Image-conditioned video v1: FAL shot generation now passes first character/location reference image URL when available (auto-selects image-to-video endpoint or FAL_IMAGE_TO_VIDEO_MODEL_ID). Full keyframe-per-shot generation/approval flow still pending.
+- [~] Image-conditioned video v1: FAL shot generation now passes first character/location reference image URL when available (auto-selects image-to-video endpoint or FAL_IMAGE_TO_VIDEO_MODEL_ID). Shot keyframe image jobs are now queued after storyboard (schema: AiFilmShot.keyframeAssetId, AiImageJob.shotId migration 20261221203000_ai_film_shot_keyframes), worker attaches keyframe to shot, and video generation prefers shot keyframe over character/location ref. Full per-shot keyframe approval UI still pending.
 - [ ] No camera grammar/preset system enforced by planner and QA.
 - [~] Expert-agent prompt shaping started (showrunner/architect/writer/director/cinematography/continuity language in prompts; episode plan stored in continuity graph). No separate agent artifacts/gates yet.
 - [~] Episode breakdown schema now requests/stores producerPlan, storyBeats, directorPlan, cinematographyPlan, continuityChecks, and per-scene beat; breakdown JSON is saved as inventory sidecar artifact.
