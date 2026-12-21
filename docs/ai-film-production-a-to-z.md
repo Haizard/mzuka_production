@@ -126,7 +126,8 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 ### C. Canon assets (Image Studio integration)
 - [x] Auto-create character master reference jobs after story bible generation (worker hook) + manual "Generate missing refs" action.
 - [~] Character refs are gated before shot generation (shots using characters without refs are blocked with actionable message; missing refs are auto-queued).
-- [ ] Auto-create location master reference jobs.
+- [x] Auto-create location master reference jobs after story bible generation (schema + worker hook + same missing-refs action).
+- [~] Location refs are attached to shot reference inputs when a shot's continuity location matches a known location.
 - [ ] Auto-create prop reference jobs for key props.
 - [ ] Admin reviews/locks refs; locked refs become default shot references.
 - [ ] Episode-specific variants (outfit/injury/age/weather) are versioned, not overwritten.
@@ -276,9 +277,9 @@ ai-films/{projectId}/episodes/ep-{nn}/
 ### Phase A — Consistency (highest priority)
 - [x] Auto-generate character refs in film workflow (Image Studio) after story bible generation; manual queue-missing action added.
 - [x] Require refs before shot generation (shot queue blocks missing character refs and auto-queues them).
-- [ ] Auto-generate location refs.
+- [x] Auto-generate location refs (queued after story generation; attached to shots by location name match).
 - [ ] Add character/location state snapshots per episode.
-- [~] Compile shot prompt from canon + state + camera preset (stronger identity/role/voice/state lock added; camera preset/ledger/prev-shot-state still pending).
+- [~] Compile shot prompt from canon + state + camera preset (stronger identity/role/voice/state lock + location visual/continuity context added; camera preset/ledger/prev-shot-state still pending).
 
 ### Phase B — Expert agent room
 - [ ] Producer agent artifact.
@@ -336,6 +337,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-21 | Block shot queueing when character references are missing (auto-queues refs, actionable error). | `src/lib/video-edit-worker.ts` | done |
 | 2026-12-21 | Strengthened shot prompt identity lock (role/voice/state/explicit keep-identity instruction). | `src/lib/video-edit-worker.ts` | done |
 | 2026-12-21 | Structured AI film inventory storage keys for new takes/assembly/audio/subtitles/delivery outputs. | `src/lib/video-edit-worker.ts`, `src/lib/ai-film-refs.ts` | done (new outputs only) |
+| 2026-12-21 | Added location reference generation (schema `AiImageJob.locationId` + migration), auto-queue after story generation, worker attaches location refs, and shot prompt includes matched location canon/refs. | `prisma/schema.prisma`, `prisma/migrations/20261221190000_ai_image_job_location_ref/*`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done (migration needs deploy) |
 
 ---
 

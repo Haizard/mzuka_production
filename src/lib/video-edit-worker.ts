@@ -424,6 +424,10 @@ async function queueAiFilmSceneShots(sceneId: string) {
   let queuedCount = 0;
   let blockedCount = 0;
   const blockedReasons: string[] = [];
+  const projectLocations = await prisma.aiFilmLocation.findMany({
+    where: { projectId: scene.episode.projectId },
+    select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true },
+  });
   for (const shot of scene.shots) {
     if (shot.status !== "PLANNED" && shot.status !== "FAILED") continue;
     const platformBrain = decidePlatformBrain({ studio: "AI_FILM", task: "SHOT_VIDEO", prompt: shot.prompt });
@@ -456,7 +460,18 @@ async function queueAiFilmSceneShots(sceneId: string) {
       continue;
     }
 
-    const referenceAssetIds = [...new Set(characters.flatMap((character) => normalizeAiFilmReferenceIds(character.referenceAssetIds)))].slice(0, 6);
+    const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
+    const continuityOut = shot.continuityOut && typeof shot.continuityOut === "object" && !Array.isArray(shot.continuityOut) ? shot.continuityOut as Record<string, unknown> : null;
+    const locationName = [continuityIn?.locationName, continuityOut?.locationName].find((value): value is string => typeof value === "string" && value.trim().length > 0);
+    const shotLocation = locationName ? projectLocations.find((location) => location.name.toLowerCase() === locationName.toLowerCase()) ?? null : null;
+    const locationState = shotLocation
+      ? [`Location: ${shotLocation.name}. ${shotLocation.visualDescription || shotLocation.description}.`, shotLocation.continuityState ? `Location continuity: ${JSON.stringify(shotLocation.continuityState).slice(0, 700)}.` : null].filter(Boolean)
+      : (locationName ? [`Location: ${locationName}.`] : []);
+
+    const referenceAssetIds = [...new Set([
+      ...characters.flatMap((character) => normalizeAiFilmReferenceIds(character.referenceAssetIds)),
+      ...normalizeAiFilmReferenceIds(shotLocation?.referenceAssetIds),
+    ])].slice(0, 6);
     const voiceRecords = await prisma.aiFilmVoiceRecord.findMany({ where: { projectId: scene.episode.projectId, shotId: shot.id }, select: { consentStatus: true, lipSyncStatus: true } });
     const consentBlocked = voiceRecords.some((record) => record.consentStatus === "DECLINED")
       ? "A voice or likeness consent record was declined."
@@ -471,7 +486,7 @@ async function queueAiFilmSceneShots(sceneId: string) {
     }
     const request = {
       prompt: buildShotContinuityPrompt({
-        basePrompt: shot.prompt,
+        basePrompt: [shot.prompt, ...locationState].filter(Boolean).join(" "),
         characterStates: characters.map((character) => {
           const continuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 900) : "no extra continuity state";
           return `${character.name} (${character.role ?? "character"}): ${character.visualDescription}. Voice: ${character.voiceDescription ?? "unspecified"}. State: ${continuity}. Keep this exact identity, face, age, wardrobe, and props unless the scene explicitly changes them.`;
@@ -615,6 +630,13 @@ async function processAiImageJob(jobId: string, workspace: string) {
       if (character) {
         const refs = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.filter((item): item is string => typeof item === "string" && !item.startsWith("aiimage:")) : [];
         await tx.aiFilmCharacter.update({ where: { id: character.id }, data: { referenceAssetIds: [`aiimage:${output.id}`, ...refs] } });
+      }
+    }
+    if (job.locationId && job.filmProjectId) {
+      const location = await tx.aiFilmLocation.findFirst({ where: { id: job.locationId, projectId: job.filmProjectId, project: { createdById: job.createdById } }, select: { id: true, referenceAssetIds: true } });
+      if (location) {
+        const refs = Array.isArray(location.referenceAssetIds) ? location.referenceAssetIds.filter((item): item is string => typeof item === "string" && !item.startsWith("aiimage:")) : [];
+        await tx.aiFilmLocation.update({ where: { id: location.id }, data: { referenceAssetIds: [`aiimage:${output.id}`, ...refs] } });
       }
     }
     await tx.aiImageJob.update({ where: { id: job.id }, data: { status: "COMPLETED", finishedAt: new Date(), modelId: generated.model } });

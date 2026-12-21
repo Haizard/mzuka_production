@@ -1278,6 +1278,7 @@ model AiFilmLocation {
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  aiImageJobs       AiImageJob[]
 
   @@unique([projectId, name])
   @@index([projectId])
@@ -1298,6 +1299,7 @@ model AiImageJob {
   sourceMimeType       String?
   filmProjectId        String?
   characterId          String?
+  locationId           String?
   error                String?          @db.Text
   attempts             Int              @default(0)
   maxAttempts          Int              @default(3)
@@ -1310,6 +1312,7 @@ model AiImageJob {
   sourceAiImageAsset   AiImageAsset?    @relation("AiImageEditSource", fields: [sourceAiImageAssetId], references: [id], onDelete: SetNull)
   filmProject          AiFilmProject?   @relation(fields: [filmProjectId], references: [id], onDelete: Cascade)
   character            AiFilmCharacter? @relation(fields: [characterId], references: [id], onDelete: SetNull)
+  location             AiFilmLocation?  @relation(fields: [locationId], references: [id], onDelete: SetNull)
   output               AiImageAsset?    @relation("AiImageJobOutput")
 
   @@index([status, createdAt])
@@ -1317,6 +1320,7 @@ model AiImageJob {
   @@index([createdById, batchId])
   @@unique([createdById, idempotencyKey])
   @@index([filmProjectId, characterId])
+  @@index([filmProjectId, locationId])
 }
 
 model AiImageAsset {

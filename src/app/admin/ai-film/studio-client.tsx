@@ -295,21 +295,28 @@ export default function AiFilmStudioClient() {
                 {continuityReport?.success && <div className="space-y-2"><div className="flex flex-wrap gap-2 text-[10px]"><span className="rounded-full border border-red-900 bg-red-950/40 px-2 py-1 text-red-200">{continuityReport.summary?.high ?? 0} high</span><span className="rounded-full border border-amber-900 bg-amber-950/40 px-2 py-1 text-amber-200">{continuityReport.summary?.medium ?? 0} medium</span><span className="rounded-full border border-zinc-700 px-2 py-1 text-zinc-300">{continuityReport.summary?.low ?? 0} low</span></div>{(continuityReport.warnings ?? []).length === 0 ? <p className="text-xs text-emerald-300">No continuity warnings found in the current story and shot plan.</p> : <div className="max-h-64 space-y-2 overflow-y-auto">{(continuityReport.warnings ?? []).map((warning, index) => <div key={`${warning.location}-${index}`} className="rounded border border-zinc-800 bg-black/20 p-2 text-xs"><p className="text-zinc-300"><span className={warning.severity === "HIGH" ? "text-red-300" : "text-amber-300"}>{warning.severity}</span> · {warning.location}</p><p className="mt-1 text-zinc-500">{warning.message}</p></div>)}</div>}</div>}
               </section>
               <AdvancedFilmTools projectId={selectedProject!.id} episodeId={selectedProject!.episodes[0]?.id} sourceScript={selectedProject!.sourceScript ?? null} finalQc={selectedProject!.finalQc} onRefresh={() => void refresh()} />
-              {selectedProject!.characters.length > 0 && (() => {
-                const missingRefCount = selectedProject!.characters.filter((character) => !(Array.isArray(character.referenceAssetIds) && character.referenceAssetIds.some((value): value is string => typeof value === "string" && value.length > 0))).length;
+              {(selectedProject!.characters.length > 0 || (selectedProject as any).locations?.length > 0) && (() => {
+                const locations = ((selectedProject as any).locations ?? []) as Array<{ id: string; name: string; referenceAssetIds?: unknown }>;
+                const missingCharacterRefs = selectedProject!.characters.filter((character) => !(Array.isArray(character.referenceAssetIds) && character.referenceAssetIds.some((value): value is string => typeof value === "string" && value.length > 0))).length;
+                const missingLocationRefs = locations.filter((location) => !(Array.isArray(location.referenceAssetIds) && location.referenceAssetIds.some((value): value is string => typeof value === "string" && value.length > 0))).length;
+                const missingRefCount = missingCharacterRefs + missingLocationRefs;
                 return <div className="space-y-2 rounded-lg border border-sky-900/60 bg-sky-950/10 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h3 className="text-sm font-medium text-sky-100">Character continuity references</h3>
-                      <p className="mt-1 text-xs text-zinc-400">Every main character needs a locked reference image before shot generation. Story generation auto-queues portraits; use this if any are missing.</p>
+                      <h3 className="text-sm font-medium text-sky-100">Continuity references</h3>
+                      <p className="mt-1 text-xs text-zinc-400">Characters need locked reference images before shot generation. Locations get reference images for environment consistency. Story generation auto-queues missing refs.</p>
                     </div>
-                    {missingRefCount > 0 && <button type="button" disabled={busy !== null} onClick={() => void run(`refs:${selectedProject!.id}`, () => queueMissingAiFilmCharacterReferencesAction(selectedProject!.id), "Character reference generation queued.")} className="rounded border border-sky-700 px-3 py-2 text-xs text-sky-200 disabled:opacity-40">{busy === `refs:${selectedProject!.id}` ? "Queueing…" : `Generate ${missingRefCount} missing ref${missingRefCount === 1 ? "" : "s"}`}</button>}
+                    {missingRefCount > 0 && <button type="button" disabled={busy !== null} onClick={() => void run(`refs:${selectedProject!.id}`, () => queueMissingAiFilmCharacterReferencesAction(selectedProject!.id), "Reference generation queued.")} className="rounded border border-sky-700 px-3 py-2 text-xs text-sky-200 disabled:opacity-40">{busy === `refs:${selectedProject!.id}` ? "Queueing…" : `Generate ${missingRefCount} missing ref${missingRefCount === 1 ? "" : "s"}`}</button>}
                   </div>
                   {selectedProject!.characters.map((character) => {
                     const boundId = Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.find((value): value is string => typeof value === "string") ?? "" : "";
                     return <div key={character.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300"><span>{character.name}<span className="ml-2 text-zinc-600">{character.role}</span></span><span className={boundId ? "text-emerald-300" : "text-amber-300"}>{boundId ? "Reference attached" : "Missing reference"}</span></div>;
                   })}
-                  {missingRefCount > 0 && <p className="text-[11px] text-amber-200/80">Shots using characters without references will be blocked until references are attached.</p>}
+                  {locations.map((location) => {
+                    const boundId = Array.isArray(location.referenceAssetIds) ? location.referenceAssetIds.find((value): value is string => typeof value === "string") ?? "" : "";
+                    return <div key={location.id} className="flex items-center justify-between gap-2 text-xs text-zinc-300"><span>{location.name}<span className="ml-2 text-zinc-600">location</span></span><span className={boundId ? "text-emerald-300" : "text-amber-300"}>{boundId ? "Reference attached" : "Missing reference"}</span></div>;
+                  })}
+                  {missingCharacterRefs > 0 && <p className="text-[11px] text-amber-200/80">Shots using characters without references will be blocked until references are attached.</p>}
                 </div>;
               })()}
               {selectedProject!.storyBible && !selectedProject!.approvedStoryAt && <button type="button" disabled={busy !== null} onClick={() => void run(`approve:${selectedProject!.id}`, () => approveAiFilmStoryAction(selectedProject!.id), "Story approved. Choose one episode to create in Episode progress.")} className="rounded-lg border border-emerald-700 px-3 py-2 text-sm text-emerald-200 disabled:opacity-40">{busy === `approve:${selectedProject!.id}` ? "Approving…" : "Approve story"}</button>}

@@ -17,7 +17,7 @@ import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotR
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { isFalConfigured } from "@/lib/fal-ai";
-import { buildAiFilmCharacterPortraitPrompt, queueMissingAiFilmCharacterReferenceJobs } from "@/lib/ai-film-refs";
+import { buildAiFilmCharacterPortraitPrompt, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs } from "@/lib/ai-film-refs";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
 import { removeLocalMediaFile } from "@/lib/video-editor-storage";
@@ -195,9 +195,14 @@ export async function queueMissingAiFilmCharacterReferencesAction(projectIdInput
   if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
   const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id }, select: { id: true } });
   if (!project) return { success: false as const, error: "Film project not found." };
-  const result = await queueMissingAiFilmCharacterReferenceJobs({ projectId: project.id, createdById: user.id });
-  if (result.missing === 0) return { success: true as const, queued: 0, message: "All characters already have reference images." };
-  return { success: true as const, queued: result.queued, message: result.queued > 0 ? `Queued ${result.queued} character reference image job(s).` : "Reference jobs are already queued for the missing characters." };
+  const [characters, locations] = await Promise.all([
+    queueMissingAiFilmCharacterReferenceJobs({ projectId: project.id, createdById: user.id }),
+    queueMissingAiFilmLocationReferenceJobs({ projectId: project.id, createdById: user.id }),
+  ]);
+  const queued = characters.queued + locations.queued;
+  const missing = characters.missing + locations.missing;
+  if (missing === 0) return { success: true as const, queued: 0, message: "All characters and locations already have reference images." };
+  return { success: true as const, queued, message: queued > 0 ? `Queued ${queued} reference image job(s) (${characters.queued} character, ${locations.queued} location).` : "Reference jobs are already queued for the missing characters/locations." };
 }
 
 export async function createAiFilmProjectAction(input: unknown) {

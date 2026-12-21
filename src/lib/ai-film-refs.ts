@@ -10,6 +10,16 @@ export function buildAiFilmCharacterPortraitPrompt(input: {
   return `Create a photorealistic cinematic character reference portrait for a film. Character: ${input.name}. Role: ${input.role ?? "supporting character"}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the design grounded and distinctive"}. Use a clean neutral background, full face visible, head and shoulders framing, natural skin texture, professional film character casting reference, no text or logos. Keep the identity and costume details clear for later image-to-video reference.`;
 }
 
+export function buildAiFilmLocationReferencePrompt(input: {
+  name: string;
+  description: string;
+  visualDescription: string;
+  continuityState?: unknown;
+}) {
+  const visualContinuity = input.continuityState ? JSON.stringify(input.continuityState).slice(0, 1200) : "";
+  return `Create a photorealistic cinematic environment reference image for a film location. Location: ${input.name}. Description: ${input.description}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the location grounded and distinctive"}. Wide establishing composition, clear geography and architecture, natural cinematic lighting, production design reference, no text, no logos, no people as the main subject. Keep layout, materials, era, and mood clear for later scene continuity.`;
+}
+
 export function normalizeAiFilmReferenceIds(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
@@ -84,4 +94,44 @@ export async function queueMissingAiFilmCharacterReferenceJobs(input: {
   }
 
   return { queued: toQueue.length, missing: missing.length, characterIds: toQueue.map((character) => character.id) };
+}
+
+export async function queueMissingAiFilmLocationReferenceJobs(input: {
+  projectId: string;
+  createdById: string;
+  modelId?: string | null;
+}) {
+  const locations = await prisma.aiFilmLocation.findMany({
+    where: { projectId: input.projectId },
+    select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true },
+    orderBy: { name: "asc" },
+  });
+
+  const missing = locations.filter((location) => !hasAiFilmReference(location.referenceAssetIds));
+  if (missing.length === 0) return { queued: 0, missing: 0, locationIds: [] as string[] };
+
+  const existingJobs = await prisma.aiImageJob.findMany({
+    where: {
+      filmProjectId: input.projectId,
+      locationId: { in: missing.map((location) => location.id) },
+      status: { in: ["QUEUED", "PROCESSING"] },
+    },
+    select: { locationId: true },
+  });
+  const alreadyQueued = new Set(existingJobs.map((job) => job.locationId).filter((id): id is string => Boolean(id)));
+
+  const toQueue = missing.filter((location) => !alreadyQueued.has(location.id));
+  for (const location of toQueue) {
+    await prisma.aiImageJob.create({
+      data: {
+        createdById: input.createdById,
+        prompt: buildAiFilmLocationReferencePrompt(location),
+        modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
+        filmProjectId: input.projectId,
+        locationId: location.id,
+      },
+    });
+  }
+
+  return { queued: toQueue.length, missing: missing.length, locationIds: toQueue.map((location) => location.id) };
 }
