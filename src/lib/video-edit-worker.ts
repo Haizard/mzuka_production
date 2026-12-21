@@ -10,7 +10,7 @@ import { Prisma } from "@prisma/client";
 import sharp from "sharp";
 import { z } from "zod";
 import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
-import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR2 } from "@/lib/r2";
+import { deleteR2Object, downloadR2ObjectToFile, generateR2DownloadUrl, uploadBufferToR2, uploadFileToR2 } from "@/lib/r2";
 import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
@@ -295,9 +295,36 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   const providerRequest = { ...request, durationSeconds: effectiveDurationSeconds };
   await assertAiFilmJobProcessing(job.id);
   if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "BYTEPLUS" || provider === "COMFYUI") {
+    let referenceImageUrl: string | undefined;
+    const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
+    const firstRef = refIds[0];
+    if (firstRef && provider === "FAL") {
+      try {
+        if (firstRef.startsWith("aiimage:")) {
+          const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true } });
+          if (img?.storageKey) {
+            const signed = await generateR2DownloadUrl(img.storageKey, 3600);
+            if (signed.success && signed.url) referenceImageUrl = signed.url;
+          }
+        } else {
+          const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true } });
+          if (asset?.storageProvider === "R2") {
+            const signed = await generateR2DownloadUrl(asset.originalKey, 3600);
+            if (signed.success && signed.url) referenceImageUrl = signed.url;
+          } else if (asset?.storageProvider === "S3") {
+            const { generateS3DownloadUrl } = await import("@/lib/s3");
+            const signed = await generateS3DownloadUrl(asset.originalKey, 3600);
+            if (signed.success && signed.downloadUrl) referenceImageUrl = signed.downloadUrl;
+          }
+        }
+      } catch (error) {
+        console.warn(`[ai-film] Could not resolve reference image for shot ${shot.id}; continuing without image conditioning:`, error);
+      }
+    }
+    const providerRequestWithImage = referenceImageUrl ? { ...providerRequest, imageUrl: referenceImageUrl } : providerRequest;
     const generated = provider === "OPENROUTER"
       ? await generateOpenRouterVideo(providerRequest)
-      : await generateAiFilmProviderVideo(provider, providerRequest);
+      : await generateAiFilmProviderVideo(provider, providerRequestWithImage);
     await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider, requestedDurationSeconds: request.durationSeconds, effectiveDurationSeconds } } });
     const outputPath = join(workspace, "ai-film-shot.mp4");
     await writeFile(outputPath, generated.bytes, { flag: "wx" });

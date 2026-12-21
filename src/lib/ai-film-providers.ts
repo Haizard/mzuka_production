@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-type VideoRequest = { prompt: string; durationSeconds: number; resolution: "720p" | "1080p" | "4k"; aspectRatio: "16:9" | "9:16"; generateAudio?: boolean };
+type VideoRequest = { prompt: string; durationSeconds: number; resolution: "720p" | "1080p" | "4k"; aspectRatio: "16:9" | "9:16"; generateAudio?: boolean; imageUrl?: string };
 type ProviderResult = { providerJobId: string; modelId: string; bytes: Uint8Array; usage?: unknown };
 
 function getResolution(resolution: VideoRequest["resolution"]) {
@@ -87,12 +87,23 @@ export async function generateLumaVideo(request: VideoRequest, fetcher: typeof f
 export async function generateFalVideo(request: VideoRequest, fetcher: typeof fetch = fetch): Promise<ProviderResult> {
   const apiKey = (process.env.FAL_KEY || process.env.FAL_API_KEY)?.trim();
   if (!apiKey) throw new Error("FAL_KEY is not configured.");
-  const modelId = process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video";
+  const configuredModelId = process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video";
+  const imageModelId = process.env.FAL_IMAGE_TO_VIDEO_MODEL_ID?.trim()
+    || (configuredModelId.includes("/text-to-video") ? configuredModelId.replace("/text-to-video", "/image-to-video") : "");
+  const useImage = Boolean(request.imageUrl && imageModelId);
+  const modelId = useImage ? imageModelId : configuredModelId;
   const base = (process.env.FAL_API_BASE?.trim() || "https://queue.fal.run").replace(/\/$/, "");
+  const body: Record<string, unknown> = {
+    prompt: request.prompt,
+    duration: String(Math.max(5, Math.min(10, request.durationSeconds))),
+    aspect_ratio: request.aspectRatio,
+  };
+  if (useImage) body.image_url = request.imageUrl;
+  else body.resolution = getResolution(request.resolution);
   const submit = await readJson(await fetcher(`${base}/${modelId}`, {
     method: "POST",
     headers: { Authorization: `Key ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ prompt: request.prompt, duration: String(Math.max(5, Math.min(10, request.durationSeconds))), aspect_ratio: request.aspectRatio, resolution: getResolution(request.resolution) }),
+    body: JSON.stringify(body),
   }));
   const requestId = String(submit.request_id ?? submit.requestId ?? submit.id ?? "");
   const statusUrl = String(submit.status_url ?? submit.statusUrl ?? (requestId ? `${base}/${modelId}/requests/${encodeURIComponent(requestId)}/status` : ""));
