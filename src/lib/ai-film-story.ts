@@ -7,6 +7,7 @@ import {
   extractAiFilmJson,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
+import { queueMissingAiFilmCharacterReferenceJobs } from "@/lib/ai-film-refs";
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
   const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
@@ -122,13 +123,27 @@ export async function generateAiFilmStoryForProject(projectId: string) {
 export async function processAiFilmStoryJob(jobId: string) {
   const job = await prisma.aiFilmProductionJob.findUnique({
     where: { id: jobId },
-    select: { id: true, projectId: true, status: true },
+    select: { id: true, projectId: true, status: true, createdById: true },
   });
   if (!job) throw new Error("The claimed story agent job no longer exists.");
   const result = await generateAiFilmStoryForProject(job.projectId);
+
+  let referenceJobs = { queued: 0, missing: 0 };
+  try {
+    referenceJobs = await queueMissingAiFilmCharacterReferenceJobs({
+      projectId: job.projectId,
+      createdById: job.createdById,
+    });
+    if (referenceJobs.queued > 0) {
+      console.info(`[ai-film] Queued ${referenceJobs.queued} character reference portrait job(s) for project ${job.projectId}.`);
+    }
+  } catch (error) {
+    console.warn("[ai-film] Story bible saved, but character reference auto-queue failed:", error);
+  }
+
   await prisma.aiFilmProductionJob.updateMany({
     where: { id: job.id, status: "PROCESSING" },
-    data: { status: "COMPLETED", result, error: null, finishedAt: new Date() },
+    data: { status: "COMPLETED", result: { ...result, characterRefsQueued: referenceJobs.queued, characterRefsMissing: referenceJobs.missing }, error: null, finishedAt: new Date() },
   });
   console.info(`[ai-film] Story agent completed ${job.id}: ${result.episodeCount} episodes.`);
 }

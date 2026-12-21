@@ -51,21 +51,21 @@ The system must make it possible to trace why Episode 150 references an event pl
 
 ### 2.2 Partial / fragile
 
-- [~] Character references are supported but not required/enforced end-to-end before generation.
-- [~] `queueAiFilmCharacterPortraitAction` exists, but AI Image Studio is not automatically used by story/scene/shot workflow.
+- [~] Character references are supported and now auto-queued after story generation + gated before shot queueing; refs still need generation completion/review and stronger identity lock.
+- [~] AI Image Studio is now wired for character portrait generation (auto-queue + manual "Generate missing refs" action), but not for location/prop refs or keyframes.
 - [~] Location refs exist in schema but are not actively generated/used as visual anchors.
-- [~] Shot prompt includes continuity text, but not a compiled canon package (locked refs + state + camera preset + previous shot end-state).
+- [~] Shot prompt now includes stronger character identity/role/voice/state lock text, but not a full compiled canon package (location ref + camera preset + previous shot end-state + ledger).
 - [~] Scene coverage planner validates duration/count, but script quality/drama/callback structure is weak.
 - [~] Public watch/download works for published episodes; admin “publish to public” UX exists but depends on approval/delivery rules.
 - [~] Video editor and AI film share worker process but not a clean shared media/FFmpeg service layer.
-- [~] Storage keys are partly structured (`ai-films/{projectId}/...`) but not a full movie inventory layout.
+- [~] Storage keys now use structured inventory paths for new AI film outputs (takes/audio/subtitles/delivery/assembly); old flat keys remain readable and not all artifact types are stored yet.
 
 ### 2.3 Missing (major gaps)
 
 - [ ] No continuity ledger linking plants/reminders/payoffs across episodes (ep30 -> ep150).
 - [ ] No character state snapshots per episode/scene (wardrobe, injury, emotion, relationship, knowledge).
 - [ ] No location/prop inventory system used in generation.
-- [ ] No automatic character/location master reference generation during project setup.
+- [ ] No automatic location/prop master reference generation during project setup (characters now auto-queued).
 - [ ] No keyframe-first generation (script beat -> keyframe image -> image-conditioned video).
 - [ ] No camera grammar/preset system enforced by planner and QA.
 - [ ] No expert agent room artifacts (producer/story architect/screenwriter/script doctor/director/cinematography/continuity QA).
@@ -124,7 +124,8 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [ ] Admin can edit/approve bible sections.
 
 ### C. Canon assets (Image Studio integration)
-- [ ] Auto-create character master reference jobs from approved bible.
+- [x] Auto-create character master reference jobs after story bible generation (worker hook) + manual "Generate missing refs" action.
+- [~] Character refs are gated before shot generation (shots using characters without refs are blocked with actionable message; missing refs are auto-queued).
 - [ ] Auto-create location master reference jobs.
 - [ ] Auto-create prop reference jobs for key props.
 - [ ] Admin reviews/locks refs; locked refs become default shot references.
@@ -267,17 +268,17 @@ ai-films/{projectId}/episodes/ep-{nn}/
 ## 10. Phased Checklist (Execution Tracker)
 
 ### Phase 0 — Foundation / Inventory
-- [ ] Create this A-Z tracker doc (`docs/ai-film-production-a-to-z.md`). ✅
-- [ ] Add storage key builder and inventory conventions.
+- [x] Create this A-Z tracker doc (`docs/ai-film-production-a-to-z.md`).
+- [x] Add storage key builder and inventory conventions for new AI film outputs (`src/lib/ai-film-refs.ts`, worker storage helpers).
 - [ ] Add artifact table/model for agent outputs.
 - [ ] Add migration(s) for new schema.
 
 ### Phase A — Consistency (highest priority)
-- [ ] Auto-generate character refs in film workflow (Image Studio).
+- [x] Auto-generate character refs in film workflow (Image Studio) after story bible generation; manual queue-missing action added.
+- [x] Require refs before shot generation (shot queue blocks missing character refs and auto-queues them).
 - [ ] Auto-generate location refs.
-- [ ] Require refs before shot generation.
 - [ ] Add character/location state snapshots per episode.
-- [ ] Compile shot prompt from canon + state + camera preset.
+- [~] Compile shot prompt from canon + state + camera preset (stronger identity/role/voice/state lock added; camera preset/ledger/prev-shot-state still pending).
 
 ### Phase B — Expert agent room
 - [ ] Producer agent artifact.
@@ -331,6 +332,10 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-21 | Episode order/one-at-a-time guard pushed. | `src/app/admin/ai-film/actions.ts`, `src/lib/video-edit-worker.ts` | done |
 | 2026-12-21 | Delete movie/project action pushed. | `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done |
 | 2026-12-21 | Play/download/publish/approve-next episode UI pushed. | `src/app/admin/ai-film/studio-client.tsx` | done |
+| 2026-12-21 | Auto-queue character portrait refs after story bible generation; added "Generate missing refs" admin action/UI. | `src/lib/ai-film-story.ts`, `src/lib/ai-film-refs.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done |
+| 2026-12-21 | Block shot queueing when character references are missing (auto-queues refs, actionable error). | `src/lib/video-edit-worker.ts` | done |
+| 2026-12-21 | Strengthened shot prompt identity lock (role/voice/state/explicit keep-identity instruction). | `src/lib/video-edit-worker.ts` | done |
+| 2026-12-21 | Structured AI film inventory storage keys for new takes/assembly/audio/subtitles/delivery outputs. | `src/lib/video-edit-worker.ts`, `src/lib/ai-film-refs.ts` | done (new outputs only) |
 
 ---
 

@@ -17,6 +17,7 @@ import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotR
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { isFalConfigured } from "@/lib/fal-ai";
+import { buildAiFilmCharacterPortraitPrompt, queueMissingAiFilmCharacterReferenceJobs } from "@/lib/ai-film-refs";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
 import { removeLocalMediaFile } from "@/lib/video-editor-storage";
@@ -183,10 +184,20 @@ export async function queueAiFilmCharacterPortraitAction(input: unknown) {
   if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Configure an OpenRouter or Gemini API key to generate character images." };
   const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true } });
   if (!character) return { success: false as const, error: "Character not found in this film project." };
-  const visualContinuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 1200) : "";
-  const prompt = `Create a photorealistic cinematic character reference portrait for a film. Character: ${character.name}. Role: ${character.role ?? "supporting character"}. Visual design: ${character.visualDescription}. Continuity details: ${visualContinuity || "keep the design grounded and distinctive"}. Use a clean neutral background, full face visible, head and shoulders framing, natural skin texture, professional film character casting reference, no text or logos. Keep the identity and costume details clear for later image-to-video reference.`;
+  const prompt = buildAiFilmCharacterPortraitPrompt(character);
   const result = await prisma.aiImageJob.create({ data: { createdById: user.id, prompt, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3", filmProjectId: parsed.data.projectId, characterId: parsed.data.characterId }, select: { id: true } });
   return { success: true as const, jobId: result.id };
+}
+
+export async function queueMissingAiFilmCharacterReferencesAction(projectIdInput: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const projectId = z.string().cuid().safeParse(projectIdInput);
+  if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id }, select: { id: true } });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  const result = await queueMissingAiFilmCharacterReferenceJobs({ projectId: project.id, createdById: user.id });
+  if (result.missing === 0) return { success: true as const, queued: 0, message: "All characters already have reference images." };
+  return { success: true as const, queued: result.queued, message: result.queued > 0 ? `Queued ${result.queued} character reference image job(s).` : "Reference jobs are already queued for the missing characters." };
 }
 
 export async function createAiFilmProjectAction(input: unknown) {

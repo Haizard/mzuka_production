@@ -117,6 +117,7 @@ import {
 import { AiFilmStoryBibleSchema } from "@/lib/ai-film-studio";
 import { generateAiFilmEpisodeBreakdown, generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { buildShotContinuityPrompt } from "@/lib/ai-film-quality";
+import { buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs } from "@/lib/ai-film-refs";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
@@ -175,20 +176,39 @@ async function assertAiFilmJobProcessing(jobId: string) {
   if (!job || job.status !== "PROCESSING") throw new Error("AI film production job was cancelled or changed state.");
 }
 
-async function storeAiFilmOutput(projectId: string, filename: string, path: string) {
+type AiFilmStoredAsset = {
+  projectId: string;
+  episodeNumber?: number | null;
+  sceneNumber?: number | null;
+  shotNumber?: number | null;
+  kind: "project" | "episode" | "scene" | "shot";
+  area: string;
+  filename: string;
+  path: string;
+  contentType?: string;
+};
+
+function aiFilmStructuredKey(asset: Omit<AiFilmStoredAsset, "path" | "contentType">) {
+  return buildAiFilmStorageKey(asset);
+}
+
+async function storeAiFilmOutput(asset: AiFilmStoredAsset) {
   const provider = getVideoEditStorageProvider();
+  const filename = asset.filename;
+  const path = asset.path;
+  const contentType = asset.contentType ?? "video/mp4";
   if (provider === "LOCAL") {
-    const key = createLocalMediaKey("outputs", filename);
+    const key = aiFilmStructuredKey(asset);
     await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
     return { provider, key };
   }
   if (provider === "R2") {
-    const key = `ai-films/${projectId}/${filename}`;
-    await uploadFileToR2(key, path, "video/mp4");
+    const key = aiFilmStructuredKey(asset);
+    await uploadFileToR2(key, path, contentType);
     return { provider, key };
   }
-  const key = buildS3Key(projectId, "edited", filename);
-  await uploadFileToS3(key, path, "video/mp4");
+  const key = aiFilmStructuredKey(asset);
+  await uploadFileToS3(key, path, contentType);
   return { provider, key };
 }
 
@@ -240,19 +260,20 @@ async function storeDeliverySidecar(input: {
   return { storageKey: key, sizeBytes: stats.size, sha256: await hashFileSha256(input.filePath) };
 }
 
-async function storeAiFilmSidecar(projectId: string, filename: string, path: string, contentType: string) {
+async function storeAiFilmSidecar(asset: AiFilmStoredAsset) {
   const provider = getVideoEditStorageProvider();
+  const filename = asset.filename;
+  const path = asset.path;
+  const contentType = asset.contentType ?? "application/octet-stream";
+  const key = aiFilmStructuredKey(asset);
   if (provider === "LOCAL") {
-    const key = createLocalMediaKey("outputs", filename);
     await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
     return { provider, key };
   }
   if (provider === "R2") {
-    const key = `ai-films/${projectId}/deliverables/${filename}`;
     await uploadFileToR2(key, path, contentType);
     return { provider, key };
   }
-  const key = buildS3Key(projectId, "edited", filename);
   await uploadFileToS3(key, path, contentType);
   return { provider, key };
 }
@@ -282,8 +303,18 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     await writeFile(outputPath, generated.bytes, { flag: "wx" });
     const info = await probeVideo(outputPath);
     if (info.duration < effectiveDurationSeconds - 1 || info.duration > effectiveDurationSeconds + 3) throw new Error(`${provider} returned a clip with an unexpected duration (got ${info.duration.toFixed(1)}s, expected about ${effectiveDurationSeconds}s).`);
-    const filename = `episode-${shot.scene.episode.episodeNumber}-scene-${shot.scene.sceneNumber}-shot-${shot.shotNumber}-${shot.id}.mp4`;
-    const stored = await storeAiFilmOutput(shot.scene.episode.projectId, filename, outputPath);
+    const filename = `take-01-${shot.id}.mp4`;
+    const stored = await storeAiFilmOutput({
+      projectId: shot.scene.episode.projectId,
+      episodeNumber: shot.scene.episode.episodeNumber,
+      sceneNumber: shot.scene.sceneNumber,
+      shotNumber: shot.shotNumber,
+      kind: "shot",
+      area: "takes",
+      filename,
+      path: outputPath,
+      contentType: "video/mp4",
+    });
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
       await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider, usage: generated.usage ?? null }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
@@ -340,8 +371,18 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   await writeFile(outputPath, bytes, { flag: "wx" });
   const info = await probeVideo(outputPath);
   if (info.duration < request.durationSeconds - 1 || info.duration > request.durationSeconds + 3) throw new Error("Gemini returned a clip with an unexpected duration.");
-  const filename = `episode-${shot.scene.episode.episodeNumber}-scene-${shot.scene.sceneNumber}-shot-${shot.shotNumber}-${shot.id}.mp4`;
-  const stored = await storeAiFilmOutput(shot.scene.episode.projectId, filename, outputPath);
+  const filename = `take-01-${shot.id}.mp4`;
+  const stored = await storeAiFilmOutput({
+    projectId: shot.scene.episode.projectId,
+    episodeNumber: shot.scene.episode.episodeNumber,
+    sceneNumber: shot.scene.sceneNumber,
+    shotNumber: shot.shotNumber,
+    kind: "shot",
+    area: "takes",
+    filename,
+    path: outputPath,
+    contentType: "video/mp4",
+  });
   await assertAiFilmJobProcessing(job.id);
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
@@ -396,9 +437,26 @@ async function queueAiFilmSceneShots(sceneId: string) {
     }
     const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
     const characters = characterIds.length
-      ? await prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds }, projectId: scene.episode.projectId }, select: { name: true, visualDescription: true, voiceDescription: true, continuityState: true, referenceAssetIds: true } })
+      ? await prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds }, projectId: scene.episode.projectId }, select: { id: true, name: true, role: true, visualDescription: true, voiceDescription: true, continuityState: true, referenceAssetIds: true } })
       : [];
-    const referenceAssetIds = [...new Set(characters.flatMap((character) => Array.isArray(character.referenceAssetIds) ? character.referenceAssetIds.filter((id): id is string => typeof id === "string") : []))].slice(0, 6);
+
+    const missingRefCharacters = characters.filter((character) => !hasAiFilmReference(character.referenceAssetIds));
+    if (missingRefCharacters.length > 0) {
+      try {
+        await queueMissingAiFilmCharacterReferenceJobs({
+          projectId: scene.episode.projectId,
+          createdById: scene.episode.project.createdById,
+        });
+      } catch (error) {
+        console.warn("[ai-film] Could not auto-queue missing character refs while blocking shot:", error);
+      }
+      blockedCount += 1;
+      blockedReasons.push(`Shot ${shot.shotNumber}: missing character reference image for ${missingRefCharacters.map((character) => character.name).join(", ")}. Generate/assign character references, then retry the episode.`);
+      await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { status: "FAILED" } });
+      continue;
+    }
+
+    const referenceAssetIds = [...new Set(characters.flatMap((character) => normalizeAiFilmReferenceIds(character.referenceAssetIds)))].slice(0, 6);
     const voiceRecords = await prisma.aiFilmVoiceRecord.findMany({ where: { projectId: scene.episode.projectId, shotId: shot.id }, select: { consentStatus: true, lipSyncStatus: true } });
     const consentBlocked = voiceRecords.some((record) => record.consentStatus === "DECLINED")
       ? "A voice or likeness consent record was declined."
@@ -414,7 +472,10 @@ async function queueAiFilmSceneShots(sceneId: string) {
     const request = {
       prompt: buildShotContinuityPrompt({
         basePrompt: shot.prompt,
-        characterStates: characters.map((character) => `${character.name}: ${character.visualDescription}; ${JSON.stringify(character.continuityState)}`),
+        characterStates: characters.map((character) => {
+          const continuity = character.continuityState ? JSON.stringify(character.continuityState).slice(0, 900) : "no extra continuity state";
+          return `${character.name} (${character.role ?? "character"}): ${character.visualDescription}. Voice: ${character.voiceDescription ?? "unspecified"}. State: ${continuity}. Keep this exact identity, face, age, wardrobe, and props unless the scene explicitly changes them.`;
+        }),
         continuityIn: shot.continuityIn,
         continuityOut: shot.continuityOut,
         cameraDirection: shot.cameraDirection,
@@ -650,9 +711,17 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
   ], Math.max(60 * 60 * 1000, inputs.length * 30_000));
   const info = await probeVideo(outputPath);
   const filename = job.episode
-    ? `film-${job.projectId}-episode-${job.episode.episodeNumber}.mp4`
-    : `film-${job.projectId}-master.mp4`;
-  const stored = await storeAiFilmOutput(job.projectId, filename, outputPath);
+    ? `episode-${String(job.episode.episodeNumber).padStart(2, "0")}-assembly.mp4`
+    : `film-master.mp4`;
+  const stored = await storeAiFilmOutput({
+    projectId: job.projectId,
+    episodeNumber: job.episode?.episodeNumber ?? null,
+    kind: job.episode ? "episode" : "project",
+    area: job.episode ? "assembly" : "exports",
+    filename,
+    path: outputPath,
+    contentType: "video/mp4",
+  });
   await assertAiFilmJobProcessing(job.id);
   if (job.episode) {
     await prisma.$transaction(async (tx) => {
@@ -725,8 +794,16 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
       { label: "True peak", status: peakPass ? "PASS" : "WARN", detail: loudness.truePeakDbfs === undefined ? "True peak could not be measured." : `${loudness.truePeakDbfs.toFixed(1)} dBFS measured; ceiling is −1.2 dBFS.` },
     ],
   };
-  const filename = `film-${episode.projectId}-episode-${episode.episodeNumber}-audio-master.mp4`;
-  const stored = await storeAiFilmOutput(episode.projectId, filename, outputPath);
+  const filename = `episode-${String(episode.episodeNumber).padStart(2, "0")}-audio-master.mp4`;
+  const stored = await storeAiFilmOutput({
+    projectId: episode.projectId,
+    episodeNumber: episode.episodeNumber,
+    kind: "episode",
+    area: "audio",
+    filename,
+    path: outputPath,
+    contentType: "video/mp4",
+  });
   await assertAiFilmJobProcessing(job.id);
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: new Date(), audioMixReport: mixReport, status: "SUBTITLE_EDIT", subtitleCues: Prisma.DbNull, subtitlesReviewedAt: null, subtitleSrtKey: null, subtitleVttKey: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
@@ -795,10 +872,34 @@ async function processAiFilmDeliveryJob(jobId: string, workspace: string) {
   ], Math.max(45 * 60_000, sourceInfo.duration * 12_000));
   const finalInfo = await probeVideo(outputPath);
   if (!finalInfo.hasAudio || Math.abs(finalInfo.duration - sourceInfo.duration) > 0.5) throw new Error("The delivery MP4 failed its duration/audio recheck.");
-  const file = `film-${episode.projectId}-episode-${episode.episodeNumber}`;
-  const videoStored = await storeAiFilmOutput(episode.projectId, `${file}-delivery.mp4`, outputPath);
-  const srtStored = await storeAiFilmSidecar(episode.projectId, `${file}.srt`, srtPath, "application/x-subrip");
-  const vttStored = await storeAiFilmSidecar(episode.projectId, `${file}.vtt`, vttPath, "text/vtt");
+  const file = `episode-${String(episode.episodeNumber).padStart(2, "0")}`;
+  const videoStored = await storeAiFilmOutput({
+    projectId: episode.projectId,
+    episodeNumber: episode.episodeNumber,
+    kind: "episode",
+    area: "delivery",
+    filename: `${file}-delivery.mp4`,
+    path: outputPath,
+    contentType: "video/mp4",
+  });
+  const srtStored = await storeAiFilmSidecar({
+    projectId: episode.projectId,
+    episodeNumber: episode.episodeNumber,
+    kind: "episode",
+    area: "subtitles",
+    filename: `${file}.srt`,
+    path: srtPath,
+    contentType: "application/x-subrip",
+  });
+  const vttStored = await storeAiFilmSidecar({
+    projectId: episode.projectId,
+    episodeNumber: episode.episodeNumber,
+    kind: "episode",
+    area: "subtitles",
+    filename: `${file}.vtt`,
+    path: vttPath,
+    contentType: "text/vtt",
+  });
   const targetLufs = typeof audioReport.targetIntegratedLufs === "number" ? audioReport.targetIntegratedLufs : -16;
   const manifest = {
     ...buildAiFilmDeliveryManifest({ title: episode.title, episodeNumber: episode.episodeNumber, durationSeconds: finalInfo.duration, width: finalInfo.width ?? 0, height: finalInfo.height ?? 0, frameRate: finalInfo.frameRate ?? 24, audioCodec: "AAC", subtitleLanguage: episode.subtitleLanguage ?? "und", subtitleCueCount: cues.length, loudnessTargetLufs: targetLufs, videoFile: `${file}-delivery.mp4` }),
