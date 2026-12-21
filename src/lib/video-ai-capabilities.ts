@@ -49,7 +49,9 @@ export function getConfiguredVideoAiProviders(environment: NodeJS.ProcessEnv = p
     RUNWAY: Boolean(environment.RUNWAY_API_KEY?.trim()),
     LUMA: Boolean(environment.LUMA_API_KEY?.trim() || environment.LUMA_AGENTS_API_KEY?.trim()),
     ELEVENLABS: Boolean(environment.ELEVENLABS_API_KEY?.trim()),
-    FAL: Boolean(environment.FAL_KEY?.trim()),
+    FAL: Boolean(environment.FAL_KEY?.trim() || environment.FAL_API_KEY?.trim()),
+    COMFYUI: Boolean(environment.COMFYUI_BASE_URL?.trim()),
+    BYTEPLUS: Boolean(environment.BYTEPLUS_API_KEY?.trim() || environment.ARK_API_KEY?.trim()),
   };
 }
 
@@ -79,6 +81,8 @@ export function buildVideoProviderCapabilityReport(
       LUMA: configuredProviders.LUMA ? "environment" : "none",
       ELEVENLABS: configuredProviders.ELEVENLABS ? "environment" : "none",
       FAL: configuredProviders.FAL ? "environment" : "none",
+      COMFYUI: configuredProviders.COMFYUI ? "environment" : "none",
+      BYTEPLUS: configuredProviders.BYTEPLUS ? "environment" : "none",
     },
     capabilities: getVideoAiCapabilities(),
     generatedAt: new Date().toISOString(),

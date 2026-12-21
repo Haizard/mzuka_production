@@ -1,4 +1,4 @@
-export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA";
+export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA" | "FAL" | "COMFYUI" | "BYTEPLUS";
 export type AiFilmProviderTask = "SHOT_VIDEO" | "MOTION_REFERENCE" | "LIP_SYNC" | "TRAILER" | "ASSEMBLY";
 
 type Env = Record<string, string | undefined>;
@@ -10,13 +10,16 @@ const providerKeys: Record<AiFilmProvider, string[]> = {
   VEO: ["VEO_API_KEY", "GOOGLE_CLOUD_PROJECT"],
   KLING: ["KLING_API_KEY"],
   LUMA: ["LUMA_API_KEY", "LUMA_AGENTS_API_KEY"],
+  FAL: ["FAL_KEY", "FAL_API_KEY"],
+  COMFYUI: ["COMFYUI_BASE_URL", "COMFYUI_API_KEY"],
+  BYTEPLUS: ["BYTEPLUS_API_KEY", "ARK_API_KEY"],
 };
 
 const taskOrder: Record<AiFilmProviderTask, AiFilmProvider[]> = {
-  SHOT_VIDEO: ["OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
-  MOTION_REFERENCE: ["RUNWAY", "KLING", "LUMA", "GEMINI"],
-  LIP_SYNC: ["RUNWAY", "VEO", "KLING", "GEMINI"],
-  TRAILER: ["OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  SHOT_VIDEO: ["FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  MOTION_REFERENCE: ["FAL", "COMFYUI", "BYTEPLUS", "RUNWAY", "KLING", "LUMA", "GEMINI"],
+  LIP_SYNC: ["FAL", "RUNWAY", "VEO", "KLING", "GEMINI", "BYTEPLUS"],
+  TRAILER: ["FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
   ASSEMBLY: ["GEMINI"],
 };
 
