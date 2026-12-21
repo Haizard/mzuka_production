@@ -2,6 +2,7 @@ import { fetchGeminiWithRetry, geminiHttpError } from "@/lib/ai-client";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { PHOTO_STUDIO_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 import { generateOpenRouterImage, isOpenRouterConfigured } from "@/lib/openrouter";
+import { downloadFalUrl, isFalConfigured, pickFalImageUrl, runFalModel } from "@/lib/fal-ai";
 
 const GeminiImageResponse = {
   parse(value: unknown): { bytes: Buffer; mimeType: string } {
@@ -15,10 +16,55 @@ const GeminiImageResponse = {
   },
 };
 
+async function generateFalImage(prompt: string, source?: { bytes: Buffer; mimeType: string }) {
+  const taskPrompt = [
+    PHOTO_STUDIO_PRODUCTION_SKILL,
+    source
+      ? "TASK MODE: edit the supplied source. Preserve identity and every unrequested visual detail; make only the requested change."
+      : "TASK MODE: create a new production-ready image matching the brief.",
+    `USER BRIEF (creative direction): ${prompt}`,
+  ].join("\n\n");
+
+  if (source) {
+    const model = process.env.FAL_IMAGE_EDIT_MODEL_ID?.trim() || "fal-ai/flux/dev/image-to-image";
+    const dataUri = `data:${source.mimeType};base64,${source.bytes.toString("base64")}`;
+    const result = await runFalModel(model, {
+      prompt: taskPrompt,
+      image_url: dataUri,
+      strength: 0.75,
+      num_inference_steps: 28,
+      guidance_scale: 3.5,
+      num_images: 1,
+      enable_safety_checker: true,
+      output_format: "png",
+    });
+    const url = pickFalImageUrl(result.data);
+    const bytes = Buffer.from(await downloadFalUrl(url));
+    return { bytes, mimeType: "image/png" as const, model };
+  }
+
+  const model = process.env.FAL_IMAGE_MODEL_ID?.trim() || "fal-ai/flux/dev";
+  const result = await runFalModel(model, {
+    prompt: taskPrompt,
+    image_size: "landscape_16_9",
+    num_inference_steps: 28,
+    guidance_scale: 3.5,
+    num_images: 1,
+    enable_safety_checker: true,
+    output_format: "png",
+  });
+  const url = pickFalImageUrl(result.data);
+  const bytes = Buffer.from(await downloadFalUrl(url));
+  return { bytes, mimeType: "image/png" as const, model };
+}
+
 export async function generateGeminiImage(prompt: string, source?: { bytes: Buffer; mimeType: string }) {
+  // AI Film Studio policy: fal.ai handles images/characters/video when configured.
+  if (isFalConfigured()) return generateFalImage(prompt, source);
+
   const apiKey = await getGeminiApiKey();
   if (!apiKey && isOpenRouterConfigured()) return generateOpenRouterImage(prompt);
-  if (!apiKey) throw new Error("Configure Gemini or OpenRouter to generate images.");
+  if (!apiKey) throw new Error("Configure FAL_KEY, Gemini, or OpenRouter to generate images.");
   const model = process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3";
   const taskPrompt = [
     PHOTO_STUDIO_PRODUCTION_SKILL,
