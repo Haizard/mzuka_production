@@ -73,7 +73,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt; enforcement still weak.
 - [ ] No shot QA gate that rejects inconsistent camera/identity/environment before approval.
 - [ ] No “Open in Video Editor” handoff for manual AI-film episode fixes.
-- [ ] No audience watchlist/notification when new episode is published.
+- [~] New-episode notification on publish (in-app/email/SMS via existing notify system to approved clients when episode is set PUBLISHED). No watchlist/subscription model yet.
 - [ ] No full inventory browser per movie/episode (scripts, refs, takes, audio, subtitles, delivery, QC reports).
 
 ---

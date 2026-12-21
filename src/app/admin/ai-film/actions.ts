@@ -18,6 +18,7 @@ import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { isFalConfigured } from "@/lib/fal-ai";
 import { buildAiFilmCharacterPortraitPrompt, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs } from "@/lib/ai-film-refs";
+import { notifyNewEpisodeAvailable } from "@/lib/notify";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
 import { removeLocalMediaFile } from "@/lib/video-editor-storage";
@@ -411,14 +412,37 @@ export async function publishAiFilmCatalogAction(input: unknown) {
 
 const PublicEpisodeSchema = z.object({ episodeId: z.string().cuid(), status: z.enum(["PRIVATE", "UPCOMING", "PUBLISHED"]), releaseAt: z.string().datetime().nullable().optional() });
 
+async function notifyAudienceForEpisode(episodeId: string) {
+  const episode = await prisma.aiFilmEpisode.findUnique({
+    where: { id: episodeId },
+    select: { episodeNumber: true, title: true, project: { select: { title: true, publicSlug: true } } },
+  });
+  if (!episode?.project.publicSlug) return;
+  const movieUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/movies/${episode.project.publicSlug}`;
+  const clients = await prisma.user.findMany({
+    where: { role: "CLIENT", approvalStatus: "APPROVED" },
+    select: { id: true, name: true, email: true, phone: true },
+    take: 500,
+  });
+  await Promise.allSettled(clients.map((client) => notifyNewEpisodeAvailable(client, {
+    movieTitle: episode.project.title,
+    episodeTitle: episode.title,
+    episodeNumber: episode.episodeNumber,
+    movieUrl,
+  })));
+}
+
 export async function setAiFilmEpisodePublicStatusAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = PublicEpisodeSchema.safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Check the episode release settings." };
-  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, status: true, deliveryOutputKey: true } });
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, status: true, deliveryOutputKey: true, publicStatus: true } });
   if (!episode) return { success: false as const, error: "Episode not found." };
   if (parsed.data.status === "PUBLISHED" && (episode.status !== "APPROVED" || !episode.deliveryOutputKey)) return { success: false as const, error: "Only an approved episode with a delivery master can be published." };
   await prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { publicStatus: parsed.data.status, publicReleaseAt: parsed.data.releaseAt ? new Date(parsed.data.releaseAt) : null } });
+  if (parsed.data.status === "PUBLISHED" && episode.publicStatus !== "PUBLISHED") {
+    try { await notifyAudienceForEpisode(episode.id); } catch (error) { console.error("[ai-film] Failed to notify audience for episode publish:", error); }
+  }
   return { success: true as const };
 }
 

@@ -418,6 +418,24 @@ export async function notifyReviewRequest(
   await notifyAll(r, subject, html, sms, { whatsApp: true, inAppType: "review_request", inAppLink: "/client" });
 }
 
+
+// -- 13. New AI film episode available ----------------------------------------
+
+export async function notifyNewEpisodeAvailable(
+  r: Recipient,
+  input: { movieTitle: string; episodeTitle: string; episodeNumber: number; movieUrl: string },
+): Promise<void> {
+  const subject = `New episode available - ${input.movieTitle} Episode ${input.episodeNumber}`;
+  const html = emailLayout(`
+    <h2>New Episode Is Live</h2>
+    <p>Hi ${esc(r.name)}, a new episode of <strong>${esc(input.movieTitle)}</strong> is now available.</p>
+    <p><strong>Episode ${input.episodeNumber}:</strong> ${esc(input.episodeTitle)}</p>
+    <p>Watch it now on Muzuka Movies.</p>
+    ${ctaBtn("Watch Episode", input.movieUrl)}
+  `);
+  const sms = `[MG] New episode: ${input.movieTitle} Ep ${input.episodeNumber} - ${input.episodeTitle}. Watch: ${input.movieUrl}`;
+  await notifyAll(r, subject, html, sms, { inAppType: "system", inAppLink: input.movieUrl });
+}
 // ── HTML helpers ──────────────────────────────────────────────────────────────
 
 function emailLayout(content: string): string {
