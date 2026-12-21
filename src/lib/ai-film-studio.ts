@@ -1,12 +1,29 @@
 import { z } from "zod";
 import { AI_FILM_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 
+const ContinuityLedgerEventSchema = z.object({
+  id: z.string().min(1).max(120),
+  type: z.enum(["PLANT", "REMIND", "PAYOFF", "STATE_CHANGE", "REVEAL", "PROMISE"]),
+  title: z.string().min(2).max(160),
+  description: z.string().min(5).max(600),
+  episodeNumber: z.number().int().positive(),
+  paysOffEventId: z.string().max(120).optional(),
+  characterNames: z.array(z.string().max(100)).max(12).default([]),
+  locationNames: z.array(z.string().max(100)).max(12).default([]),
+}).strict();
+
 export const AiFilmStoryBibleSchema = z.object({
   logline: z.string().min(10).max(500),
   themes: z.array(z.string().min(2).max(120)).min(1).max(8),
   worldRules: z.array(z.string().min(5).max(500)).min(1).max(20),
   visualLanguage: z.string().min(10).max(1200),
   audioLanguage: z.string().min(10).max(800),
+  storyArc: z.object({
+    seasonObjective: z.string().min(10).max(800),
+    majorTurns: z.array(z.string().min(5).max(400)).min(1).max(12),
+    endingPromise: z.string().min(10).max(600),
+  }).strict().default({ seasonObjective: "Deliver a complete, escalating story with clear payoff.", majorTurns: ["Inciting incident changes the protagonist's world."], endingPromise: "Resolve the central conflict with a clear emotional payoff." }),
+  continuityLedger: z.array(ContinuityLedgerEventSchema).max(60).default([]),
   characters: z.array(z.object({
     name: z.string().min(1).max(100),
     role: z.string().max(120).optional(),
@@ -39,6 +56,10 @@ export const AiFilmStoryBibleSchema = z.object({
     beginning: z.string().min(10).max(500),
     middle: z.string().min(10).max(700),
     ending: z.string().min(10).max(600),
+    hook: z.string().min(5).max(400).default("End with a question that pulls the audience into the next episode."),
+    cliffhanger: z.string().min(5).max(400).default("A new threat or revelation changes what the characters must do next."),
+    callbackEventIds: z.array(z.string().max(120)).max(12).default([]),
+    plantsEventIds: z.array(z.string().max(120)).max(12).default([]),
     continuityStart: z.string().min(5).max(600),
     continuityEnd: z.string().min(5).max(600),
     characterNames: z.array(z.string().max(100)).max(12),
@@ -250,12 +271,41 @@ export function normalizeAiFilmStoryBible(value: unknown): unknown {
       ? (Object.keys(episodeRecord).length > 0 && Object.keys(episodeRecord).every((key) => /^\d+$/.test(key)) ? Object.values(episodeRecord) : [episodeRecord])
       : [];
 
+  const storyArc = asRecord(pick(["storyArc", "story_arc", "arc", "seasonArc", "season_arc"])) ?? {};
+  const continuityLedger = Array.isArray(pick(["continuityLedger", "continuity_ledger", "ledger", "foreshadowingLedger", "foreshadowing_ledger"]))
+    ? (pick(["continuityLedger", "continuity_ledger", "ledger", "foreshadowingLedger", "foreshadowing_ledger"]) as unknown[])
+    : [];
+
   return {
     logline: pick(["logline", "log_line", "logLine"]),
     themes: stringList(pick(["themes", "theme", "themesList", "themes_list"])).slice(0, 8),
     worldRules: stringList(pick(["worldRules", "world_rules", "rules", "worldRuleList"])).slice(0, 20),
     visualLanguage: pick(["visualLanguage", "visual_language", "visualStyle", "visual_style"]),
     audioLanguage: pick(["audioLanguage", "audio_language", "soundLanguage", "sound_language", "audioStyle", "audio_style"]),
+    storyArc: {
+      seasonObjective: asString(firstDefined(storyArc, ["seasonObjective", "season_objective", "objective", "goal"]), "Deliver a complete, escalating story with clear payoff."),
+      majorTurns: stringList(firstDefined(storyArc, ["majorTurns", "major_turns", "turns", "milestones"]), ["Inciting incident changes the protagonist's world."]).slice(0, 12),
+      endingPromise: asString(firstDefined(storyArc, ["endingPromise", "ending_promise", "promise", "endgame"]), "Resolve the central conflict with a clear emotional payoff."),
+    },
+    continuityLedger: continuityLedger.slice(0, 60).map((item, index) => {
+      const event = asRecord(item) ?? {};
+      const rawEpisode = firstDefined(event, ["episodeNumber", "episode_number", "episode"]);
+      const episodeNumber = typeof rawEpisode === "number" && Number.isFinite(rawEpisode)
+        ? rawEpisode
+        : typeof rawEpisode === "string" && /^\d+$/.test(rawEpisode.trim()) ? Number(rawEpisode) : 1;
+      const typeRaw = asString(firstDefined(event, ["type", "eventType", "event_type"]), "PLANT").toUpperCase();
+      const type = ["PLANT", "REMIND", "PAYOFF", "STATE_CHANGE", "REVEAL", "PROMISE"].includes(typeRaw) ? typeRaw : "PLANT";
+      return {
+        id: asString(firstDefined(event, ["id", "eventId", "event_id"]), `event-${index + 1}`).trim() || `event-${index + 1}`,
+        type,
+        title: asString(firstDefined(event, ["title", "name"]), `Story event ${index + 1}`).trim() || `Story event ${index + 1}`,
+        description: asString(firstDefined(event, ["description", "summary", "detail"]), "A continuity event that matters later.").trim() || "A continuity event that matters later.",
+        episodeNumber,
+        ...(asString(firstDefined(event, ["paysOffEventId", "pays_off_event_id", "paysOff", "payoffOf"]), "").trim() ? { paysOffEventId: asString(firstDefined(event, ["paysOffEventId", "pays_off_event_id", "paysOff", "payoffOf"]), "").trim() } : {}),
+        characterNames: stringList(firstDefined(event, ["characterNames", "character_names", "characters"]), []).slice(0, 12),
+        locationNames: stringList(firstDefined(event, ["locationNames", "location_names", "locations"]), []).slice(0, 12),
+      };
+    }),
     characters: normalizeStoryCharacters(pick(["characters", "cast", "characterList", "character_list"])),
     locations: normalizeStoryLocations(pick(["locations", "settings", "places", "locationList", "location_list"])),
     episodes: episodes.slice(0, 36).map((value, index) => {
@@ -274,6 +324,10 @@ export function normalizeAiFilmStoryBible(value: unknown): unknown {
         beginning: asString(firstDefined(episode, ["beginning", "setup", "act1", "act_1", "opening"]), summary),
         middle,
         ending,
+        hook: asString(firstDefined(episode, ["hook", "audienceHook", "audience_hook"]), "End with a question that pulls the audience into the next episode.").trim() || "End with a question that pulls the audience into the next episode.",
+        cliffhanger: asString(firstDefined(episode, ["cliffhanger", "cliff_hanger", "nextEpisodeHook", "next_episode_hook"]), "A new threat or revelation changes what the characters must do next.").trim() || "A new threat or revelation changes what the characters must do next.",
+        callbackEventIds: stringList(firstDefined(episode, ["callbackEventIds", "callback_event_ids", "callbacks", "payoffEventIds", "payoff_event_ids"]), []).slice(0, 12),
+        plantsEventIds: stringList(firstDefined(episode, ["plantsEventIds", "plants_event_ids", "plants", "foreshadowEventIds", "foreshadow_event_ids"]), []).slice(0, 12),
         continuityStart: asString(firstDefined(episode, ["continuityStart", "continuity_start", "continuityIn", "continuity_in", "startContinuity"]), "Opening story state"),
         continuityEnd: asString(firstDefined(episode, ["continuityEnd", "continuity_end", "continuityOut", "continuity_out", "endContinuity"]), "Closing story state"),
         characterNames: stringList(firstDefined(episode, ["characterNames", "character_names", "characters", "cast"]), []).slice(0, 12),
@@ -294,15 +348,15 @@ export function buildAiFilmStoryPrompt(input: {
   const episodeCount = Math.ceil(input.targetRuntimeMinutes / input.episodeTargetMinutes);
   return [
     AI_FILM_PRODUCTION_SKILL,
-    "You are a showrunner developing a producible AI-generated cinematic film series.",
+    "You are a showrunner + story architect developing a producible AI-generated cinematic film series.",
     "Return one JSON object only. Do not wrap it in a storyBible, project, or other object. Do not include title, premise, genre, runtime, or any keys outside this exact contract:",
-    '{"logline":"string","themes":["string"],"worldRules":["string"],"visualLanguage":"string","audioLanguage":"string","characters":[{"name":"string","role":"string","storyDescription":"string","visualDescription":"string","voiceDescription":"string","arc":["string"],"continuityState":{"age":"string","wardrobe":"string","physicalTraits":["string"],"relationships":["string"],"secrets":["string"]}}],"locations":[{"name":"string","description":"string","visualDescription":"string","continuityState":{"geography":"string","lighting":"string","persistentDetails":["string"]}}],"episodes":[{"episodeNumber":1,"title":"string","synopsis":"string","beginning":"string","middle":"string","ending":"string","continuityStart":"string snapshot of time, place, injuries, costume, props, emotions, knowledge, and open threads","continuityEnd":"string snapshot of the same state categories","characterNames":["exact character name"],"locationNames":["exact location name"]}]}',
-    "Plan the entire feature as episodes of 5 to 15 minutes. Episode count must match ceil(total runtime / target episode minutes). Episode lengths will be balanced by the production planner so the episode runtimes exactly add up to the requested film runtime.",
-    "Build a coherent dramatic arc with setup, escalation, reversals, climax, and resolution; each episode must have an internal dramatic turn and a compelling ending that advances the larger film.",
+    '{"logline":"string","themes":["string"],"worldRules":["string"],"visualLanguage":"string","audioLanguage":"string","storyArc":{"seasonObjective":"string","majorTurns":["string"],"endingPromise":"string"},"continuityLedger":[{"id":"evt-1","type":"PLANT|REMIND|PAYOFF|STATE_CHANGE|REVEAL|PROMISE","title":"string","description":"string","episodeNumber":1,"paysOffEventId":"evt-1","characterNames":["exact character name"],"locationNames":["exact location name"]}],"characters":[{"name":"string","role":"string","storyDescription":"string","visualDescription":"string","voiceDescription":"string","arc":["string"],"continuityState":{"age":"string","wardrobe":"string","physicalTraits":["string"],"relationships":["string"],"secrets":["string"]}}],"locations":[{"name":"string","description":"string","visualDescription":"string","continuityState":{"geography":"string","lighting":"string","persistentDetails":["string"]}}],"episodes":[{"episodeNumber":1,"title":"string","synopsis":"string","beginning":"string","middle":"string","ending":"string","hook":"string","cliffhanger":"string","callbackEventIds":["evt-1"],"plantsEventIds":["evt-2"],"continuityStart":"string snapshot of time, place, injuries, costume, props, emotions, knowledge, and open threads","continuityEnd":"string snapshot of the same state categories","characterNames":["exact character name"],"locationNames":["exact location name"]}]}',
+    "Plan the entire feature as episodes of 5 to 15 minutes. Episode count must match ceil(total runtime / target episode minutes). Episode numbers must be sequential starting at 1.",
+    "Write like a real writers' room: every episode needs a clear dramatic question, escalation, a turning point, emotional consequence, and a hook/cliffhanger that makes the next episode necessary.",
+    "Create long-arc continuity: plant important objects, secrets, promises, injuries, relationships, and mysteries early; remind the audience mid-story; pay them off later. Use continuityLedger with stable ids (evt-1, evt-2...) and make later episodes reference earlier events via callbackEventIds / paysOffEventId. For long series, include callbacks that span many episodes (for example an event planted in episode 30 can be paid off in episode 150).",
     "Create a durable story bible: character psychology and arcs, stable visual identity, wardrobe by story state, world rules, recurring locations, visual language, and sound language.",
     "Make every episode's continuityStart and continuityEnd concrete state snapshots: time, place, injuries, costume, props, emotional state, knowledge, and unresolved story threads. Later episodes must continue from the prior ending and may not reset these facts.",
-    "Episode outline count: " + episodeCount + ". Episode numbers must be sequential starting at 1. Mention only story-realistic production. Avoid vague generic plots; use specific actions and cause/effect.",
-    "Use a manageable recurring cast. Every episode must reference known character and location names exactly.",
+    "Episode outline count: " + episodeCount + ". Avoid vague generic plots; use specific actions and cause/effect. Use a manageable recurring cast. Every episode must reference known character and location names exactly.",
     "The final film should be cinematic and designed for individual scene/shot generation and later assembly, not a single long generation.",
     JSON.stringify(input),
   ].join("\n\n");
@@ -316,9 +370,12 @@ export function buildAiFilmEpisodePrompt(input: {
 }) {
   return [
     AI_FILM_PRODUCTION_SKILL,
-    "Break this approved episode into a production-ready screenplay and visual shot list.",
+    "You are the episode writer + director + cinematography planner. Break this approved episode into a production-ready scene plan.",
     "Return JSON only. Target runtime seconds: " + input.targetRuntimeSeconds + ". Scene coverage must support the full runtime without padding; use plausible dialogue and purposeful visual beats.",
-    "Break this episode into 4-12 scenes with targetDurationSeconds that add up to the episode target within 15%. Include the screenplay and continuity inputs/outputs for each scene; do not create individual video shots yet. Scene-by-scene shot coverage is planned in a separate review step.",
+    "Break this episode into 4-12 scenes with targetDurationSeconds that add up to the episode target within 15%.",
+    "For each scene, write a real screenplay-style block in `screenplay` (INT/EXT heading context, action, short dialogue lines with character names, emotional beat, camera intention). Do not write vague summaries as screenplay.",
+    "Each scene must move the story forward (new information, decision, conflict, reveal, or emotional shift). Include continuityIn/continuityOut as concrete state snapshots (time/place/costume/props/injuries/emotion/knowledge/open thread).",
+    "Respect the story bible, continuity ledger, episode hook/cliffhanger, and character/location continuity. Do not create individual video shots yet.",
     JSON.stringify(input),
   ].join("\n\n");
 }
@@ -332,12 +389,12 @@ export function buildAiFilmSceneShotPrompt(input: {
 }) {
   return [
     AI_FILM_PRODUCTION_SKILL,
-    "Create production-ready coverage for this one approved scene only.",
-    "Return JSON only. Make the listed shot durations sum to approximately " + input.targetRuntimeSeconds + " seconds (within 15%). Each shot is a separate 3–15 second generation unit.",
+    "You are the director + cinematographer + continuity supervisor. Create production-ready coverage for this one approved scene only.",
+    "Return JSON only. Make the listed shot durations sum to approximately " + input.targetRuntimeSeconds + " seconds (within 15%). Each shot is a separate 3-15 second generation unit.",
     "Write prompts that describe visible content, camera/lens/movement, lighting, action, composition, style, and sound. Do not ask the generator to render readable text.",
     "Use exact character and location names from the story bible. Repeat identity-defining visual details in every shot prompt featuring a character, and include current wardrobe, props, injuries, emotional state, and screen direction from continuity. Avoid changes between shots unless the screenplay motivates them.",
-    "Maintain cinematic coverage (establishing, master, medium, close, inserts, reaction shots) while preserving geography and eyelines. Give adjacent shots in a scene consistent time, light, wardrobe, prop placement, and 180-degree axis.",
-    "Each scene's continuityIn/out must connect in order. Reference only characters and locations in the supplied episode outline.",
+    "Camera grammar: keep a coherent 180-degree axis, consistent screen direction, and motivated movement. Prefer stable cinematic coverage (establishing/master/medium/close/insert/reaction). Use handheld only when the scene emotion demands it and state that motivation in cameraDirection.",
+    "Each shot must have a clear dramatic purpose (establish, reveal, react, decide, escalate, payoff). continuityIn/out must connect in order. Reference only characters and locations in the supplied episode outline and keep props/wardrobe/environment consistent with prior state.",
     JSON.stringify(input),
   ].join("\n\n");
 }

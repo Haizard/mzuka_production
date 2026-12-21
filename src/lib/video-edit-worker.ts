@@ -541,8 +541,26 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
       const created = await tx.aiFilmScene.create({ data: { episodeId: job.episode!.id, sceneNumber: scene.sceneNumber, targetDurationSeconds: scene.targetDurationSeconds, heading: scene.heading, summary: scene.summary, screenplay: scene.screenplay, continuityIn: scene.continuityIn, continuityOut: scene.continuityOut } });
       await tx.aiFilmProductionJob.create({ data: { projectId: job.projectId, episodeId: job.episode!.id, createdById: job.createdById, task: "STORYBOARD_FRAME", status: "QUEUED", provider: "PLANNER", request: { sceneId: created.id, autonomous: true } } });
     }
-    await tx.aiFilmEpisode.update({ where: { id: job.episode!.id }, data: { status: "READY", continuityGraph: { status: "SCENES_READY", sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, targetSeconds: job.episode!.targetRuntimeSeconds, queuedAt: new Date().toISOString() } } });
-    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals }, finishedAt: new Date() } });
+    await tx.aiFilmEpisode.update({
+      where: { id: job.episode!.id },
+      data: {
+        status: "READY",
+        continuityGraph: {
+          status: "SCENES_READY",
+          sceneCount: breakdown.scenes.length,
+          totalSeconds: sceneTotals,
+          targetSeconds: job.episode!.targetRuntimeSeconds,
+          queuedAt: new Date().toISOString(),
+          episodePlan: {
+            hook: (outline as unknown as { hook?: string }).hook ?? null,
+            cliffhanger: (outline as unknown as { cliffhanger?: string }).cliffhanger ?? null,
+            callbackEventIds: (outline as unknown as { callbackEventIds?: string[] }).callbackEventIds ?? [],
+            plantsEventIds: (outline as unknown as { plantsEventIds?: string[] }).plantsEventIds ?? [],
+          },
+        } as Prisma.InputJsonValue,
+      },
+    });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, scenes: breakdown.scenes }, finishedAt: new Date() } });
   });
 }
 

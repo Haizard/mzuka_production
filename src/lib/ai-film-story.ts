@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { generatePlannerTextWithFallback } from "@/lib/ai-client";
 import {
@@ -79,7 +80,12 @@ export async function generateAiFilmStoryForProject(projectId: string) {
       data: {
         storyBible: story,
         episodeOutline: story.episodes,
-        continuityLedger: story.episodes.map(({ episodeNumber, continuityStart, continuityEnd }) => ({ episodeNumber, continuityStart, continuityEnd })),
+        continuityLedger: {
+          version: 1,
+          storyArc: story.storyArc,
+          episodeContinuity: story.episodes.map(({ episodeNumber, continuityStart, continuityEnd }) => ({ episodeNumber, continuityStart, continuityEnd })),
+          events: story.continuityLedger,
+        } as Prisma.InputJsonValue,
         publicSlug: generatedSlug,
         publicSynopsis: story.logline,
         status: "PLANNING",

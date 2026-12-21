@@ -62,14 +62,14 @@ The system must make it possible to trace why Episode 150 references an event pl
 
 ### 2.3 Missing (major gaps)
 
-- [ ] No continuity ledger linking plants/reminders/payoffs across episodes (ep30 -> ep150).
+- [~] Continuity ledger v1 added to story bible schema/prompt (plant/remind/payoff/state-change events, callback IDs, season arc). Needs richer per-episode state snapshots and enforcement.
 - [ ] No character state snapshots per episode/scene (wardrobe, injury, emotion, relationship, knowledge).
 - [ ] No location/prop inventory system used in generation.
-- [ ] No automatic location/prop master reference generation during project setup (characters now auto-queued).
+- [ ] No automatic prop master reference generation (characters/locations now auto-queued).
 - [ ] No keyframe-first generation (script beat -> keyframe image -> image-conditioned video).
 - [ ] No camera grammar/preset system enforced by planner and QA.
-- [ ] No expert agent room artifacts (producer/story architect/screenwriter/script doctor/director/cinematography/continuity QA).
-- [ ] No structured beat sheet / cliffhanger / callback requirements per episode.
+- [~] Expert-agent prompt shaping started (showrunner/architect/writer/director/cinematography/continuity language in prompts; episode plan stored in continuity graph). No separate agent artifacts/gates yet.
+- [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt; enforcement still weak.
 - [ ] No shot QA gate that rejects inconsistent camera/identity/environment before approval.
 - [ ] No “Open in Video Editor” handoff for manual AI-film episode fixes.
 - [ ] No audience watchlist/notification when new episode is published.
@@ -119,8 +119,8 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 
 ### B. Story bible
 - [x] Generate story bible in worker.
-- [ ] Story bible includes season/series arc map, not just one episode outline.
-- [ ] Story bible includes major callback/payoff plan.
+- [x] Story bible schema/prompt now includes season arc map and continuity ledger (plants/reminders/payoffs/callback IDs).
+- [~] Story bible includes callback/payoff plan (prompted + stored); needs stronger validation/UI visibility.
 - [ ] Admin can edit/approve bible sections.
 
 ### C. Canon assets (Image Studio integration)
@@ -134,6 +134,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 
 ### D. Episode planning (one at a time)
 - [x] Episode N cannot start before earlier episode is complete enough.
+- [~] Episode plan context stored in `continuityGraph.episodePlan` (hook/cliffhanger/callback/plant IDs) during breakdown.
 - [ ] Producer artifact generated.
 - [ ] Beat sheet generated with cliffhanger + callback.
 - [ ] Script draft generated.
@@ -338,6 +339,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-21 | Strengthened shot prompt identity lock (role/voice/state/explicit keep-identity instruction). | `src/lib/video-edit-worker.ts` | done |
 | 2026-12-21 | Structured AI film inventory storage keys for new takes/assembly/audio/subtitles/delivery outputs. | `src/lib/video-edit-worker.ts`, `src/lib/ai-film-refs.ts` | done (new outputs only) |
 | 2026-12-21 | Added location reference generation (schema `AiImageJob.locationId` + migration), auto-queue after story generation, worker attaches location refs, and shot prompt includes matched location canon/refs. | `prisma/schema.prisma`, `prisma/migrations/20261221190000_ai_image_job_location_ref/*`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done (migration needs deploy) |
+| 2026-12-21 | Story/episode planner quality v1: added storyArc + continuityLedger (plant/remind/payoff/callback IDs), episode hook/cliffhanger fields, stronger writer/director/cinematography prompt rules, and stored rich ledger/episode plan context. | `src/lib/ai-film-studio.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts` | done (v1) |
 
 ---
 
