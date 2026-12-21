@@ -114,6 +114,9 @@ export function buildAudioChainFilters(
 
   // Noise stage: a measured noise print wins over the generic denoise.
   if (chain.noisePrint) {
+    if (!chain.noisePrint.assetKey || chain.noisePrint.assetKey === "room-tone") {
+      warn("Noise-print asset is not resolved (using generic noise reduction). Upload/select a real room-tone sample for true noise-print cleanup.");
+    }
     const floor = chain.noisePrint.noiseFloorDb ?? -30;
     const nr = Math.round(Math.max(0.1, Math.min(97, chain.noisePrint.reductionDb)));
     filters.push(`afftdn=nr=${nr}:nf=${floor}:nt=w`);
