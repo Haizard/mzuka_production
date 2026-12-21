@@ -16,6 +16,9 @@ import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
+import { deleteS3Object } from "@/lib/s3";
+import { deleteR2Object } from "@/lib/r2";
+import { removeLocalMediaFile } from "@/lib/video-editor-storage";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -194,6 +197,63 @@ export async function createAiFilmProjectAction(input: unknown) {
     select: { id: true },
   });
   return { success: true as const, projectId: project.id };
+}
+
+export async function deleteAiFilmProjectAction(projectIdInput: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const projectId = z.string().cuid().safeParse(projectIdInput);
+  if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
+  const project = await prisma.aiFilmProject.findFirst({
+    where: { id: projectId.data, createdById: user.id },
+    select: {
+      id: true,
+      title: true,
+      finalOutputKey: true,
+      finalOutputStorageProvider: true,
+      soundtracks: { select: { storageKey: true, storageProvider: true } },
+      productionJobs: { select: { outputKey: true, outputStorageProvider: true } },
+      episodes: {
+        select: {
+          outputKey: true, outputStorageProvider: true,
+          rawOutputKey: true, rawOutputStorageProvider: true,
+          deliveryOutputKey: true, deliveryStorageProvider: true,
+          subtitleSrtKey: true, subtitleVttKey: true, subtitleStorageProvider: true,
+          scenes: { select: { shots: { select: { selectedOutputKey: true, selectedOutputStorageProvider: true } } } },
+        },
+      },
+    },
+  });
+  if (!project) return { success: false as const, error: "Film project not found." };
+
+  const objects = new Map<string, "S3" | "R2" | "LOCAL">();
+  const add = (key: string | null | undefined, provider: "S3" | "R2" | "LOCAL" | null | undefined) => {
+    if (key && provider) objects.set(`${provider}:${key}`, provider);
+  };
+  add(project.finalOutputKey, project.finalOutputStorageProvider);
+  for (const track of project.soundtracks) add(track.storageKey, track.storageProvider);
+  for (const job of project.productionJobs) add(job.outputKey, job.outputStorageProvider);
+  for (const episode of project.episodes) {
+    add(episode.outputKey, episode.outputStorageProvider);
+    add(episode.rawOutputKey, episode.rawOutputStorageProvider);
+    add(episode.deliveryOutputKey, episode.deliveryStorageProvider);
+    add(episode.subtitleSrtKey, episode.subtitleStorageProvider);
+    add(episode.subtitleVttKey, episode.subtitleStorageProvider);
+    for (const scene of episode.scenes) for (const shot of scene.shots) add(shot.selectedOutputKey, shot.selectedOutputStorageProvider);
+  }
+
+  await prisma.$transaction([
+    prisma.aiFilmProductionJob.updateMany({ where: { projectId: project.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Project deleted by staff.", finishedAt: new Date() } }),
+    prisma.aiFilmProject.delete({ where: { id: project.id } }),
+  ]);
+
+  await Promise.allSettled([...objects.entries()].map(async ([entry, provider]) => {
+    const key = entry.slice(provider.length + 1);
+    if (provider === "LOCAL") return removeLocalMediaFile(key);
+    if (provider === "R2") return deleteR2Object(key);
+    return deleteS3Object(key);
+  }));
+
+  return { success: true as const };
 }
 
 const STORY_DOCUMENT_MAX_BYTES = 10_000_000;
