@@ -261,24 +261,32 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { shot: { include: { scene: { include: { episode: { include: { project: true } } } } } } } });
   const shot = job?.shot;
   if (!job || !shot) throw new Error("AI film shot generation job has no linked shot.");
-  if (job.provider === "GEMINI" && geminiVideoProviderDisabled) throw new Error("Gemini video generation is disabled for this worker because its API key was rejected. Configure a valid key or use another video provider.");
+  const provider = isFalConfigured() ? "FAL" : (job.provider ?? "FAL");
+  if (provider !== job.provider) {
+    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { provider, modelId: aiFilmProviderModel(provider) } });
+  }
+  if (provider === "GEMINI" && geminiVideoProviderDisabled) throw new Error("Gemini video generation is disabled for this worker because its API key was rejected. Configure a valid key or use another video provider.");
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
+  const effectiveDurationSeconds = (provider === "FAL" || provider === "BYTEPLUS")
+    ? Math.max(5, Math.min(10, request.durationSeconds))
+    : (provider === "LUMA" ? (request.durationSeconds <= 5 ? 5 : 10) : request.durationSeconds);
+  const providerRequest = { ...request, durationSeconds: effectiveDurationSeconds };
   await assertAiFilmJobProcessing(job.id);
-  if (job.provider === "OPENROUTER" || job.provider === "RUNWAY" || job.provider === "LUMA" || job.provider === "FAL" || job.provider === "BYTEPLUS" || job.provider === "COMFYUI") {
-    const generated = job.provider === "OPENROUTER"
-      ? await generateOpenRouterVideo(request)
-      : await generateAiFilmProviderVideo(job.provider, request);
-    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider: job.provider } } });
+  if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "BYTEPLUS" || provider === "COMFYUI") {
+    const generated = provider === "OPENROUTER"
+      ? await generateOpenRouterVideo(providerRequest)
+      : await generateAiFilmProviderVideo(provider, providerRequest);
+    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider, requestedDurationSeconds: request.durationSeconds, effectiveDurationSeconds } } });
     const outputPath = join(workspace, "ai-film-shot.mp4");
     await writeFile(outputPath, generated.bytes, { flag: "wx" });
     const info = await probeVideo(outputPath);
-    if (info.duration < request.durationSeconds - 1 || info.duration > request.durationSeconds + 3) throw new Error(`${job.provider} returned a clip with an unexpected duration.`);
+    if (info.duration < effectiveDurationSeconds - 1 || info.duration > effectiveDurationSeconds + 3) throw new Error(`${provider} returned a clip with an unexpected duration (got ${info.duration.toFixed(1)}s, expected about ${effectiveDurationSeconds}s).`);
     const filename = `episode-${shot.scene.episode.episodeNumber}-scene-${shot.scene.sceneNumber}-shot-${shot.shotNumber}-${shot.id}.mp4`;
     const stored = await storeAiFilmOutput(shot.scene.episode.projectId, filename, outputPath);
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
-      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider: job.provider, usage: generated.usage ?? null }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider, usage: generated.usage ?? null }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
     });
     return;
   }
@@ -349,6 +357,8 @@ function aiFilmProviderModel(provider: string) {
   if (provider === "OPENROUTER") return process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash";
   if (provider === "RUNWAY") return process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast";
   if (provider === "LUMA") return process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2";
+  if (provider === "FAL") return process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video";
+  if (provider === "BYTEPLUS") return process.env.BYTEPLUS_VIDEO_MODEL_ID?.trim() || "seedance-1-0-pro";
   return process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
 }
 
@@ -826,20 +836,10 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     }
     const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
     const fallbackProvider = job?.shotId && job.attempts < job.maxAttempts
-      ? isFalConfigured() && !providerAttempts.has("FAL")
-        ? "FAL"
-        : isOpenRouterConfigured() && !providerAttempts.has("OPENROUTER")
-          ? "OPENROUTER"
-          : !geminiVideoProviderDisabled && await getGeminiApiKey() && !providerAttempts.has("GEMINI")
-            ? "GEMINI"
-            : null
+      ? (isFalConfigured() && !providerAttempts.has("FAL") ? "FAL" : null)
       : null;
     if (job?.shotId && fallbackProvider) {
-      const fallbackModel = fallbackProvider === "FAL"
-        ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video"
-        : fallbackProvider === "OPENROUTER"
-          ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash"
-          : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
+      const fallbackModel = aiFilmProviderModel(fallbackProvider);
       providerAttempts.add(fallbackProvider);
       await prisma.aiFilmProductionJob.updateMany({ where: { id: jobId, status: "PROCESSING" }, data: { provider: fallbackProvider, modelId: fallbackModel, result: { providerAttempts: [...providerAttempts], fallbackFrom: job.provider, fallbackError: message } as Prisma.InputJsonValue, status: "QUEUED", error: `Provider ${job.provider} failed; queued ${fallbackProvider} fallback: ${message}`.slice(0, 5000), finishedAt: null } });
       await prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "QUEUED" } });

@@ -16,6 +16,7 @@ import { createAiStudioJobContract } from "@/lib/ai-job-contract";
 import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
+import { isFalConfigured } from "@/lib/fal-ai";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
 import { removeLocalMediaFile } from "@/lib/video-editor-storage";
@@ -450,8 +451,8 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
   }
   if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
   const freshShotRetry = Boolean(job.shotId && job.attempts >= job.maxAttempts);
-  const retryProvider = freshShotRetry && isOpenRouterConfigured() ? "OPENROUTER" : undefined;
-  const retryModel = retryProvider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : undefined;
+  const retryProvider = freshShotRetry ? (isFalConfigured() ? "FAL" : undefined) : undefined;
+  const retryModel = retryProvider === "FAL" ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video" : undefined;
   await prisma.$transaction([
     prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null, ...(freshShotRetry ? { attempts: 0, result: Prisma.DbNull, providerJobId: null, ...(retryProvider ? { provider: retryProvider, modelId: retryModel } : {}) } : {}) } }),
     ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["FAILED", "PLANNED"] } }, data: { status: "QUEUED" } })] : []),
