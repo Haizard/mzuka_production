@@ -116,41 +116,168 @@ function asString(value: unknown, fallback = "") {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
-/** Repairs common Gemini wrappers and episode beat names into our persisted story bible shape. */
+function firstDefined(record: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = record[key];
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+function stringList(value: unknown, fallback: string[] = []) {
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => typeof item === "string" ? item.trim() : typeof item === "number" ? String(item) : "")
+      .filter(Boolean);
+    return items.length ? items : fallback;
+  }
+  if (typeof value === "string") {
+    const items = value.split(/[\n;,]+/).map((item) => item.trim().replace(/^[-*]\s*/, "")).filter(Boolean);
+    return items.length ? items : fallback;
+  }
+  return fallback;
+}
+
+const STORY_FIELD_KEYS = ["logline", "log_line", "themes", "worldRules", "world_rules", "characters", "cast", "episodes", "episodeOutline", "episode_outline", "visualLanguage", "visual_language"];
+const STORY_WRAPPER_KEYS = ["storyBible", "story_bible", "story", "bible", "plan", "filmPlan", "film_plan", "moviePlan", "movie_plan", "film", "movie", "project", "result", "results", "data", "response", "output", "content", "payload"];
+
+function hasStoryFields(record: Record<string, unknown>) {
+  return STORY_FIELD_KEYS.some((key) => record[key] !== undefined && record[key] !== null);
+}
+
+function storyFieldScore(record: Record<string, unknown>) {
+  return STORY_FIELD_KEYS.filter((key) => record[key] !== undefined && record[key] !== null).length;
+}
+
+function collectStoryContainers(record: Record<string, unknown>, depth = 0, collected: Record<string, unknown>[] = []) {
+  if (depth > 4) return collected;
+  if (hasStoryFields(record)) collected.push(record);
+  const children: Record<string, unknown>[] = [];
+  for (const key of STORY_WRAPPER_KEYS) {
+    const nested = asRecord(record[key]);
+    if (nested) children.push(nested);
+  }
+  for (const value of Object.values(record)) {
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const nested = asRecord(item);
+        if (nested) children.push(nested);
+      }
+    } else {
+      const nested = asRecord(value);
+      if (nested) children.push(nested);
+    }
+  }
+  for (const child of children) collectStoryContainers(child, depth + 1, collected);
+  return collected;
+}
+
+function normalizeStoryCharacters(value: unknown) {
+  const items = Array.isArray(value) ? value : asRecord(value) ? [value] : [];
+  return items.slice(0, 12).map((item) => {
+    const character = asRecord(item) ?? {};
+    const name = asString(firstDefined(character, ["name", "characterName", "character_name"]), "Unnamed character").trim() || "Unnamed character";
+    const role = asString(firstDefined(character, ["role", "archetype"]), "").trim();
+    const storyDescription = asString(firstDefined(character, ["storyDescription", "story_description", "description", "story", "biography", "bio"]), `Key story character ${name} in the film.`);
+    const visualDescription = asString(firstDefined(character, ["visualDescription", "visual_description", "appearance", "look"]), `${name} has a consistent, recognizable screen appearance.`);
+    const voiceDescription = asString(firstDefined(character, ["voiceDescription", "voice_description", "voice"]), "").trim();
+    const arc = stringList(firstDefined(character, ["arc", "characterArc", "character_arc", "development"]), [`${name} changes through the events of the film.`]).slice(0, 12);
+    const continuity = asRecord(firstDefined(character, ["continuityState", "continuity_state", "continuity"])) ?? {};
+    const age = asString(continuity.age, "").trim();
+    const wardrobe = asString(firstDefined(continuity, ["wardrobe", "costume", "clothing"]), "Story-appropriate wardrobe").trim() || "Story-appropriate wardrobe";
+    const physicalTraits = stringList(firstDefined(continuity, ["physicalTraits", "physical_traits", "traits"]), [visualDescription.slice(0, 120)]).slice(0, 12);
+    const relationships = stringList(firstDefined(continuity, ["relationships", "relations"]), []).slice(0, 12);
+    const secrets = stringList(firstDefined(continuity, ["secrets", "secret"]), []).slice(0, 12);
+    return {
+      name,
+      ...(role ? { role } : {}),
+      storyDescription,
+      visualDescription,
+      ...(voiceDescription ? { voiceDescription } : {}),
+      arc,
+      continuityState: {
+        ...(age ? { age } : {}),
+        wardrobe,
+        physicalTraits,
+        relationships,
+        secrets,
+      },
+    };
+  });
+}
+
+function normalizeStoryLocations(value: unknown) {
+  const items = Array.isArray(value) ? value : asRecord(value) ? [value] : [];
+  return items.slice(0, 20).map((item) => {
+    const location = asRecord(item) ?? {};
+    const name = asString(firstDefined(location, ["name", "locationName", "location_name"]), "Unnamed location").trim() || "Unnamed location";
+    const description = asString(firstDefined(location, ["description", "summary"]), `Recurring story location ${name}.`);
+    const visualDescription = asString(firstDefined(location, ["visualDescription", "visual_description", "appearance", "look"]), `${name} has a consistent cinematic look throughout the film.`);
+    const continuity = asRecord(firstDefined(location, ["continuityState", "continuity_state", "continuity"])) ?? {};
+    const geography = asString(firstDefined(continuity, ["geography", "layout", "location"]), "Consistent spatial layout").trim() || "Consistent spatial layout";
+    const lighting = asString(firstDefined(continuity, ["lighting", "light", "timeOfDay", "time_of_day"]), "Consistent cinematic lighting").trim() || "Consistent cinematic lighting";
+    const persistentDetails = stringList(firstDefined(continuity, ["persistentDetails", "persistent_details", "details"]), []).slice(0, 12);
+    return {
+      name,
+      description,
+      visualDescription,
+      continuityState: {
+        geography,
+        lighting,
+        persistentDetails,
+      },
+    };
+  });
+}
+
+/** Repairs common Gemini/OpenRouter wrappers and field aliases into our persisted story bible shape. */
 export function normalizeAiFilmStoryBible(value: unknown): unknown {
-  const outer = asRecord(value);
+  const outer = asRecord(value) ?? (Array.isArray(value) ? value.map(asRecord).find((item) => item && hasStoryFields(item)) ?? null : null);
   if (!outer) return value;
-  const nested = asRecord(outer.storyBible) ?? asRecord(outer.story) ?? asRecord(outer.plan) ?? asRecord(outer.film);
-  const source = nested ?? outer;
-  const episodeValue = source.episodes ?? outer.episodes ?? source.episode ?? outer.episode;
+  const containers = collectStoryContainers(outer).sort((left, right) => storyFieldScore(right) - storyFieldScore(left));
+  const pick = (keys: string[]) => {
+    for (const container of containers) {
+      const candidate = firstDefined(container, keys);
+      if (candidate !== undefined) return candidate;
+    }
+    return firstDefined(outer, keys);
+  };
+  const episodeValue = pick(["episodes", "episodeOutline", "episode_outline", "episodeList", "episode_list", "outline", "episode"]);
+  const episodeRecord = asRecord(episodeValue);
   const episodes = Array.isArray(episodeValue)
     ? episodeValue
-    : asRecord(episodeValue) ? [episodeValue] : [];
+    : episodeRecord
+      ? (Object.keys(episodeRecord).length > 0 && Object.keys(episodeRecord).every((key) => /^\d+$/.test(key)) ? Object.values(episodeRecord) : [episodeRecord])
+      : [];
 
   return {
-    logline: source.logline ?? outer.logline,
-    themes: source.themes ?? outer.themes,
-    worldRules: source.worldRules ?? outer.worldRules,
-    visualLanguage: source.visualLanguage ?? outer.visualLanguage,
-    audioLanguage: source.audioLanguage ?? outer.audioLanguage,
-    characters: source.characters ?? outer.characters,
-    locations: source.locations ?? outer.locations,
-    episodes: episodes.map((value, index) => {
+    logline: pick(["logline", "log_line", "logLine"]),
+    themes: stringList(pick(["themes", "theme", "themesList", "themes_list"])).slice(0, 8),
+    worldRules: stringList(pick(["worldRules", "world_rules", "rules", "worldRuleList"])).slice(0, 20),
+    visualLanguage: pick(["visualLanguage", "visual_language", "visualStyle", "visual_style"]),
+    audioLanguage: pick(["audioLanguage", "audio_language", "soundLanguage", "sound_language", "audioStyle", "audio_style"]),
+    characters: normalizeStoryCharacters(pick(["characters", "cast", "characterList", "character_list"])),
+    locations: normalizeStoryLocations(pick(["locations", "settings", "places", "locationList", "location_list"])),
+    episodes: episodes.slice(0, 36).map((value, index) => {
       const episode = asRecord(value) ?? {};
-      const summary = asString(episode.summary ?? episode.synopsis);
-      const dramaticTurn = asString(episode.dramaticTurn ?? episode.middle, summary);
-      const compellingEnding = asString(episode.compellingEnding ?? episode.ending, dramaticTurn || summary);
+      const summary = asString(firstDefined(episode, ["synopsis", "summary", "overview", "description"]), "");
+      const middle = asString(firstDefined(episode, ["middle", "dramaticTurn", "dramatic_turn", "act2", "act_2", "confrontation", "turn"]), summary);
+      const ending = asString(firstDefined(episode, ["ending", "compellingEnding", "compelling_ending", "act3", "act_3", "resolution", "climax"]), middle || summary);
+      const rawNumber = firstDefined(episode, ["episodeNumber", "episode_number", "number", "episode"]);
+      const episodeNumber = typeof rawNumber === "number" && Number.isFinite(rawNumber)
+        ? rawNumber
+        : typeof rawNumber === "string" && /^\d+$/.test(rawNumber.trim()) ? Number(rawNumber) : index + 1;
       return {
-        episodeNumber: episode.episodeNumber ?? index + 1,
-        title: episode.title,
-        synopsis: episode.synopsis ?? episode.summary,
-        beginning: episode.beginning ?? episode.setup ?? summary,
-        middle: episode.middle ?? episode.dramaticTurn ?? summary,
-        ending: episode.ending ?? episode.compellingEnding ?? episode.dramaticTurn ?? summary,
-        continuityStart: asString(episode.continuityStart ?? episode.continuityIn, "Opening story state"),
-        continuityEnd: asString(episode.continuityEnd ?? episode.continuityOut, "Closing story state"),
-        characterNames: episode.characterNames ?? [],
-        locationNames: episode.locationNames ?? [],
+        episodeNumber,
+        title: asString(firstDefined(episode, ["title", "name"]), `Episode ${index + 1}`).trim() || `Episode ${index + 1}`,
+        synopsis: summary,
+        beginning: asString(firstDefined(episode, ["beginning", "setup", "act1", "act_1", "opening"]), summary),
+        middle,
+        ending,
+        continuityStart: asString(firstDefined(episode, ["continuityStart", "continuity_start", "continuityIn", "continuity_in", "startContinuity"]), "Opening story state"),
+        continuityEnd: asString(firstDefined(episode, ["continuityEnd", "continuity_end", "continuityOut", "continuity_out", "endContinuity"]), "Closing story state"),
+        characterNames: stringList(firstDefined(episode, ["characterNames", "character_names", "characters", "cast"]), []).slice(0, 12),
+        locationNames: stringList(firstDefined(episode, ["locationNames", "location_names", "locations", "settings"]), []).slice(0, 20),
       };
     }),
   };

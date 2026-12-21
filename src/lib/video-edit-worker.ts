@@ -14,6 +14,7 @@ import { deleteR2Object, downloadR2ObjectToFile, uploadBufferToR2, uploadFileToR
 import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
+import { processAiFilmStoryJob } from "@/lib/ai-film-story";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import {
   generatePlannerTextWithFallback,
@@ -804,7 +805,8 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
   try {
     const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { id: true, task: true } });
     if (!job) throw new Error("Claimed AI film production job no longer exists.");
-    if (job.task === "EPISODE_BREAKDOWN") await processAiFilmEpisodeBreakdownJob(job.id);
+    if (job.task === "STORY_BIBLE") await processAiFilmStoryJob(job.id);
+    else if (job.task === "EPISODE_BREAKDOWN") await processAiFilmEpisodeBreakdownJob(job.id);
     else if (job.task === "STORYBOARD_FRAME") await processAiFilmStoryboardJob(job.id);
     else if (job.task === "SHOT_VIDEO") await processAiFilmShotJob(job.id, workspace);
     else if (job.task === "ASSEMBLE_EPISODE" || job.task === "ASSEMBLE_FILM") await processAiFilmAssemblyJob(job.id, workspace);
@@ -906,7 +908,7 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     }
     console.warn(`[ai-film] Recovered stale ${stale.task} job ${stale.id} as ${exhausted ? "failed" : "queued"}.`);
   }
-  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true } });
+  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["STORY_BIBLE", "EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true } });
   if (!candidate) return false;
   if (candidate.attempts >= candidate.maxAttempts) {
     await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "FAILED", error: "This job reached its retry limit before it could be processed.", finishedAt: new Date() } });

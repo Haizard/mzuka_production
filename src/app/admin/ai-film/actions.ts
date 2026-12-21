@@ -8,9 +8,7 @@ import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { generatePlannerTextWithFallback } from "@/lib/ai-client";
 import {
   AiFilmStoryBibleSchema,
-  buildAiFilmStoryPrompt,
   extractAiFilmJson,
-  normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 import { generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
@@ -35,13 +33,6 @@ const PublicCatalogSchema = z.object({
   synopsis: z.string().trim().min(20).max(2000),
   status: z.enum(["UPCOMING", "PUBLISHED", "ARCHIVED"]),
 });
-
-function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
-  const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
-  const baseLength = Math.floor(totalRuntimeMinutes / episodeCount);
-  const longerEpisodeCount = totalRuntimeMinutes % episodeCount;
-  return baseLength + (episodeNumber <= longerEpisodeCount ? 1 : 0);
-}
 
 async function createProductionJob(input: {
   projectId: string;
@@ -88,6 +79,7 @@ export async function listAiFilmProjectsAction() {
       targetRuntimeMinutes: true, episodeTargetMinutes: true, sourceScript: true,
       status: true, storyBible: true, approvedStoryAt: true, updatedAt: true, finalOutputKey: true, scriptImportReport: true, finalQc: true, finalQcAt: true,
       publicSlug: true, publicStatus: true, publicSynopsis: true,
+      productionJobs: { where: { task: "STORY_BIBLE" }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, attempts: true, maxAttempts: true, provider: true, modelId: true, providerJobId: true, result: true } },
       soundtracks: { orderBy: { createdAt: "desc" }, select: { id: true, name: true, mimeType: true } },
       episodes: {
         orderBy: { episodeNumber: "asc" },
@@ -392,6 +384,10 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
     if (!['FAILED', 'CANCELLED'].includes(job.status)) return { success: false as const, error: "Only a failed or cancelled episode breakdown can be retried." };
     return developAiFilmEpisodeAction({ projectId: job.projectId, episodeId: job.episodeId });
   }
+  if (job.task === "STORY_BIBLE") {
+    if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only a failed or cancelled story plan can be retried." };
+    return developAiFilmStoryAction(job.projectId);
+  }
   if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
   const freshShotRetry = Boolean(job.shotId && job.attempts >= job.maxAttempts);
   const retryProvider = freshShotRetry && isOpenRouterConfigured() ? "OPENROUTER" : undefined;
@@ -443,97 +439,15 @@ export async function developAiFilmStoryAction(projectIdInput: unknown) {
   if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Film project saved. Configure an OpenRouter or Gemini API key before developing its story bible." };
   const projectId = z.string().cuid().safeParse(projectIdInput);
   if (!projectId.success) return { success: false as const, error: "Choose a valid film project." };
-  const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id } });
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: projectId.data, createdById: user.id }, select: { id: true } });
   if (!project) return { success: false as const, error: "Film project not found." };
-  const job = await createProductionJob({ projectId: project.id, createdById: user.id, task: "STORY_BIBLE" });
-  try {
-    const prompt = buildAiFilmStoryPrompt({
-      title: project.title,
-      premise: project.premise,
-      genre: project.genre ?? "Drama",
-      creativeBrief: `${project.creativeBrief}${project.sourceScript ? `\n\nSource script or treatment:\n${project.sourceScript}` : ""}`.slice(0, 24000),
-      targetRuntimeMinutes: project.targetRuntimeMinutes,
-      episodeTargetMinutes: project.episodeTargetMinutes,
-    });
-    const raw = await generatePlannerTextWithFallback(
-      "You are a disciplined screenwriter and production planner. Follow the requested JSON schema exactly. Preserve cause and effect, character motivation, and continuity.",
-      prompt,
-      { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json" },
-    );
-    let story: z.infer<typeof AiFilmStoryBibleSchema>;
-    try {
-      story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(raw)));
-    } catch (firstError) {
-      console.warn("[ai-film] Story bible was invalid; requesting one strict JSON repair pass.", firstError);
-      const repaired = await generatePlannerTextWithFallback(
-        "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly the story-bible contract requested by the user prompt. Do not wrap it in storyBible, story, plan, film, title, or project keys.",
-        `${prompt}\n\nYour previous response was invalid. Convert it into the exact story-bible contract requested above.\n\nINVALID RESPONSE:\n${raw}`,
-        { maxTokens: 12_000, temperature: 0.1, responseMimeType: "application/json" },
-      );
-      story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(repaired)));
-    }
-    const expectedEpisodes = Math.ceil(project.targetRuntimeMinutes / project.episodeTargetMinutes);
-    if (story.episodes.length !== expectedEpisodes || story.episodes.some((episode, index) => episode.episodeNumber !== index + 1)) {
-      throw new Error(`The story plan must contain exactly ${expectedEpisodes} episodes numbered from 1.`);
-    }
-    const validCharacterNames = new Set(story.characters.map((character) => character.name));
-    const validLocationNames = new Set(story.locations.map((location) => location.name));
-    if (story.episodes.some((episode) => episode.characterNames.some((name) => !validCharacterNames.has(name)) || episode.locationNames.some((name) => !validLocationNames.has(name)))) {
-      throw new Error("The episode outline references a character or location that is missing from the story bible.");
-    }
-    await prisma.$transaction(async (tx) => {
-      const generatedSlug = `${project.title}-${project.id.slice(-6)}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 110) || `film-${project.id.slice(-8)}`;
-      await tx.aiFilmProject.update({
-        where: { id: project.id },
-        data: {
-          storyBible: story,
-          episodeOutline: story.episodes,
-          continuityLedger: story.episodes.map(({ episodeNumber, continuityStart, continuityEnd }) => ({ episodeNumber, continuityStart, continuityEnd })),
-          publicSlug: generatedSlug,
-          publicSynopsis: story.logline,
-          status: "PLANNING",
-          approvedStoryAt: null,
-        },
-      });
-      await tx.aiFilmEpisode.deleteMany({ where: { projectId: project.id } });
-      await tx.aiFilmEpisode.createMany({ data: story.episodes.map((episode) => ({
-        projectId: project.id,
-        episodeNumber: episode.episodeNumber,
-        title: episode.title,
-        synopsis: episode.synopsis,
-          targetRuntimeSeconds: balancedEpisodeMinutes(project.targetRuntimeMinutes, project.episodeTargetMinutes, episode.episodeNumber) * 60,
-        continuityStart: { summary: episode.continuityStart, characterNames: episode.characterNames, locationNames: episode.locationNames },
-        continuityEnd: { summary: episode.continuityEnd },
-      })) });
-      await tx.aiFilmCharacter.deleteMany({ where: { projectId: project.id } });
-      await tx.aiFilmCharacter.createMany({ data: story.characters.map((character) => ({
-        projectId: project.id,
-        name: character.name,
-        role: character.role,
-        storyDescription: character.storyDescription,
-        visualDescription: character.visualDescription,
-        voiceDescription: character.voiceDescription,
-        arc: character.arc,
-        continuityState: character.continuityState,
-      })) });
-      await tx.aiFilmLocation.deleteMany({ where: { projectId: project.id } });
-      if (story.locations.length) await tx.aiFilmLocation.createMany({ data: story.locations.map((location) => ({
-        projectId: project.id,
-        name: location.name,
-        description: location.description,
-        visualDescription: location.visualDescription,
-        continuityState: location.continuityState,
-      })) });
-      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { logline: story.logline, episodeCount: story.episodes.length }, finishedAt: new Date() } });
-    });
-    return { success: true as const };
-  } catch (error) {
-    const message = error instanceof z.ZodError
-      ? "Gemini returned an incomplete story outline. The app attempted to normalize its response, but required story details are still missing. Retry story development; if it repeats, shorten the creative brief or try again later."
-      : error instanceof Error ? error.message : "Could not develop the film story.";
-    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
-    return { success: false as const, error: message };
-  }
+  const activeJob = await prisma.aiFilmProductionJob.findFirst({
+    where: { projectId: project.id, task: "STORY_BIBLE", status: { in: ["QUEUED", "PROCESSING"] } },
+    select: { id: true },
+  });
+  if (activeJob) return { success: false as const, error: "The story agent is already writing this movie plan. Wait for it to finish or stop the active story job." };
+  const job = await createProductionJob({ projectId: project.id, createdById: user.id, task: "STORY_BIBLE", status: "QUEUED" });
+  return { success: true as const, queued: true as const, jobId: job.id };
 }
 
 export async function approveAiFilmStoryAction(projectIdInput: unknown) {

@@ -20,7 +20,7 @@ function headers() {
   return { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", "HTTP-Referer": process.env.NEXT_PUBLIC_APP_URL || "https://mzuka.com", "X-Title": "Mzuka AI Studios" };
 }
 
-export async function generateOpenRouterText(systemPrompt: string, userPrompt: string, options?: { maxTokens?: number; temperature?: number; responseMimeType?: string }, fetcher: typeof fetch = fetch) {
+export async function generateOpenRouterText(systemPrompt: string, userPrompt: string, options?: { maxTokens?: number; temperature?: number; responseMimeType?: string; preferPaid?: boolean }, fetcher: typeof fetch = fetch) {
   const csv = (value: string | undefined) => value?.split(",").map((model) => model.trim()).filter(Boolean) ?? [];
   const freeModels = [
     ...csv(process.env.OPENROUTER_TEXT_FREE_MODEL_IDS),
@@ -33,7 +33,7 @@ export async function generateOpenRouterText(systemPrompt: string, userPrompt: s
     process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "qwen/qwen3.8-flash-next",
     "openai/gpt-4o-mini",
   ];
-  const models = process.env.OPENROUTER_FREE_FIRST?.trim().toLowerCase() === "false"
+  const models = options?.preferPaid || process.env.OPENROUTER_FREE_FIRST?.trim().toLowerCase() === "false"
     ? [...paidModels, ...freeModels]
     : [...freeModels, ...paidModels];
   let lastError = "OpenRouter returned no text.";

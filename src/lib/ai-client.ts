@@ -189,7 +189,7 @@ export async function generateGeminiText(
 export async function generatePlannerTextWithFallback(
   systemPrompt: string,
   userPrompt: string,
-  options?: { maxTokens?: number; temperature?: number; responseMimeType?: string },
+  options?: { maxTokens?: number; temperature?: number; responseMimeType?: string; preferPaid?: boolean },
 ) {
   if (isOpenRouterConfigured()) {
     try {
