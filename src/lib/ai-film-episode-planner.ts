@@ -13,10 +13,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function textValue(value: unknown, fallback: string, minimumLength: number) {
+function textValue(value: unknown, fallback: string, minimumLength: number, maximumLength = 5000) {
   const text = typeof value === "string" ? value.trim() : "";
-  if (text.length >= minimumLength) return text;
-  return `${text || fallback}. The scene advances the story through purposeful action while preserving the approved time, location, wardrobe, props, and emotional continuity.`.slice(0, 5000);
+  if (text.length >= minimumLength) return text.slice(0, maximumLength);
+  return `${text || fallback}. The scene advances the story through purposeful action while preserving the approved time, location, wardrobe, props, and emotional continuity.`.slice(0, maximumLength);
 }
 
 export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, targetRuntimeSeconds: number) {
@@ -32,10 +32,10 @@ export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, tar
     const source = scenesValue[Math.min(scenesValue.length - 1, Math.floor(index * scenesValue.length / desiredSceneCount))];
     const scene = isRecord(source) ? source : {};
     const fallbackHeading = `Scene ${index + 1}`;
-    const sourceHeading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3);
-    const heading = scenesValue.length < desiredSceneCount ? `${sourceHeading} - Part ${index + 1}` : sourceHeading;
-    const summary = textValue(scene.summary ?? scene.synopsis ?? scene.description ?? scene.action ?? scene.cameraIntention, heading, 10);
-    const screenplay = textValue(scene.screenplay ?? scene.script ?? scene.dialogue ?? summary, summary, 20);
+    const sourceHeading = textValue(scene.heading ?? scene.title ?? scene.sceneTitle, fallbackHeading, 3, 160);
+    const heading = scenesValue.length < desiredSceneCount ? `${sourceHeading} - Part ${index + 1}`.slice(0, 160) : sourceHeading;
+    const summary = textValue(scene.summary ?? scene.synopsis ?? scene.description ?? scene.action ?? scene.cameraIntention, heading, 10, 1000);
+    const screenplay = textValue(scene.screenplay ?? scene.script ?? scene.dialogue ?? summary, summary, 20, 5000);
     const rawDuration = typeof scene.targetDurationSeconds === "number" && Number.isInteger(scene.targetDurationSeconds) ? scene.targetDurationSeconds : baseDuration + (remainder-- > 0 ? 1 : 0);
     return {
       sceneNumber: scenesValue.length < desiredSceneCount ? index + 1 : typeof scene.sceneNumber === "number" && Number.isInteger(scene.sceneNumber) ? scene.sceneNumber : index + 1,
@@ -43,8 +43,8 @@ export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, tar
       summary,
       screenplay,
       targetDurationSeconds: Math.min(300, Math.max(30, rawDuration)),
-      continuityIn: textValue(scene.continuityIn ?? scene.continuityStart ?? scene.continuityInput, "Continue from the previous scene's established continuity", 3),
-      continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd ?? scene.continuityOutput, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3),
+      continuityIn: textValue(scene.continuityIn ?? scene.continuityStart ?? scene.continuityInput, "Continue from the previous scene's established continuity", 3, 500),
+      continuityOut: textValue(scene.continuityOut ?? scene.continuityEnd ?? scene.continuityOutput, "Carry the current time, location, wardrobe, props, and emotional state into the next scene", 3, 500),
     };
   });
   const totalDuration = scenes.reduce((total, scene) => total + scene.targetDurationSeconds, 0);
@@ -56,12 +56,26 @@ export function normalizeAiFilmEpisodeBreakdownCandidate(candidate: unknown, tar
   return { scenes };
 }
 
-export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown) {
+export function normalizeAiFilmSceneCoverageCandidate(candidate: unknown, depth = 0): unknown {
   if (!isRecord(candidate)) return candidate;
-  if (Array.isArray(candidate.shots)) return { shots: candidate.shots };
-  if (isRecord(candidate.coverage) && Array.isArray(candidate.coverage.shots)) return { shots: candidate.coverage.shots };
+  const directShots = candidate.shots ?? candidate.shotList ?? candidate.shot_list;
+  if (Array.isArray(directShots)) return { shots: directShots };
   if (Array.isArray(candidate.coverage)) return { shots: candidate.coverage };
-  if (Array.isArray(candidate.shotList)) return { shots: candidate.shotList };
+  if (depth < 3) {
+    for (const key of ["coverage", "scene", "episode", "result", "data"]) {
+      if (!(key in candidate)) continue;
+      const unwrapped = normalizeAiFilmSceneCoverageCandidate(candidate[key], depth + 1);
+      if (isRecord(unwrapped) && Array.isArray(unwrapped.shots)) return { shots: unwrapped.shots };
+    }
+    if (Array.isArray(candidate.scenes)) {
+      const combined: unknown[] = [];
+      for (const scene of candidate.scenes) {
+        const normalized = normalizeAiFilmSceneCoverageCandidate(scene, depth + 1);
+        if (isRecord(normalized) && Array.isArray(normalized.shots)) combined.push(...normalized.shots);
+      }
+      if (combined.length > 0) return { shots: combined };
+    }
+  }
   return candidate;
 }
 
@@ -84,6 +98,34 @@ function canonicalName(value: string, names: string[]) {
   return names.find((name) => name.toLowerCase() === value.toLowerCase()) ?? null;
 }
 
+function fitShotDurations<T extends { durationSeconds: number }>(shots: T[], targetSeconds: number): T[] {
+  if (shots.length === 0) return shots;
+  const totalDuration = shots.reduce((total, shot) => total + shot.durationSeconds, 0);
+  if (totalDuration === targetSeconds) return shots;
+  const scaled = shots.map((shot) => ({
+    ...shot,
+    durationSeconds: Math.min(15, Math.max(3, Math.round(shot.durationSeconds * targetSeconds / Math.max(1, totalDuration)))),
+  }));
+  let difference = targetSeconds - scaled.reduce((total, shot) => total + shot.durationSeconds, 0);
+  for (let pass = 0; difference !== 0 && pass < 120; pass += 1) {
+    let adjusted = false;
+    for (const shot of scaled) {
+      if (difference > 0 && shot.durationSeconds < 15) {
+        shot.durationSeconds += 1;
+        difference -= 1;
+        adjusted = true;
+      } else if (difference < 0 && shot.durationSeconds > 3) {
+        shot.durationSeconds -= 1;
+        difference += 1;
+        adjusted = true;
+      }
+      if (difference === 0) break;
+    }
+    if (!adjusted) break;
+  }
+  return scaled;
+}
+
 export function normalizeAiFilmSceneShots(candidate: unknown, input: {
   targetRuntimeSeconds: number;
   characterNames: string[];
@@ -93,38 +135,55 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
 }) {
   const unwrapped = normalizeAiFilmSceneCoverageCandidate(candidate);
   if (!isRecord(unwrapped) || !Array.isArray(unwrapped.shots)) return unwrapped;
-  const fallbackDuration = Math.max(3, Math.min(15, Math.round(input.targetRuntimeSeconds / Math.max(1, unwrapped.shots.length))));
+  if (unwrapped.shots.length === 0) return { shots: [] };
+  const targetSeconds = Math.max(3, Math.round(input.targetRuntimeSeconds));
+  const fallbackDuration = Math.max(3, Math.min(15, Math.round(targetSeconds / Math.max(1, unwrapped.shots.length))));
   const fallbackLocation = input.locationNames[0] ?? "Primary story location";
-  const shots = unwrapped.shots.map((value, index) => {
-      const shot = isRecord(value) ? value : {};
-      const shotType = textValue(shot.shotType ?? shot.type, "Cinematic coverage", 3);
-      const cameraDirection = textValue(shot.cameraDirection ?? shot.camera ?? shot.lens, shotType, 3);
-      const action = textValue(shot.action ?? shot.description ?? shot.subject, shotType, 5);
-      const prompt = textValue(shot.prompt ?? shot.visualPrompt ?? shot.description ?? `${shotType}. ${action}`, `${shotType}. ${action}`, 20);
-      const requestedCharacters = stringArrayValue(shot.characterNames ?? shot.characters ?? shot.cast);
-      const characterNames = requestedCharacters.map((name) => canonicalName(name, input.characterNames)).filter((name): name is string => Boolean(name));
-      const requestedLocation = typeof (shot.locationName ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location ?? shot.setting) : "";
-      const locationName = canonicalName(requestedLocation, input.locationNames) ?? fallbackLocation;
-      const duration = Math.min(15, Math.max(3, Math.round(numberValue(shot.durationSeconds ?? shot.duration ?? shot.length) ?? fallbackDuration)));
-      return {
-        shotNumber: Math.round(numberValue(shot.shotNumber ?? shot.number) ?? index + 1),
-        durationSeconds: duration,
-        prompt,
-        cameraDirection,
-        action,
-        ...(typeof shot.dialogue === "string" ? { dialogue: shot.dialogue } : {}),
-        characterNames,
-        locationName,
-        continuityIn: textValue(shot.continuityIn ?? shot.startContinuity, input.continuityIn, 3),
-        continuityOut: textValue(shot.continuityOut ?? shot.endContinuity, input.continuityOut, 3),
-      };
-    });
-  const totalDuration = shots.reduce((total, shot) => total + shot.durationSeconds, 0);
-  if (Math.abs(totalDuration - input.targetRuntimeSeconds) > input.targetRuntimeSeconds * 0.15 && input.targetRuntimeSeconds / shots.length <= 15) {
-    const baseDuration = Math.max(3, Math.floor(input.targetRuntimeSeconds / shots.length));
-    let remainder = Math.max(0, input.targetRuntimeSeconds - baseDuration * shots.length);
-    return { shots: shots.map((shot) => ({ ...shot, durationSeconds: baseDuration + (remainder-- > 0 ? 1 : 0) })) };
+  const normalized = unwrapped.shots.map((value, index) => {
+    const shot = isRecord(value) ? value : {};
+    const shotType = textValue(shot.shotType ?? shot.shot_type ?? shot.type, "Cinematic coverage", 3, 80);
+    const cameraDirection = textValue(shot.cameraDirection ?? shot.camera_direction ?? shot.camera ?? shot.lens, shotType, 3, 400);
+    const action = textValue(shot.action ?? shot.description ?? shot.subject, shotType, 5, 500);
+    const prompt = textValue(shot.prompt ?? shot.visualPrompt ?? shot.visual_prompt ?? shot.description ?? `${shotType}. ${action}`, `${shotType}. ${action}`, 20, 1200);
+    const requestedCharacters = stringArrayValue(shot.characterNames ?? shot.character_names ?? shot.characters ?? shot.cast);
+    const characterNames = [...new Set(requestedCharacters.map((name) => canonicalName(name, input.characterNames)).filter((name): name is string => Boolean(name)))].slice(0, 8);
+    const requestedLocation = typeof (shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) : "";
+    const locationName = canonicalName(requestedLocation, input.locationNames) ?? fallbackLocation;
+    const duration = Math.min(15, Math.max(3, Math.round(numberValue(shot.durationSeconds ?? shot.duration_seconds ?? shot.duration ?? shot.length) ?? fallbackDuration)));
+    const dialogue = typeof (shot.dialogue ?? shot.line) === "string" ? String(shot.dialogue ?? shot.line).trim().slice(0, 600) : "";
+    return {
+      shotNumber: index + 1,
+      durationSeconds: duration,
+      prompt,
+      cameraDirection,
+      action,
+      ...(dialogue ? { dialogue } : {}),
+      characterNames,
+      locationName,
+      continuityIn: textValue(shot.continuityIn ?? shot.continuity_in ?? shot.startContinuity ?? shot.start_continuity, input.continuityIn, 3, 400),
+      continuityOut: textValue(shot.continuityOut ?? shot.continuity_out ?? shot.endContinuity ?? shot.end_continuity, input.continuityOut, 3, 400),
+    };
+  });
+  const minShotCount = Math.min(20, Math.max(1, Math.ceil(targetSeconds / 15)));
+  const maxShotCount = Math.max(minShotCount, Math.min(20, Math.floor(targetSeconds / 3)));
+  let shots = normalized.slice(0, maxShotCount);
+  let countAdjusted = shots.length !== normalized.length;
+  if (shots.length < minShotCount) {
+    const baseShots = [...shots];
+    while (shots.length < minShotCount && baseShots.length > 0) {
+      const source = baseShots[(shots.length - baseShots.length) % baseShots.length]!;
+      shots.push({
+        ...source,
+        shotNumber: shots.length + 1,
+        prompt: `${source.prompt} Supplemental pickup coverage beat ${shots.length + 1}, preserving the same action, eyelines, wardrobe, props, and continuity.`.slice(0, 1200),
+        cameraDirection: `${source.cameraDirection || "Supplemental coverage angle"} Supplemental coverage angle.`.slice(0, 400),
+      });
+    }
+    countAdjusted = true;
   }
+  shots = shots.map((shot, index) => ({ ...shot, shotNumber: index + 1 }));
+  const totalDuration = shots.reduce((total, shot) => total + shot.durationSeconds, 0);
+  if (countAdjusted || Math.abs(totalDuration - targetSeconds) > targetSeconds * 0.15) shots = fitShotDurations(shots, targetSeconds);
   return { shots };
 }
 
@@ -183,24 +242,31 @@ export async function generateAiFilmSceneCoverage(input: {
     continuityIn,
     continuityOut,
   };
-  let coverage: z.infer<typeof AiFilmSceneShotListSchema>;
+  const allowedCharacterNames = new Set(episodeCharacterNames);
+  const allowedLocationNames = new Set(episodeLocationNames);
+  if (allowedLocationNames.size === 0) allowedLocationNames.add("Primary story location");
+  const parseCoverage = (rawResponse: string) => {
+    const parsed = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(rawResponse), shotNormalizationInput));
+    const total = parsed.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
+    if (Math.abs(total - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
+    if (parsed.shots.some((shot, index) => shot.shotNumber !== index + 1)) throw new Error("Shot numbers must be sequential from 1 within each scene.");
+    if (parsed.shots.some((shot) => shot.characterNames.some((name) => !allowedCharacterNames.has(name)) || !allowedLocationNames.has(shot.locationName))) throw new Error("A shot refers to a character or location outside this episode's approved story bible.");
+    return { coverage: parsed, shotTotalSeconds: total };
+  };
+  let result: ReturnType<typeof parseCoverage>;
   try {
-    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(raw), shotNormalizationInput));
+    result = parseCoverage(raw);
   } catch (firstError) {
-    console.warn("[ai-film] Scene coverage was invalid; requesting one strict JSON repair pass.", firstError);
+    const message = firstError instanceof Error ? firstError.message : String(firstError);
+    console.warn(`[ai-film] Scene coverage was invalid; requesting one strict JSON repair pass. ${message}`);
+    const minShots = Math.max(1, Math.ceil(input.scene.targetRuntimeSeconds / 15));
+    const maxShots = Math.min(20, Math.max(minShots, Math.floor(input.scene.targetRuntimeSeconds / 3)));
     const repaired = await generatePlannerTextWithFallback(
       "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings.",
-      `${prompt}\n\nYour previous response was invalid. Convert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
+      `${prompt}\n\nYour previous response was invalid: ${message}\nUse between ${minShots} and ${maxShots} shots, each 3-15 seconds, whose durations sum to approximately ${input.scene.targetRuntimeSeconds} seconds.\nConvert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
       { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
     );
-    coverage = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(repaired), shotNormalizationInput));
+    result = parseCoverage(repaired);
   }
-  const shotTotalSeconds = coverage.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
-  if (Math.abs(shotTotalSeconds - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
-  const characterNames = new Set(input.storyBible.characters.map((character) => character.name));
-  const episodeCharacters = new Set(input.episode.characterNames);
-  const locationNames = new Set(input.storyBible.locations.map((location) => location.name));
-  if (coverage.shots.some((shot, index) => shot.shotNumber !== index + 1)) throw new Error("Shot numbers must be sequential from 1 within each scene.");
-  if (coverage.shots.some((shot) => shot.characterNames.some((name) => !characterNames.has(name) || !episodeCharacters.has(name)) || !locationNames.has(shot.locationName))) throw new Error("A shot refers to a character or location outside this episode's approved story bible.");
-  return { coverage, shotTotalSeconds };
+  return result;
 }

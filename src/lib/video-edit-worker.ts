@@ -469,7 +469,9 @@ async function processAiFilmStoryboardJob(jobId: string) {
   const story = AiFilmStoryBibleSchema.parse(job.project.storyBible);
   const outline = story.episodes.find((item) => item.episodeNumber === job.episode!.episodeNumber);
   if (!outline) throw new Error("The scene episode is missing from the approved story bible.");
+  console.info(`[ai-film] Planning coverage for scene ${scene.sceneNumber} (${scene.targetDurationSeconds}s) on job ${job.id}.`);
   const { coverage, shotTotalSeconds } = await generateAiFilmSceneCoverage({ title: job.project.title, storyBible: story, episode: outline, scene: { heading: scene.heading, summary: scene.summary, screenplay: scene.screenplay ?? "", continuityIn: scene.continuityIn, continuityOut: scene.continuityOut, targetRuntimeSeconds: scene.targetDurationSeconds } });
+  console.info(`[ai-film] Scene ${scene.sceneNumber} coverage ready for job ${job.id}: ${coverage.shots.length} shots, ${shotTotalSeconds}s.`);
   await assertAiFilmJobProcessing(job.id);
   const characterMap = await prisma.aiFilmCharacter.findMany({ where: { projectId: job.projectId }, select: { id: true, name: true } });
   const idByName = new Map(characterMap.map((character) => [character.name, character.id]));
@@ -479,6 +481,7 @@ async function processAiFilmStoryboardJob(jobId: string) {
     await tx.aiFilmScene.update({ where: { id: scene.id }, data: { continuityGraph: { status: "SHOT_PLAN_READY", shotCount: coverage.shots.length, totalSeconds: shotTotalSeconds, targetSeconds: scene.targetDurationSeconds, validatedAt: new Date().toISOString() } } });
   });
   const queued = await queueAiFilmSceneShots(scene.id);
+  console.info(`[ai-film] Scene ${scene.sceneNumber} queued ${queued.queuedCount} shot videos for job ${job.id} (${queued.blockedCount} blocked).`);
   await assertAiFilmJobProcessing(job.id);
   await prisma.$transaction([
     prisma.aiFilmEpisode.update({ where: { id: job.episode.id }, data: { status: queued.queuedCount > 0 ? "IN_PRODUCTION" : "FAILED" } }),
