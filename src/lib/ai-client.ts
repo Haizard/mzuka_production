@@ -205,7 +205,7 @@ export async function generatePlannerTextWithFallback(
   } catch (primaryError) {
     const fallbackKey = process.env.OPENAI_API_KEY?.trim();
     if (!fallbackKey || /^replace[-_]?me$/i.test(fallbackKey)) throw primaryError;
-    const client = new OpenAI({ apiKey: fallbackKey });
+    const client = new OpenAI({ apiKey: fallbackKey, timeout: 120_000, maxRetries: 1 });
     const response = await client.chat.completions.create({
       model: process.env.OPENAI_PLANNER_MODEL_ID?.trim() || "gpt-4o-mini",
       messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userPrompt }],

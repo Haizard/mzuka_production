@@ -908,7 +908,7 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     }
     console.warn(`[ai-film] Recovered stale ${stale.task} job ${stale.id} as ${exhausted ? "failed" : "queued"}.`);
   }
-  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["STORY_BIBLE", "EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true } });
+  const candidate = await prisma.aiFilmProductionJob.findFirst({ where: { status: "QUEUED", task: { in: ["STORY_BIBLE", "EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } }, orderBy: [{ priority: "desc" }, { createdAt: "asc" }], select: { id: true, task: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true } });
   if (!candidate) return false;
   if (candidate.attempts >= candidate.maxAttempts) {
     await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "FAILED", error: "This job reached its retry limit before it could be processed.", finishedAt: new Date() } });
@@ -919,7 +919,7 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
   }
   const claim = await prisma.aiFilmProductionJob.updateMany({ where: { id: candidate.id, status: "QUEUED" }, data: { status: "PROCESSING", startedAt: new Date(), attempts: { increment: 1 }, error: null } });
   if (claim.count !== 1) return false;
-  console.info(`[ai-film] Claimed production job ${candidate.id}.`);
+  console.info(`[ai-film] Claimed production job ${candidate.id} (${candidate.task}, attempt ${candidate.attempts + 1}/${candidate.maxAttempts}).`);
   workerActivity = `processing AI-film job ${candidate.id}`;
   try {
     await processClaimedAiFilmProductionJob(candidate.id);

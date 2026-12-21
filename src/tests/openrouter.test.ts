@@ -11,6 +11,39 @@ describe("OpenRouter adapters", () => {
     expect(calls).toBe(1);
   });
 
+  it("times out a hung text model and falls through to the next model", async () => {
+    const envNames = ["OPENROUTER_TEXT_REQUEST_TIMEOUT_MS", "OPENROUTER_TEXT_TOTAL_TIMEOUT_MS", "OPENROUTER_TEXT_MODEL_ID", "OPENROUTER_FREE_FIRST"] as const;
+    const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+    process.env.OPENROUTER_API_KEY = "test-key";
+    process.env.OPENROUTER_TEXT_REQUEST_TIMEOUT_MS = "25";
+    process.env.OPENROUTER_TEXT_TOTAL_TIMEOUT_MS = "200";
+    process.env.OPENROUTER_TEXT_MODEL_ID = "test/hung-model";
+    process.env.OPENROUTER_FREE_FIRST = "false";
+    const models: string[] = [];
+    const fetcher = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const model = String(JSON.parse(String(init?.body)).model);
+      models.push(model);
+      if (model === "test/hung-model") {
+        return await new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")));
+          if (signal?.aborted) reject(signal.reason ?? new Error("aborted"));
+        });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: "recovered" } }] }), { status: 200 });
+    }) as typeof fetch;
+    try {
+      await expect(generateOpenRouterText("system", "user", { preferPaid: true }, fetcher)).resolves.toBe("recovered");
+      expect(models[0]).toBe("test/hung-model");
+      expect(models.length).toBeGreaterThan(1);
+    } finally {
+      for (const name of envNames) {
+        if (previous[name] === undefined) delete process.env[name];
+        else process.env[name] = previous[name];
+      }
+    }
+  });
+
   it("parses a base64 image result", async () => {
     process.env.OPENROUTER_API_KEY = "test-key";
     const fetcher = async () => new Response(JSON.stringify({ data: [{ b64_json: Buffer.from([1, 2, 3]).toString("base64") }] }), { status: 200 });

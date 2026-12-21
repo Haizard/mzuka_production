@@ -284,7 +284,7 @@ export async function extractAiFilmStoryDocumentAction(formData: FormData) {
       "Do not include markdown fences or commentary.",
     ].join("\n");
     const userPrompt = `STORY DOCUMENT (file: ${file.name}):\n\n${documentText}`;
-    const raw = await generatePlannerTextWithFallback(systemPrompt, userPrompt, { maxTokens: 1200, temperature: 0.2, responseMimeType: "application/json" });
+    const raw = await generatePlannerTextWithFallback(systemPrompt, userPrompt, { maxTokens: 1200, temperature: 0.2, responseMimeType: "application/json", preferPaid: true });
     const extracted = extractAiFilmJson(raw) as Record<string, unknown>;
     const asText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
     const title = asText(extracted.title).slice(0, 160);
