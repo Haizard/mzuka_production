@@ -1,4 +1,4 @@
-﻿-- Add location reference support for AI film image jobs.
+-- Add location reference support for AI film image jobs.
 ALTER TABLE "AiImageJob" ADD COLUMN "locationId" TEXT;
 
 ALTER TABLE "AiImageJob"
