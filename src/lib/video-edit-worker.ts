@@ -120,7 +120,7 @@ import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-
 import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
-import { generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
+import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
@@ -263,8 +263,10 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   await assertAiFilmJobProcessing(job.id);
-  if (job.provider === "OPENROUTER" || job.provider === "RUNWAY" || job.provider === "LUMA") {
-    const generated = job.provider === "OPENROUTER" ? await generateOpenRouterVideo(request) : job.provider === "RUNWAY" ? await generateRunwayVideo(request) : await generateLumaVideo(request);
+  if (job.provider === "OPENROUTER" || job.provider === "RUNWAY" || job.provider === "LUMA" || job.provider === "FAL" || job.provider === "BYTEPLUS" || job.provider === "COMFYUI") {
+    const generated = job.provider === "OPENROUTER"
+      ? await generateOpenRouterVideo(request)
+      : await generateAiFilmProviderVideo(job.provider, request);
     await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider: job.provider } } });
     const outputPath = join(workspace, "ai-film-shot.mp4");
     await writeFile(outputPath, generated.bytes, { flag: "wx" });

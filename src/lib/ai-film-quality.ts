@@ -32,7 +32,7 @@ export function selectAiFilmProvider(task: AiFilmProviderTask, env: Env = proces
   const preferred = env.AI_FILM_PROVIDER?.trim().toUpperCase() as AiFilmProvider | undefined;
   const order = preferred && taskOrder[task].includes(preferred) ? [preferred, ...taskOrder[task].filter((provider) => provider !== preferred)] : taskOrder[task];
   const requestedProvider = order.find((candidate) => configured[candidate]) ?? null;
-  const provider = order.find((candidate) => configured[candidate] && ["OPENROUTER", "GEMINI", "RUNWAY", "LUMA"].includes(candidate)) ?? null;
+  const provider = order.find((candidate) => configured[candidate] && ["OPENROUTER", "GEMINI", "RUNWAY", "LUMA", "FAL", "BYTEPLUS", "COMFYUI"].includes(candidate)) ?? null;
   return {
     configured,
     provider: requestedProvider ?? provider,
