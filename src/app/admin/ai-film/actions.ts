@@ -1036,7 +1036,7 @@ export async function previewAiFilmShotQaAction(shotIdInput: unknown) {
 
 export async function reviewAiFilmShotAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  const parsed = z.object({ shotId: z.string().cuid(), decision: z.enum(["APPROVE", "REJECT"]) }).safeParse(input);
+  const parsed = z.object({ shotId: z.string().cuid(), decision: z.enum(["APPROVE", "REJECT"]), note: z.string().trim().max(2000).optional() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot review decision." };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id } } } },
@@ -1075,7 +1075,8 @@ export async function reviewAiFilmShotAction(input: unknown) {
       return { success: false as const, error: `Shot QA blocked approval: ${blocking.join(" ")}` };
     }
   }
-  await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { status: parsed.data.decision === "APPROVE" ? "APPROVED" : "PLANNED" } });
+  const note = parsed.data.note?.trim() || null;
+  await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { status: parsed.data.decision === "APPROVE" ? "APPROVED" : "PLANNED", ...(note ? { directorNote: note } : {}) } });
   if (parsed.data.decision === "APPROVE") {
     const episode = await prisma.aiFilmEpisode.findUnique({ where: { id: shot.scene.episodeId }, select: { id: true, projectId: true, status: true, scenes: { select: { shots: { select: { status: true, selectedOutputKey: true } } } } } });
     const allShots = episode?.scenes.flatMap((scene) => scene.shots) ?? [];

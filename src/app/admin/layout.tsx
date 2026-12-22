@@ -7,9 +7,7 @@ import {
   Bot, BarChart2, ImageIcon, ClipboardList,
   BookOpen, Users, Scale, Crown, Wrench, RotateCcw, Wallet, LogOut,
   MessageSquare, Video,  CalendarOff, ClipboardCheck, Award, Brain, AlertTriangle,
-  Megaphone,
-  Send,
-  Settings,
+  Megaphone, Send, Settings,
 } from "lucide-react";
 import { requireAdmin } from "@/lib/auth";
 import { ADMIN_NAV_ITEMS } from "@/lib/admin-permissions";
@@ -17,6 +15,7 @@ import { AdminMobileBottomNav } from "@/components/mobile-admin-nav";
 import { logoutAction } from "@/app/(auth)/actions";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { NotificationBell } from "@/components/notification-bell";
+import AdminSidebarClient from "@/app/admin/sidebar-client";
 
 const ALL_NAV: Array<{
   href: string;
@@ -61,16 +60,14 @@ const ALL_NAV: Array<{
 ];
 
 type NavItem = { href: string; label: string; icon: React.ComponentType<{ className?: string }>; roles: readonly string[] | null };
-
 type StaffRoleLike = string | null;
 
 function filterNav(staffRole: StaffRoleLike, isFounder: boolean, isAdmin: boolean): NavItem[] {
   const items: NavItem[] = ALL_NAV.filter((item) => {
     if (isFounder || isAdmin) return true;
     if (staffRole === "ADMIN") return true;
-    // null staffRole = unassigned STAFF — show only universal items
     if (staffRole === null) return item.roles === null;
-    if (item.roles === null) return true; // Academy, Dashboard, Messages, Meetings shown to all
+    if (item.roles === null) return true;
     return item.roles.includes(staffRole);
   }) as NavItem[];
 
@@ -96,12 +93,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const navItems = filterNav(staffRole, isFounder, isAdmin);
 
   return (
-    <div className="system-shell min-h-dvh bg-[var(--background)] text-[var(--foreground)]">
-
-      {/* ── Desktop sidebar ───────────────────────────────────── */}
-      <div className="hidden lg:fixed lg:inset-y-0 lg:flex lg:w-60 lg:flex-col">
+    <AdminSidebarClient
+      sidebar={
         <div className="flex flex-col gap-y-5 bg-[var(--surface)] border-r border-white/10 px-4 py-6 h-full">
-          {/* Brand — company logo */}
           <div className="px-2 pb-4 border-b border-white/10 flex items-center justify-between">
             <img
               src="/brand/company-logo.jpg?v=2"
@@ -126,12 +120,11 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             ))}
           </nav>
 
-          {/* User info + sign out — desktop sidebar bottom */}
           <div className="border-t border-white/10 pt-4 space-y-2">
             <div className="px-3 py-2">
               <p className="text-sm font-medium text-white truncate">{user?.name}</p>
               <p className="text-xs text-zinc-500 capitalize mt-0.5">
-                {(staffRole ?? user?.role)?.toLowerCase().replace(/_/g," ")}
+                {(staffRole ?? user?.role)?.toLowerCase().replace(/_/g, " ")}
               </p>
             </div>
             <form action={logoutAction}>
@@ -139,15 +132,13 @@ export default async function AdminLayout({ children }: { children: React.ReactN
                 type="submit"
                 className="flex w-full items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-zinc-400 hover:text-white hover:bg-red-500/10 hover:border-red-500/20 border border-transparent transition group"
               >
-                <LogOut className="h-4 w-4 group-hover:text-red-400 transition" />
-                Sign out
+                <LogOut className="h-4 w-4 group-hover:text-red-400 transition" /> Sign out
               </button>
             </form>
           </div>
         </div>
-      </div>
-
-      {/* ── Mobile top bar ────────────────────────────────────── */}
+      }
+    >
       <header className="lg:hidden sticky top-0 z-30 flex h-14 items-center justify-between bg-[var(--surface)]/95 backdrop-blur-xl border-b border-white/10 px-4">
         <div className="flex h-14 shrink-0 items-center">
           <img
@@ -174,18 +165,16 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         </div>
       </header>
 
-      {/* ── Main content ──────────────────────────────────────── */}
-      <main className="lg:pl-60">
+      <main>
         <div className="px-4 py-6 sm:px-6 lg:px-8 max-w-7xl mx-auto mobile-content-pad lg:pb-8">
           {children}
         </div>
       </main>
 
-      {/* ── Mobile bottom navigation ──────────────────────────── */}
       <AdminMobileBottomNav
         isFounder={isFounder}
         filteredNavItems={navItems.map((n) => ({ href: n.href, label: n.label }))}
       />
-    </div>
+    </AdminSidebarClient>
   );
 }
