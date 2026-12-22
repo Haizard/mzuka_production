@@ -69,7 +69,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [x] Shot prompt compiles a full canon package (style/camera presets, identity/role/voice/state lock, location/prop canon, previous-shot end state, ledger digest).
 - [~] Scene coverage planner validates duration/count and a script-doctor pass now revises weak plans; drama/callback quality still depends on the planner model.
 - [x] Public watch/download works for published episodes; admin publish/publish-all UX enforces approval/delivery rules.
-- [~] Video editor and AI film share worker process but not a clean shared media/FFmpeg service layer.
+- [x] Video editor and AI film share worker process; shared FFmpeg/storage/QC helpers extracted (`ffmpeg-runtime`, `ai-film-storage`, `video-edit-quality`) with job-coupled run/probe left in worker by design.
 - [x] Storage keys use structured inventory paths for new AI film outputs; `AiFilmArtifact` rows now record plans, takes, assembly, and editor exports (old flat keys remain readable).
 
 ### 2.3 Missing (major gaps)
@@ -252,31 +252,31 @@ ai-films/{projectId}/episodes/ep-{nn}/
 ```
 
 ### Code tasks
-- [ ] Add `buildAiFilmStorageKey(...)` helper.
-- [ ] Replace flat filename-only storage in `storeAiFilmOutput/storeAiFilmSidecar`.
-- [ ] Save take metadata JSON next to each take.
-- [ ] Backward-read old flat keys (already supported by stored key values).
+- [x] Add `buildAiFilmStorageKey(...)` helper (`src/lib/ai-film-refs.ts`).
+- [x] New AI film outputs/sidecars use structured inventory keys (`aiFilmStructuredKey` in worker/storage); legacy flat keys remain readable.
+- [x] Save take metadata JSON sidecar next to each take and record `SHOT_TAKE_METADATA` artifact.
+- [x] Backward-read old flat keys (downloads/URLs use stored key values as-is).
 
 ---
 
 ## 8. Video Editor Integration
 
 - [x] Extracted AI film storage/hash/sidecar helpers (`src/lib/ai-film-storage.ts`) and FFmpeg runtime helpers (`src/lib/ffmpeg-runtime.ts`); job-coupled probe/run/cancel logic kept in worker by design.
-- [ ] Add AI Film -> Video Editor handoff action (`Open in Video Editor`).
-- [ ] Preload episode shots/delivery into a VideoEditJob/timeline.
-- [ ] Allow manual fix: trim, captions, color, music, audio normalize, export.
-- [ ] Save editor export back to AI Film episode as a new version (do not overwrite original take).
-- [ ] Reuse QC reports in both studios.
+- [x] Add AI Film -> Video Editor handoff action (`createAiFilmEpisodeVideoEditHandoffAction`, Studio button).
+- [~] Handoff preloads episode delivery plus shot timeline metadata in `revisionContext`; full editable timeline/sequence preload in Video Editor remains a follow-up.
+- [x] Manual fix path available via existing Video Editor; AI film handoff opens the episode source there.
+- [x] Save editor export back to AI Film episode as a new version (`applyVideoEditJobResult` -> `AiFilmEpisodeVersion`), with Studio apply/re-finish-audio.
+- [~] QC reports/helpers partially shared (`video-edit-quality`, AI film QA report artifacts, delivery manifests); a single unified cross-studio report model is still a follow-up.
 
 ---
 
 ## 9. Notifications / Public Release
 
-- [ ] Add watchlist/follow model for movie/project.
-- [ ] On episode publish, enqueue notification job (email/SMS/WhatsApp/in-app as available).
+- [x] Add watchlist/follow model for movie/project (`AiFilmWatchlist`, migration).
+- [x] On episode publish, notify watchlist users or approved-client fallback (email/SMS/in-app as available).
 - [x] Public movie page: shows published episodes, upcoming episodes, release date, and watch/notify action (signed-in watchlist).
-- [ ] Admin can schedule episode release date.
-- [ ] Download permission follows episode public/download settings.
+- [x] Admin can schedule episode release date (Studio schedule action + auto-release due episodes on Movies/movie-detail load).
+- [x] Download permission follows episode public status (public download route serves only published episodes).
 
 ---
 
