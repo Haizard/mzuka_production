@@ -19,6 +19,7 @@ import { recordAiFilmArtifact, recordAiFilmEpisodeVersion, recordAiFilmQaReport 
 import { downloadAiFilmOutput, hashFileSha256, storeAiFilmOutput, storeAiFilmSidecar, storeDeliverySidecar } from "@/lib/ai-film-storage";
 import { ffmpegExecutable, videoEditFfmpegTimeoutMs } from "@/lib/ffmpeg-runtime";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
+import { formatClassifiedFailure } from "@/lib/job-failure-codes";
 import {
   generatePlannerTextWithFallback,
   generateGeminiVideoText,
@@ -931,7 +932,7 @@ export async function processNextAiImageJob(): Promise<boolean> {
       await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "PROCESSING" }, data: { status: "QUEUED", error: `Temporary Gemini failure. Retrying (${current.attempts}/${current.maxAttempts}): ${message}`.slice(0, 5000), finishedAt: null } });
       console.warn(`[ai-image] Job ${candidate.id} will retry after a temporary Gemini failure (${current.attempts}/${current.maxAttempts}).`);
     } else {
-      await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "PROCESSING" }, data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() } });
+      await prisma.aiImageJob.updateMany({ where: { id: candidate.id, status: "PROCESSING" }, data: { status: "FAILED", error: formatClassifiedFailure(message), finishedAt: new Date() } });
       console.error(`[ai-image] Job ${candidate.id} failed: ${message}`);
     }
   } finally {

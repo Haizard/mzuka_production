@@ -16,7 +16,8 @@
     "video:doctor": "tsx src/lib/video-edit-doctor-cli.ts",
     "video:commands": "tsx src/lib/video-edit-commands-cli.ts",
     "video:mcp": "tsx src/lib/video-edit-mcp-cli.ts",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "video:smoke": "node scripts/video-editor-render-smoke.mjs"
   },
   "dependencies": {
     "@auth/prisma-adapter": "^2.11.2",
