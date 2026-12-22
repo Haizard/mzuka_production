@@ -1153,6 +1153,8 @@ model AiFilmProject {
   sourceScript               String?               @db.Text
   targetRuntimeMinutes       Int                   @default(120)
   episodeTargetMinutes       Int                   @default(10)
+  stylePreset                String                @default("cinematic")
+  cameraGrammarPreset        String                @default("stable-cinematic")
   status                     AiFilmProjectStatus   @default(DEVELOPMENT)
   storyBible                 Json?
   episodeOutline             Json?
@@ -1173,6 +1175,8 @@ model AiFilmProject {
   episodes                   AiFilmEpisode[]
   characters                 AiFilmCharacter[]
   locations                  AiFilmLocation[]
+  props                      AiFilmProp[]
+  artifacts                  AiFilmArtifact[]
   soundtracks                AiFilmSoundtrack[]
   productionJobs             AiFilmProductionJob[]
   comments                   AiFilmComment[]
@@ -1239,6 +1243,8 @@ model AiFilmEpisode {
   comments                 AiFilmComment[]
   voiceRecords             AiFilmVoiceRecord[]
   deliveryPackages         AiFilmDeliveryPackage[]
+  artifacts                AiFilmArtifact[]
+  versions                 AiFilmEpisodeVersion[]
 
   @@unique([projectId, episodeNumber])
   @@index([projectId, status])
@@ -1272,6 +1278,7 @@ model AiFilmCharacter {
   arc               Json?
   continuityState   Json?
   referenceAssetIds Json?
+  lockedReferenceAssetId String?
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -1289,10 +1296,29 @@ model AiFilmLocation {
   visualDescription String        @db.Text
   continuityState   Json?
   referenceAssetIds Json?
+  lockedReferenceAssetId String?
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
   project           AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
   aiImageJobs       AiImageJob[]
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+model AiFilmProp {
+  id                     String        @id @default(cuid())
+  projectId              String
+  name                   String
+  description            String        @db.Text
+  visualDescription      String        @db.Text
+  continuityState        Json?
+  referenceAssetIds      Json?
+  lockedReferenceAssetId String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  project                AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  aiImageJobs            AiImageJob[]
 
   @@unique([projectId, name])
   @@index([projectId])
@@ -1314,6 +1340,7 @@ model AiImageJob {
   filmProjectId        String?
   characterId          String?
   locationId           String?
+  propId               String?
   shotId               String?
   error                String?          @db.Text
   attempts             Int              @default(0)
@@ -1328,6 +1355,7 @@ model AiImageJob {
   filmProject          AiFilmProject?   @relation(fields: [filmProjectId], references: [id], onDelete: Cascade)
   character            AiFilmCharacter? @relation(fields: [characterId], references: [id], onDelete: SetNull)
   location             AiFilmLocation?  @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  prop                 AiFilmProp?      @relation(fields: [propId], references: [id], onDelete: SetNull)
   shot                 AiFilmShot?      @relation(fields: [shotId], references: [id], onDelete: SetNull)
   output               AiImageAsset?    @relation("AiImageJobOutput")
 
@@ -1337,6 +1365,7 @@ model AiImageJob {
   @@unique([createdById, idempotencyKey])
   @@index([filmProjectId, characterId])
   @@index([filmProjectId, locationId])
+  @@index([filmProjectId, propId])
   @@index([filmProjectId, shotId])
 }
 
@@ -1383,6 +1412,7 @@ model AiFilmScene {
   episode               AiFilmEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
   shots                 AiFilmShot[]
   comments              AiFilmComment[]
+  artifacts             AiFilmArtifact[]
 
   @@unique([episodeId, sceneNumber])
   @@index([episodeId])
@@ -1399,6 +1429,7 @@ model AiFilmShot {
   action                        String?               @db.Text
   dialogue                      String?               @db.Text
   characterIds                  Json?
+  propIds                       Json?
   referenceAssetIds             Json?
   continuityIn                  Json?
   continuityOut                 Json?
@@ -1416,9 +1447,51 @@ model AiFilmShot {
   comments                      AiFilmComment[]
   voiceRecords                  AiFilmVoiceRecord[]
   keyframeImageJobs             AiImageJob[]
+  artifacts                     AiFilmArtifact[]
 
   @@unique([sceneId, shotNumber])
   @@index([sceneId, status])
+}
+
+model AiFilmArtifact {
+  id              String                @id @default(cuid())
+  projectId       String
+  episodeId       String?
+  sceneId         String?
+  shotId          String?
+  createdById     String?
+  kind            String
+  label           String
+  storageKey      String?
+  storageProvider MediaStorageProvider?
+  contentType     String?
+  metadata        Json?
+  createdAt       DateTime              @default(now())
+  project         AiFilmProject         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode         AiFilmEpisode?        @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  scene           AiFilmScene?          @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  shot            AiFilmShot?           @relation(fields: [shotId], references: [id], onDelete: Cascade)
+
+  @@index([projectId, createdAt])
+  @@index([episodeId, kind])
+  @@index([shotId, kind])
+}
+
+model AiFilmEpisodeVersion {
+  id                    String                @id @default(cuid())
+  episodeId             String
+  versionNumber         Int
+  source                String                @default("AI_ASSEMBLY")
+  outputKey             String
+  outputStorageProvider MediaStorageProvider
+  note                  String?               @db.Text
+  createdById           String?
+  metadata              Json?
+  createdAt             DateTime              @default(now())
+  episode               AiFilmEpisode         @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+
+  @@unique([episodeId, versionNumber])
+  @@index([episodeId, createdAt])
 }
 
 model AiFilmComment {

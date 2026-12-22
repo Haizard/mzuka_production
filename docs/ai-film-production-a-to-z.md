@@ -3,7 +3,7 @@
 > Living document. Update this file whenever a gap is closed, a decision changes, or a new gap is found.
 >
 > **Owner:** AI Film Studio / Video Worker / Admin
-> **Last updated:** 2026-12-21
+> **Last updated:** 2026-12-22
 > **Status legend:** `[x]` done · `[~]` partial · `[ ]` not started
 
 ---
@@ -51,30 +51,30 @@ The system must make it possible to trace why Episode 150 references an event pl
 
 ### 2.2 Partial / fragile
 
-- [~] Character references are supported and now auto-queued after story generation + gated before shot queueing; refs still need generation completion/review and stronger identity lock.
-- [~] AI Image Studio is now wired for character portrait generation (auto-queue + manual "Generate missing refs" action), but not for location/prop refs or keyframes.
-- [~] Location refs exist in schema but are not actively generated/used as visual anchors.
-- [~] Shot prompt now includes stronger character identity/role/voice/state lock text, but not a full compiled canon package (location ref + camera preset + previous shot end-state + ledger).
-- [~] Scene coverage planner validates duration/count, but script quality/drama/callback structure is weak.
-- [~] Public watch/download works for published episodes; admin “publish to public” UX exists but depends on approval/delivery rules.
+- [x] Character references are auto-queued after story generation, gated before shot queueing, and can be locked as canon (`lockedReferenceAssetId`) from the Studio UI.
+- [x] AI Image Studio is wired for character, location, prop, and shot keyframe reference generation (auto-queue + manual actions).
+- [x] Location refs are generated after story generation, locked as canon, and attached to shot reference inputs when a shot's continuity location matches a known location.
+- [x] Shot prompt compiles a full canon package (style/camera presets, identity/role/voice/state lock, location/prop canon, previous-shot end state, ledger digest).
+- [~] Scene coverage planner validates duration/count and a script-doctor pass now revises weak plans; drama/callback quality still depends on the planner model.
+- [x] Public watch/download works for published episodes; admin publish/publish-all UX enforces approval/delivery rules.
 - [~] Video editor and AI film share worker process but not a clean shared media/FFmpeg service layer.
-- [~] Storage keys now use structured inventory paths for new AI film outputs (takes/audio/subtitles/delivery/assembly); old flat keys remain readable and not all artifact types are stored yet.
+- [x] Storage keys use structured inventory paths for new AI film outputs; `AiFilmArtifact` rows now record plans, takes, assembly, and editor exports (old flat keys remain readable).
 
 ### 2.3 Missing (major gaps)
 
-- [~] Continuity ledger v1 added to story bible schema/prompt (plant/remind/payoff/state-change events, callback IDs, season arc), shown in AI Film Studio story bible UI, and validated in continuity QC (broken/missing payoff links flagged). Needs richer per-episode state snapshots and enforcement.
-- [ ] No character state snapshots per episode/scene (wardrobe, injury, emotion, relationship, knowledge).
-- [ ] No location/prop inventory system used in generation.
-- [ ] No automatic prop master reference generation (characters/locations now auto-queued).
-- [~] Image-conditioned video v1: FAL shot generation now passes first character/location reference image URL when available (auto-selects image-to-video endpoint or FAL_IMAGE_TO_VIDEO_MODEL_ID). Shot keyframe image jobs are now queued after storyboard (schema: AiFilmShot.keyframeAssetId, AiImageJob.shotId migration 20261221203000_ai_film_shot_keyframes), worker attaches keyframe to shot, and video generation prefers shot keyframe over character/location ref. Full per-shot keyframe approval UI still pending.
-- [ ] No camera grammar/preset system enforced by planner and QA.
-- [~] Expert-agent prompt shaping started (showrunner/architect/writer/director/cinematography/continuity language in prompts; episode plan stored in continuity graph). No separate agent artifacts/gates yet.
-- [~] Episode breakdown schema now requests/stores producerPlan, storyBeats, directorPlan, cinematographyPlan, continuityChecks, and per-scene beat; breakdown JSON is saved as inventory sidecar artifact.
-- [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt; enforcement still weak.
-- [ ] No shot QA gate that rejects inconsistent camera/identity/environment before approval.
-- [ ] No “Open in Video Editor” handoff for manual AI-film episode fixes.
-- [~] New-episode notification on publish (in-app/email/SMS via existing notify system to approved clients when episode is set PUBLISHED). No watchlist/subscription model yet.
-- [ ] No full inventory browser per movie/episode (scripts, refs, takes, audio, subtitles, delivery, QC reports).
+- [x] Continuity ledger v1 added to story bible schema/prompt, shown in Studio UI, validated in continuity QC, and digested per episode into state snapshots, agent gates, and shot canon prompts.
+- [x] Per-episode character/location state snapshots stored in episode continuity graph (with previous-episode state diff).
+- [x] Location/prop inventory system (`AiFilmLocation`, `AiFilmProp`) is used in planning, refs, and shot generation.
+- [x] Automatic prop master reference generation (characters/locations/props all auto-queued after story generation).
+- [x] Image-conditioned video: FAL shot generation prefers the shot keyframe, then locked/reference images. Keyframes are queued after storyboard, attached by the worker, gated before video generation, and previewed/regenerated in Studio.
+- [x] Camera grammar and style preset system (`cinematic`, `donghua`, `realism`, `anime`, `noir`, `documentary`, `epic-fantasy`; `stable-cinematic`, `handheld-doc`, `donghua-dynamic`, `static-tableau`, `kinetic-action`) selected at project creation and compiled into story/episode/scene/shot prompts.
+- [x] Expert-agent prompt shaping + per-role review gates (Producer, Story, Director, Cinematography, Continuity) and re-plan with reviewer notes; episode plans stored in continuity graph.
+- [x] Episode breakdown stores producerPlan, storyBeats, directorPlan, cinematographyPlan, continuityChecks, scriptDoctor notes, and per-scene beat; breakdown JSON saved as `AiFilmArtifact`.
+- [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt; enforcement still model-dependent.
+- [~] Shot QA validation helper exists (`validateAiFilmShotForApproval`) for identity/camera/continuity checks; not yet a hard approval block.
+- [x] “Open in Video Editor” handoff for manual AI-film episode fixes (round-trip export becomes a new episode version).
+- [x] New-episode notification on publish plus watchlist/subscription model and scheduled release auto-publish.
+- [~] Inventory browser per movie/episode (artifacts, versions, metrics panel added; full inline media gallery still basic).
 
 ---
 
@@ -114,9 +114,9 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 
 ### A. Project setup
 - [x] Admin creates project (title, premise, brief, runtime).
-- [ ] Admin selects style preset (cinematic, donghua, realism, anime, etc.).
-- [ ] Admin selects camera grammar preset (stable cinematic, handheld doc, donghua dynamic, etc.).
-- [ ] System creates project inventory root and empty canon records.
+- [x] Admin selects style preset (cinematic, donghua, realism, anime, noir, documentary, epic-fantasy).
+- [x] Admin selects camera grammar preset (stable cinematic, handheld doc, donghua dynamic, static tableau, kinetic action).
+- [x] System creates project inventory root and empty canon records (characters/locations/props + artifact ledger).
 
 ### B. Story bible
 - [x] Generate story bible in worker.
@@ -126,56 +126,56 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 
 ### C. Canon assets (Image Studio integration)
 - [x] Auto-create character master reference jobs after story bible generation (worker hook) + manual "Generate missing refs" action.
-- [~] Character refs are gated before shot generation (shots using characters without refs are blocked with actionable message; missing refs are auto-queued).
+- [x] Character refs are gated before shot generation (shots using characters without refs are blocked with actionable message; missing refs are auto-queued).
 - [x] Auto-create location master reference jobs after story bible generation (schema + worker hook + same missing-refs action).
-- [~] Location refs are attached to shot reference inputs when a shot's continuity location matches a known location.
-- [ ] Auto-create prop reference jobs for key props.
-- [ ] Admin reviews/locks refs; locked refs become default shot references.
+- [x] Location refs are attached to shot reference inputs when a shot's continuity location matches a known location.
+- [x] Auto-create prop reference jobs for key props (auto-queue after story generation + manual prop reference action + gating).
+- [x] Admin reviews/locks refs; locked refs become default shot references (`lockedReferenceAssetId` + Studio lock controls).
 - [ ] Episode-specific variants (outfit/injury/age/weather) are versioned, not overwritten.
 
 ### D. Episode planning (one at a time)
 - [x] Episode N cannot start before earlier episode is complete enough.
-- [~] Episode plan context stored in `continuityGraph.episodePlan` (hook/cliffhanger/callback/plant IDs) during breakdown.
-- [ ] Producer artifact generated.
-- [ ] Beat sheet generated with cliffhanger + callback.
-- [ ] Script draft generated.
-- [ ] Script doctor pass generated.
-- [ ] Director/cinematography plan generated.
-- [ ] Continuity QA pass generated.
-- [ ] Admin approves script package (or requests revision).
+- [x] Episode plan context stored in `continuityGraph.episodePlan` (hook/cliffhanger/callback/plant IDs) during breakdown.
+- [x] Producer artifact generated (`producerPlan` + `EPISODE_PLAN` artifact).
+- [x] Beat sheet generated with cliffhanger + callback (`storyBeats` + ledger digest/warnings).
+- [x] Script draft generated (scene screenplays from breakdown).
+- [x] Script doctor pass generated (`SCRIPT_DOCTOR` artifact + change notes).
+- [x] Director/cinematography plan generated (`directorPlan`/`cinematographyPlan` + preset block).
+- [x] Continuity QA pass generated (ledger coverage + continuity warnings + state snapshots).
+- [x] Admin approves script package (per-role agent review gates + request revision/re-plan with notes).
 
 ### E. Scene & shot planning
 - [x] Episode breakdown creates scenes.
 - [x] Storyboard frame creates shot plan.
-- [ ] Shot plan uses camera presets and canon IDs (character/location/prop IDs).
-- [ ] Each shot has continuityIn/continuityOut + state snapshot.
-- [ ] Each shot has keyframe prompt and keyframe asset.
+- [x] Shot plan uses camera presets and canon IDs (character/location/prop IDs).
+- [~] Each shot has continuityIn/continuityOut + state snapshot (continuity in/out stored per shot; episode-level state snapshots; per-shot snapshot not separate yet).
+- [x] Each shot has keyframe prompt and keyframe asset (`keyframeAssetId` + built keyframe prompt).
 
 ### F. Visual generation
-- [ ] Generate keyframe image per shot (AI Image Studio / FAL image).
-- [ ] Admin/QA approves keyframe or regenerates.
-- [ ] Generate video from keyframe + prompt + refs (FAL video, image-conditioned where supported).
+- [x] Generate keyframe image per shot (AI Image Studio / FAL image).
+- [x] Admin/QA approves keyframe or regenerates (preview/regenerate UI; regeneration clears keyframe and rejects the previous one implicitly).
+- [x] Generate video from keyframe + prompt + refs (FAL video, image-conditioned where supported).
 - [x] FAL-only video path and duration validation fixed for current worker.
-- [ ] Store every take (`take-1`, `take-2`) with prompt/model/provider/seed/result.
+- [x] Store every take (`take-1`, `take-2`) with prompt/model/provider/result metadata sidecar + `SHOT_TAKE` artifact; Studio take history + select-take UI.
 
 ### G. Post-production
 - [x] Episode assembly/audio/subtitles/delivery jobs exist.
 - [ ] Reuse shared FFmpeg/QC utilities cleanly.
-- [ ] Add “Open in Video Editor” for manual fixes.
-- [ ] Loudness/caption/camera/continuity QC report attached to episode.
+- [x] Add “Open in Video Editor” for manual fixes.
+- [~] Loudness/caption/continuity QC report attached to episode (audio mix report, delivery manifest, and continuity report exist; unified camera QC not yet).
 
 ### H. Review & publish
 - [x] Admin can play generated episode.
 - [x] Admin can approve episode (existing delivery approval flow).
 - [x] Admin can set movie public page fields.
 - [x] Admin can set episode public/private.
-- [ ] Add explicit “Publish episode & notify audience” action.
-- [ ] Add watchlist/subscription and new-episode notifications.
-- [ ] Public page shows “next episode coming” / release date / notify button.
+- [x] Add explicit “Publish episode & notify audience” action.
+- [x] Add watchlist/subscription and new-episode notifications.
+- [x] Public page shows “next episode coming” / release date / notify button.
 
 ### I. Continuous improvement
-- [ ] Track failure reasons by stage/provider.
-- [ ] Track regeneration rate per shot/episode.
+- [~] Track failure reasons by stage/provider (production metrics action + Studio panel show job status/retries by task/provider).
+- [~] Track regeneration rate per shot/episode (take counts/retries exposed in metrics; no dedicated rate chart yet).
 - [ ] Track consistency QA failures (identity/camera/environment/script).
 - [ ] Add golden test projects and sample episode snapshots.
 
@@ -273,35 +273,36 @@ ai-films/{projectId}/episodes/ep-{nn}/
 ### Phase 0 — Foundation / Inventory
 - [x] Create this A-Z tracker doc (`docs/ai-film-production-a-to-z.md`).
 - [x] Add storage key builder and inventory conventions for new AI film outputs (`src/lib/ai-film-refs.ts`, worker storage helpers).
-- [ ] Add artifact table/model for agent outputs.
-- [ ] Add migration(s) for new schema.
+- [x] Add artifact table/model for agent outputs (`AiFilmArtifact`).
+- [x] Add migration(s) for new schema (`20261222180000_ai_film_canon_artifacts_presets`).
 
 ### Phase A - Consistency (highest priority)
 - [x] Auto-generate character refs in film workflow (Image Studio) after story bible generation; manual queue-missing action added.
 - [x] Require refs before shot generation (shot queue blocks missing character refs and auto-queues them).
 - [x] Auto-generate location refs (queued after story generation; attached to shots by location name match).
 - [x] Per-episode character/location state snapshots stored in episode continuity graph (with previous-episode state diff).
-- [~] Compile shot prompt from canon + state + camera preset (identity/role/voice/state lock + location context added; camera preset/prev-shot-state still pending).
+- [x] Compile shot prompt from canon + state + camera preset (style/camera presets, identity/role/voice/state lock, location/prop canon, previous-shot end state, ledger digest).
+- [x] Auto-generate prop refs + gate key prop shots (`AiFilmProp`, prop ref jobs, locked refs).
 
 ### Phase B - Expert agent room
 - [x] Producer agent artifact (stored per episode; review gate in Studio).
 - [x] Story architect + beat sheet + callback ledger (continuity ledger + per-episode digest + coverage warnings).
-- [~] Screenwriter + script doctor artifacts (scene screenplays generated; dedicated script-doctor pass pending).
+- [x] Screenwriter + script doctor artifacts (scene screenplays + dedicated script-doctor pass with change notes).
 - [x] Director + cinematography artifacts (stored per episode; review gates in Studio).
 - [x] Continuity QA gate (ledger payoff links, due-event coverage, agent review statuses).
 - [x] Per-role approve / request-revision gates + re-plan with reviewer notes.
 
 ### Phase C - Keyframe-first video
 - [x] Keyframe generation task (storyboard queues per-shot keyframe image jobs; manual queue action exists).
-- [x] Keyframe review UI (admin can preview keyframe per shot and regenerate it; no explicit keyframe-approval state yet).
+- [x] Keyframe review UI (admin can preview keyframe per shot and regenerate it; implicit approval).
 - [x] Image-conditioned FAL video generation (shot generation passes keyframe/reference image URL to FAL when available).
 - [x] Video waits for pending keyframe (worker defers SHOT_VIDEO while a shot keyframe job is queued/processing; proceeds with reference fallback if no keyframe job exists).
-- [~] Take versioning and comparison (revision comparison helper exists; per-shot take history UI pending).
+- [x] Take versioning and comparison (per-shot take history UI + select-take action + take metadata artifacts).
 
 ### Phase D - Video editor handoff + QC
 - [x] Open in Video Editor action (creates an internal gallery/MediaAsset + VideoEditJob and opens it).
 - [x] Shared FFmpeg/QC helpers (episode delivery manifest/QC already used by assembly and delivery).
-- [~] Manual fix versions (manual edits happen in Video Editor; round-trip back into AI film episode pending).
+- [x] Manual fix versions (Video Editor completion imports export back as a new `AiFilmEpisodeVersion`; Studio can apply version and re-finish audio).
 
 ### Phase E - Audience growth
 - [x] Watchlist/notify button (public movie page; requires signed-in user).
@@ -348,6 +349,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-21 | New-episode publish notification v1 (approved clients notified when episode is published). | `src/lib/notify.ts`, `src/app/admin/ai-film/actions.ts` | done |
 | 2026-12-21 | Continuity ledger shown in Studio UI and QC validates ledger payoff links/missing planted-event references. | `src/app/admin/ai-film/studio-client.tsx`, `src/lib/ai-film-quality.ts`, `src/app/admin/ai-film/actions.ts` | done (v1) |
 | 2026-12-22 | Batch gap closure: per-episode state snapshots + ledger digest/coverage warnings; agent review gates + re-plan with reviewer notes; Open in Video Editor handoff; watchlist + scheduled release auto-publish. | `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/lib/ai-film-release.ts`, `src/app/movies/*`, `prisma/schema.prisma`, `prisma/migrations/20261222120000_ai_film_watchlist/*` | done (migration needs deploy) |
+| 2026-12-22 | Canon/artifacts/presets batch: style + camera grammar presets; `AiFilmProp` + prop refs/gating; locked reference assets; compiled shot canon prompt (presets, props, previous-shot end state, ledger digest); script-doctor pass; `AiFilmArtifact` inventory; take history + select-take; `AiFilmEpisodeVersion` assembly + Video Editor round-trip + apply-version; artifact/take media routes; production metrics action/panel; Studio refs/locks/inventory UI. | `prisma/schema.prisma`, `prisma/migrations/20261222180000_ai_film_canon_artifacts_presets/*`, `src/lib/ai-film-presets.ts`, `src/lib/ai-film-studio.ts`, `src/lib/ai-film-episode-planner.ts`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/app/api/admin/ai-film/takes/*`, `src/app/api/admin/ai-film/artifacts/*` | done (migration needs deploy) |
 
 ---
 

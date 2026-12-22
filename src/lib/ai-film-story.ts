@@ -8,7 +8,7 @@ import {
   extractAiFilmJson,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
-import { queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs } from "@/lib/ai-film-refs";
+import { queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs } from "@/lib/ai-film-refs";
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
   const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
@@ -30,6 +30,8 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     creativeBrief: `${project.creativeBrief}${project.sourceScript ? `\n\nSource script or treatment:\n${project.sourceScript}` : ""}`.slice(0, 24000),
     targetRuntimeMinutes: project.targetRuntimeMinutes,
     episodeTargetMinutes: project.episodeTargetMinutes,
+    stylePreset: project.stylePreset,
+    cameraGrammarPreset: project.cameraGrammarPreset,
   });
 
   let raw: string;
@@ -69,9 +71,16 @@ export async function generateAiFilmStoryForProject(projectId: string) {
 
   const validCharacterNames = new Set(story.characters.map((character) => character.name));
   const validLocationNames = new Set(story.locations.map((location) => location.name));
+  const validPropNames = new Set((story.props ?? []).map((prop) => prop.name));
   if (story.episodes.some((episode) => episode.characterNames.some((name) => !validCharacterNames.has(name)) || episode.locationNames.some((name) => !validLocationNames.has(name)))) {
     throw new Error("The episode outline references a character or location that is missing from the story bible. Retry the story plan.");
   }
+  for (const prop of story.props ?? []) {
+    for (const owner of prop.continuityState?.ownerCharacterNames ?? []) {
+      if (!validCharacterNames.has(owner)) throw new Error(`Prop "${prop.name}" references owner "${owner}" who is missing from the story bible. Retry the story plan.`);
+    }
+  }
+  void validPropNames;
 
   await prisma.$transaction(async (tx) => {
     const generatedSlug = `${project.title}-${project.id.slice(-6)}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 110) || `film-${project.id.slice(-8)}`;
@@ -121,6 +130,14 @@ export async function generateAiFilmStoryForProject(projectId: string) {
       visualDescription: location.visualDescription,
       continuityState: location.continuityState,
     })) });
+    await tx.aiFilmProp.deleteMany({ where: { projectId: project.id } });
+    if ((story.props ?? []).length) await tx.aiFilmProp.createMany({ data: (story.props ?? []).map((prop) => ({
+      projectId: project.id,
+      name: prop.name,
+      description: prop.description,
+      visualDescription: prop.visualDescription,
+      continuityState: prop.continuityState,
+    })) });
   });
 
   return { logline: story.logline, episodeCount: story.episodes.length };
@@ -136,6 +153,7 @@ export async function processAiFilmStoryJob(jobId: string) {
 
   let characterRefs = { queued: 0, missing: 0 };
   let locationRefs = { queued: 0, missing: 0 };
+  let propRefs = { queued: 0, missing: 0 };
   try {
     characterRefs = await queueMissingAiFilmCharacterReferenceJobs({
       projectId: job.projectId,
@@ -158,10 +176,21 @@ export async function processAiFilmStoryJob(jobId: string) {
   } catch (error) {
     console.warn("[ai-film] Story bible saved, but location reference auto-queue failed:", error);
   }
+  try {
+    propRefs = await queueMissingAiFilmPropReferenceJobs({
+      projectId: job.projectId,
+      createdById: job.createdById,
+    });
+    if (propRefs.queued > 0) {
+      console.info(`[ai-film] Queued ${propRefs.queued} prop reference image job(s) for project ${job.projectId}.`);
+    }
+  } catch (error) {
+    console.warn("[ai-film] Story bible saved, but prop reference auto-queue failed:", error);
+  }
 
   await prisma.aiFilmProductionJob.updateMany({
     where: { id: job.id, status: "PROCESSING" },
-    data: { status: "COMPLETED", result: { ...result, characterRefsQueued: characterRefs.queued, characterRefsMissing: characterRefs.missing, locationRefsQueued: locationRefs.queued, locationRefsMissing: locationRefs.missing }, error: null, finishedAt: new Date() },
+    data: { status: "COMPLETED", result: { ...result, characterRefsQueued: characterRefs.queued, characterRefsMissing: characterRefs.missing, locationRefsQueued: locationRefs.queued, locationRefsMissing: locationRefs.missing, propRefsQueued: propRefs.queued, propRefsMissing: propRefs.missing }, error: null, finishedAt: new Date() },
   });
   console.info(`[ai-film] Story agent completed ${job.id}: ${result.episodeCount} episodes.`);
 }

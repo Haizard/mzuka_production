@@ -138,6 +138,7 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
   targetRuntimeSeconds: number;
   characterNames: string[];
   locationNames: string[];
+  propNames?: string[];
   continuityIn: string;
   continuityOut: string;
 }) {
@@ -147,6 +148,7 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
   const targetSeconds = Math.max(3, Math.round(input.targetRuntimeSeconds));
   const fallbackDuration = Math.max(3, Math.min(15, Math.round(targetSeconds / Math.max(1, unwrapped.shots.length))));
   const fallbackLocation = input.locationNames[0] ?? "Primary story location";
+  const availablePropNames = input.propNames ?? [];
   const normalized = unwrapped.shots.map((value, index) => {
     const shot = isRecord(value) ? value : {};
     const shotType = textValue(shot.shotType ?? shot.shot_type ?? shot.type, "Cinematic coverage", 3, 80);
@@ -157,6 +159,8 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
     const characterNames = [...new Set(requestedCharacters.map((name) => canonicalName(name, input.characterNames)).filter((name): name is string => Boolean(name)))].slice(0, 8);
     const requestedLocation = typeof (shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) : "";
     const locationName = canonicalName(requestedLocation, input.locationNames) ?? fallbackLocation;
+    const requestedProps = stringArrayValue(shot.propNames ?? shot.prop_names ?? shot.props ?? shot.keyProps ?? shot.key_props);
+    const propNames = [...new Set(requestedProps.map((name) => canonicalName(name, availablePropNames)).filter((name): name is string => Boolean(name)))].slice(0, 8);
     const duration = Math.min(15, Math.max(3, Math.round(numberValue(shot.durationSeconds ?? shot.duration_seconds ?? shot.duration ?? shot.length) ?? fallbackDuration)));
     const dialogue = typeof (shot.dialogue ?? shot.line) === "string" ? String(shot.dialogue ?? shot.line).trim().slice(0, 600) : "";
     return {
@@ -168,6 +172,7 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
       ...(dialogue ? { dialogue } : {}),
       characterNames,
       locationName,
+      propNames,
       continuityIn: textValue(shot.continuityIn ?? shot.continuity_in ?? shot.startContinuity ?? shot.start_continuity, input.continuityIn, 3, 400),
       continuityOut: textValue(shot.continuityOut ?? shot.continuity_out ?? shot.endContinuity ?? shot.end_continuity, input.continuityOut, 3, 400),
     };
@@ -201,6 +206,8 @@ export async function generateAiFilmEpisodeBreakdown(input: {
   episode: AiFilmStoryBible["episodes"][number];
   targetRuntimeSeconds: number;
   revisionNote?: string;
+  stylePreset?: string | null;
+  cameraGrammarPreset?: string | null;
 }) {
   const prompt = buildAiFilmEpisodePrompt(input);
   const raw = await generatePlannerTextWithFallback(
@@ -226,13 +233,65 @@ export async function generateAiFilmEpisodeBreakdown(input: {
   return { breakdown, sceneTotals };
 }
 
+/**
+ * Dedicated script-doctor pass: critiques and revises the episode scene plan for logic,
+ * motivation, pacing, repetition, dialogue clarity, continuity, and ledger callbacks.
+ * Falls back to the original breakdown when the doctor response cannot be validated.
+ */
+export async function runAiFilmScriptDoctor(input: {
+  title: string;
+  storyBible: AiFilmStoryBible;
+  episode: AiFilmStoryBible["episodes"][number];
+  breakdown: z.infer<typeof AiFilmEpisodeBreakdownSchema>;
+  targetRuntimeSeconds: number;
+  stylePreset?: string | null;
+  cameraGrammarPreset?: string | null;
+}) {
+  const prompt = [
+    "You are a senior script doctor and story editor. Review and revise this episode scene plan before it goes into shot production.",
+    "Return ONLY valid JSON with this exact shape: {\"changeNotes\":[\"short note\"],\"breakdown\":{...the same breakdown contract...}}",
+    "The breakdown contract is: {\"producerPlan\":{\"episodeObjective\":\"string\",\"audiencePromise\":\"string\",\"hook\":\"string\",\"cliffhanger\":\"string\"},\"storyBeats\":[{\"beatNumber\":1,\"title\":\"string\",\"purpose\":\"string\",\"callbackEventIds\":[\"evt-1\"]}],\"directorPlan\":{\"visualTone\":\"string\",\"performanceNotes\":[\"string\"]},\"cinematographyPlan\":{\"cameraStyle\":\"string\",\"lightingStyle\":\"string\",\"lensAndMovementRules\":[\"string\"]},\"continuityChecks\":[\"string\"],\"scenes\":[{\"sceneNumber\":1,\"heading\":\"string\",\"summary\":\"string\",\"beat\":\"string\",\"screenplay\":\"string\",\"targetDurationSeconds\":60,\"continuityIn\":\"string\",\"continuityOut\":\"string\"}]}",
+    "Fix: weak or vague dialogue, unmotivated character choices, logic gaps, repeated beats, unclear scene purpose, continuity breaks, missing callbacks/payoffs, and flat pacing. Keep 4-12 scenes, sequential scene numbers, and durations summing within 15% of the target runtime.",
+    "Every scene needs a real screenplay block with action and short character dialogue lines, a clear dramatic turn, and concrete continuityIn/continuityOut snapshots.",
+    `Title: ${input.title}`,
+    `Target runtime seconds: ${input.targetRuntimeSeconds}`,
+    `Episode outline: ${JSON.stringify(input.episode).slice(0, 4000)}`,
+    `Story bible (trimmed): ${JSON.stringify({ characters: input.storyBible.characters.map((c) => ({ name: c.name, role: c.role, visualDescription: c.visualDescription })), locations: input.storyBible.locations.map((l) => ({ name: l.name, visualDescription: l.visualDescription })), props: (input.storyBible.props ?? []).map((p) => ({ name: p.name, visualDescription: p.visualDescription })), continuityLedger: input.storyBible.continuityLedger })}`,
+    `Current breakdown: ${JSON.stringify(input.breakdown)}`,
+  ].join("\n\n");
+
+  const raw = await generatePlannerTextWithFallback(
+    "You are a script doctor. Return only strict JSON matching the requested contract. Preserve canonical character, location, and prop names exactly.",
+    prompt,
+    { maxTokens: 10_000, temperature: 0.25, responseMimeType: "application/json", preferPaid: true },
+  );
+
+  try {
+    const parsed = extractAiFilmJson(raw);
+    const record = isRecord(parsed) ? parsed : {};
+    const candidate = record.breakdown ?? record.plan ?? parsed;
+    const breakdown = AiFilmEpisodeBreakdownSchema.parse(normalizeAiFilmEpisodeBreakdownCandidate(candidate, input.targetRuntimeSeconds));
+    if (breakdown.scenes.some((scene, index) => scene.sceneNumber !== index + 1)) throw new Error("Scene numbers are not sequential.");
+    const total = breakdown.scenes.reduce((sum, scene) => sum + scene.targetDurationSeconds, 0);
+    if (Math.abs(total - input.targetRuntimeSeconds) > input.targetRuntimeSeconds * 0.15) throw new Error("Scene durations drifted outside tolerance.");
+    const changeNotes = stringArrayValue(record.changeNotes ?? record.change_notes ?? record.notes ?? record.summary).slice(0, 12);
+    return { breakdown, changeNotes, applied: true as const };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[ai-film] Script doctor pass was invalid; keeping original episode plan. ${message}`);
+    return { breakdown: input.breakdown, changeNotes: [] as string[], applied: false as const };
+  }
+}
+
 export async function generateAiFilmSceneCoverage(input: {
   title: string;
   storyBible: AiFilmStoryBible;
   episode: AiFilmStoryBible["episodes"][number];
   scene: { heading: string; summary: string; screenplay: string; continuityIn: unknown; continuityOut: unknown; targetRuntimeSeconds: number };
+  stylePreset?: string | null;
+  cameraGrammarPreset?: string | null;
 }) {
-  const prompt = buildAiFilmSceneShotPrompt({ title: input.title, storyBible: input.storyBible, episode: input.episode, scene: input.scene, targetRuntimeSeconds: input.scene.targetRuntimeSeconds });
+  const prompt = buildAiFilmSceneShotPrompt({ title: input.title, storyBible: input.storyBible, episode: input.episode, scene: input.scene, targetRuntimeSeconds: input.scene.targetRuntimeSeconds, stylePreset: input.stylePreset, cameraGrammarPreset: input.cameraGrammarPreset });
   const raw = await generatePlannerTextWithFallback(
     "You are a cinematographer and script supervisor designing cuttable, production-ready shot coverage. Follow the schema exactly.",
     prompt,
@@ -242,24 +301,27 @@ export async function generateAiFilmSceneCoverage(input: {
   const continuityOut = typeof input.scene.continuityOut === "string" ? input.scene.continuityOut : JSON.stringify(input.scene.continuityOut ?? "Carry continuity into the next scene");
   const storyCharacterNames = input.storyBible.characters.map((character) => character.name);
   const storyLocationNames = input.storyBible.locations.map((location) => location.name);
+  const storyPropNames = (input.storyBible.props ?? []).map((prop) => prop.name);
   const episodeCharacterNames = input.episode.characterNames.length > 0 ? input.episode.characterNames.filter((name) => storyCharacterNames.includes(name)) : storyCharacterNames;
   const episodeLocationNames = input.episode.locationNames.length > 0 ? input.episode.locationNames.filter((name) => storyLocationNames.includes(name)) : storyLocationNames;
   const shotNormalizationInput = {
     targetRuntimeSeconds: input.scene.targetRuntimeSeconds,
     characterNames: episodeCharacterNames,
     locationNames: episodeLocationNames,
+    propNames: storyPropNames,
     continuityIn,
     continuityOut,
   };
   const allowedCharacterNames = new Set(episodeCharacterNames);
   const allowedLocationNames = new Set(episodeLocationNames);
+  const allowedPropNames = new Set(storyPropNames);
   if (allowedLocationNames.size === 0) allowedLocationNames.add("Primary story location");
   const parseCoverage = (rawResponse: string) => {
     const parsed = AiFilmSceneShotListSchema.parse(normalizeAiFilmSceneShots(extractAiFilmJson(rawResponse), shotNormalizationInput));
     const total = parsed.shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
     if (Math.abs(total - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
     if (parsed.shots.some((shot, index) => shot.shotNumber !== index + 1)) throw new Error("Shot numbers must be sequential from 1 within each scene.");
-    if (parsed.shots.some((shot) => shot.characterNames.some((name) => !allowedCharacterNames.has(name)) || !allowedLocationNames.has(shot.locationName))) throw new Error("A shot refers to a character or location outside this episode's approved story bible.");
+    if (parsed.shots.some((shot) => shot.characterNames.some((name) => !allowedCharacterNames.has(name)) || !allowedLocationNames.has(shot.locationName) || (shot.propNames ?? []).some((name) => !allowedPropNames.has(name)))) throw new Error("A shot refers to a character, location, or prop outside this episode's approved story bible.");
     return { coverage: parsed, shotTotalSeconds: total };
   };
   let result: ReturnType<typeof parseCoverage>;
@@ -271,7 +333,7 @@ export async function generateAiFilmSceneCoverage(input: {
     const minShots = Math.max(1, Math.ceil(input.scene.targetRuntimeSeconds / 15));
     const maxShots = Math.min(20, Math.max(minShots, Math.floor(input.scene.targetRuntimeSeconds / 3)));
     const repaired = await generatePlannerTextWithFallback(
-      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings.",
+      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, propNames, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings. propNames must contain only exact prop names from the story bible or an empty array.",
       `${prompt}\n\nYour previous response was invalid: ${message}\nUse between ${minShots} and ${maxShots} shots, each 3-15 seconds, whose durations sum to approximately ${input.scene.targetRuntimeSeconds} seconds.\nConvert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
       { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
     );
