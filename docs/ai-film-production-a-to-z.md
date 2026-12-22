@@ -74,7 +74,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [x] Shot QA approval gate blocks `reviewAiFilmShotAction` on high-severity issues (identity/camera/continuity/script/duration/keyframe/refs), with QA report artifacts.
 - [x] “Open in Video Editor” handoff for manual AI-film episode fixes (round-trip export becomes a new episode version).
 - [x] New-episode notification on publish plus watchlist/subscription model and scheduled release auto-publish.
-- [~] Inventory browser per movie/episode (artifacts, versions, metrics panel, artifact open links, QA preview action added; full inline media gallery still basic).
+- [x] Inventory browser per movie/episode (artifacts, versions, metrics panel, QA preview action, inline image/video previews, take history/select).
 
 ---
 
@@ -131,7 +131,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [x] Location refs are attached to shot reference inputs when a shot's continuity location matches a known location.
 - [x] Auto-create prop reference jobs for key props (auto-queue after story generation + manual prop reference action + gating).
 - [x] Admin reviews/locks refs; locked refs become default shot references (`lockedReferenceAssetId` + Studio lock controls).
-- [~] Episode-specific variants supported via episodeVariants JSON on characters/locations/props (resolved into shot state/canon by episode number); Studio editing UI for variants still minimal.
+- [x] Episode-specific variants supported via `episodeVariants` JSON on characters/locations/props (resolved into shot state/canon by episode number) with Studio save/clear action and continuity-panel editor.
 
 ### D. Episode planning (one at a time)
 - [x] Episode N cannot start before earlier episode is complete enough.
@@ -177,7 +177,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [~] Track failure reasons by stage/provider (production metrics action + Studio panel show job status/retries by task/provider).
 - [~] Track regeneration rate per shot/episode (take counts/retries exposed in metrics; no dedicated rate chart yet).
 - [x] Track consistency QA failures (identity/camera/environment/script) via `AiFilmArtifact` QA_REPORT + metrics aggregation.
-- [x] Add golden test script for pure canon/ledger/snapshot/QA logic (`scripts/ai-film-golden-check.ts`, `pnpm ai-film:golden`; runtime blocked on this Windows env by esbuild mismatch, types pass).
+- [~] Add golden test script for pure canon/ledger/snapshot/QA logic (`scripts/ai-film-golden-check.ts`, `pnpm ai-film:golden`; runtime blocked on this Windows env by esbuild mismatch, types pass). Full golden project/snapshot fixtures still pending.
 
 ---
 
@@ -262,7 +262,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 
 - [ ] Add watchlist/follow model for movie/project.
 - [ ] On episode publish, enqueue notification job (email/SMS/WhatsApp/in-app as available).
-- [ ] Public movie page: show published episodes, upcoming episodes, release date, “Notify me”.
+- [x] Public movie page: shows published episodes, upcoming episodes, release date, and watch/notify action (signed-in watchlist).
 - [ ] Admin can schedule episode release date.
 - [ ] Download permission follows episode public/download settings.
 
