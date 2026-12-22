@@ -1751,6 +1751,8 @@ export const VideoEditPlanSchema = z.object({
   normalizeLoudness: z.boolean().optional(),
   /** Output channel layout for the final audio mix. */
   audioOutputLayout: z.enum(["mono", "stereo", "5.1"]).optional(),
+  /** Stereo width/spatial spread (1 = normal, 0 = mono image, 2 = wide). */
+  audioSpatialWidth: z.number().finite().min(0).max(2).optional(),
   /** Gap 10: platform export preset applied to this render. */
   exportPresetId: z.enum([
     "youtube_1080p",
@@ -3345,6 +3347,10 @@ export function buildFfmpegArgs(
     if (Math.abs(masterVolume - 1) > 1e-6) masterFilters.push(`volume=${masterVolume.toFixed(3)}`);
     const loudnessTarget = resolveLoudnessTarget(plan);
     if (loudnessTarget) masterFilters.push(buildLoudnormFilter(loudnessTarget));
+    const spatialWidth = plan.audioSpatialWidth;
+    if (audioOutputLayout === "stereo" && typeof spatialWidth === "number" && Math.abs(spatialWidth - 1) > 1e-6) {
+      masterFilters.push(`extrastereo=m=${Math.max(0, Math.min(2, spatialWidth)).toFixed(3)}`);
+    }
     if (masterFilters.length > 0) {
       filters.push(`[${outputAudio}]${masterFilters.join(",")}[amaster]`);
       outputAudio = "amaster";
