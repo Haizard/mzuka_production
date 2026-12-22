@@ -9,6 +9,7 @@ import {
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 import { queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs } from "@/lib/ai-film-refs";
+import { validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
   const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
@@ -81,6 +82,20 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     }
   }
   void validPropNames;
+
+  // Keep generated ledger links self-consistent so the story bible can be edited and QA'd cleanly.
+  const ledgerIds = new Set(story.continuityLedger.map((event) => event.id));
+  for (const event of story.continuityLedger) {
+    if (event.paysOffEventId && !ledgerIds.has(event.paysOffEventId)) delete event.paysOffEventId;
+  }
+  for (const episode of story.episodes) {
+    episode.callbackEventIds = episode.callbackEventIds.filter((id) => ledgerIds.has(id));
+    episode.plantsEventIds = episode.plantsEventIds.filter((id) => ledgerIds.has(id));
+  }
+  const storyQa = validateAiFilmStoryBibleReferences(story);
+  if (storyQa.errors.length > 0 || storyQa.warnings.length > 0) {
+    console.warn(`[ai-film] Story bible QA for project ${project.id}: ${storyQa.errors.length} error(s), ${storyQa.warnings.length} warning(s).`, storyQa.errors.slice(0, 3), storyQa.warnings.slice(0, 3));
+  }
 
   await prisma.$transaction(async (tx) => {
     const generatedSlug = `${project.title}-${project.id.slice(-6)}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 110) || `film-${project.id.slice(-8)}`;

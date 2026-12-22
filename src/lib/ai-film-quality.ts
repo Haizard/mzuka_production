@@ -100,6 +100,102 @@ export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
   return { warnings, pass: !warnings.some((warning) => warning.severity === "HIGH") };
 }
 
+export type AiFilmQaCategory = "IDENTITY" | "CAMERA" | "ENVIRONMENT" | "SCRIPT" | "CONTINUITY" | "DURATION" | "LEDGER";
+
+export type AiFilmQaIssue = { severity: "HIGH" | "MEDIUM"; category?: AiFilmQaCategory; message: string };
+
+export type AiFilmStoryBibleLike = {
+  logline?: string;
+  characters?: Array<{ name: string; role?: string; visualDescription?: string; continuityState?: unknown }>;
+  locations?: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  props?: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  episodes?: Array<{ episodeNumber: number; title?: string; hook?: string; cliffhanger?: string; callbackEventIds?: string[]; plantsEventIds?: string[]; characterNames?: string[]; locationNames?: string[] }>;
+  continuityLedger?: unknown;
+};
+
+export function validateAiFilmStoryBibleReferences(story: AiFilmStoryBibleLike) {
+  const errors: string[] = [];
+  const warnings: Array<{ severity: "HIGH" | "MEDIUM"; location: string; message: string; category: AiFilmQaCategory }> = [];
+  const episodes = story.episodes ?? [];
+  const episodeNumbers = new Set(episodes.map((episode) => episode.episodeNumber));
+  const characterNames = new Set((story.characters ?? []).map((character) => character.name));
+  const locationNames = new Set((story.locations ?? []).map((location) => location.name));
+  const events = normalizeAiFilmLedgerEvents(story.continuityLedger);
+  const rawEvents = (() => {
+    const root = story.continuityLedger && typeof story.continuityLedger === "object" && !Array.isArray(story.continuityLedger) ? story.continuityLedger as Record<string, unknown> : null;
+    return Array.isArray(root?.events) ? root!.events as unknown[] : Array.isArray(story.continuityLedger) ? story.continuityLedger as unknown[] : [];
+  })();
+  const seenIds = new Set<string>();
+  for (const raw of rawEvents) {
+    if (!raw || typeof raw !== "object") continue;
+    const event = raw as Record<string, unknown>;
+    const id = typeof event.id === "string" ? event.id : "";
+    const title = typeof event.title === "string" ? event.title : id || "event";
+    const type = typeof event.type === "string" ? event.type : "";
+    const episodeNumber = typeof event.episodeNumber === "number" ? event.episodeNumber : null;
+    if (id && seenIds.has(id)) errors.push(`Continuity ledger event id "${id}" is duplicated.`);
+    if (id) seenIds.add(id);
+    if (type === "PAYOFF" && typeof event.paysOffEventId !== "string") errors.push(`Payoff "${title}" must link to a planted event via paysOffEventId.`);
+    if (typeof event.paysOffEventId === "string" && event.paysOffEventId && !rawEvents.some((candidate) => candidate && typeof candidate === "object" && (candidate as Record<string, unknown>).id === event.paysOffEventId)) {
+      errors.push(`Event "${title}" pays off missing event ${event.paysOffEventId}.`);
+    }
+    if (episodeNumber && episodeNumbers.size > 0 && !episodeNumbers.has(episodeNumber)) warnings.push({ severity: "MEDIUM", location: `Ledger - ${title}`, message: `Event is scheduled for episode ${episodeNumber}, which is outside the episode outline.`, category: "LEDGER" });
+    if (type === "PAYOFF" && typeof event.paysOffEventId === "string" && event.paysOffEventId) {
+      const target = rawEvents.find((candidate) => candidate && typeof candidate === "object" && (candidate as Record<string, unknown>).id === event.paysOffEventId) as Record<string, unknown> | undefined;
+      const targetEpisode = typeof target?.episodeNumber === "number" ? target.episodeNumber : null;
+      if (targetEpisode && episodeNumber && targetEpisode > episodeNumber) warnings.push({ severity: "MEDIUM", location: `Ledger - ${title}`, message: `Payoff is scheduled before its planted event in episode ${targetEpisode}.`, category: "LEDGER" });
+    }
+    const names = Array.isArray(event.characterNames) ? event.characterNames.filter((name): name is string => typeof name === "string") : [];
+    for (const name of names) if (characterNames.size > 0 && !characterNames.has(name)) warnings.push({ severity: "MEDIUM", location: `Ledger - ${title}`, message: `Event references unknown character "${name}".`, category: "LEDGER" });
+    const places = Array.isArray(event.locationNames) ? event.locationNames.filter((name): name is string => typeof name === "string") : [];
+    for (const name of places) if (locationNames.size > 0 && !locationNames.has(name)) warnings.push({ severity: "MEDIUM", location: `Ledger - ${title}`, message: `Event references unknown location "${name}".`, category: "LEDGER" });
+  }
+  for (const episode of episodes) {
+    const location = `Episode ${episode.episodeNumber}`;
+    if (!episode.hook || episode.hook.trim().length < 5) warnings.push({ severity: "MEDIUM", location, message: "Episode has no audience hook.", category: "SCRIPT" });
+    if (!episode.cliffhanger || episode.cliffhanger.trim().length < 5) warnings.push({ severity: "MEDIUM", location, message: "Episode has no cliffhanger.", category: "SCRIPT" });
+    for (const id of episode.callbackEventIds ?? []) if (id && !seenIds.has(id)) errors.push(`Episode ${episode.episodeNumber} callback references missing ledger event ${id}.`);
+    for (const id of episode.plantsEventIds ?? []) if (id && !seenIds.has(id)) errors.push(`Episode ${episode.episodeNumber} plant references missing ledger event ${id}.`);
+    for (const name of episode.characterNames ?? []) if (characterNames.size > 0 && !characterNames.has(name)) errors.push(`Episode ${episode.episodeNumber} references character "${name}" missing from the story bible.`);
+    for (const name of episode.locationNames ?? []) if (locationNames.size > 0 && !locationNames.has(name)) errors.push(`Episode ${episode.episodeNumber} references location "${name}" missing from the story bible.`);
+  }
+  const payoffCount = events.filter((event) => event.type === "PAYOFF").length;
+  const plantCount = events.filter((event) => event.type === "PLANT").length;
+  if (plantCount > 0 && payoffCount === 0) warnings.push({ severity: "MEDIUM", location: "Continuity ledger", message: "The ledger plants events but contains no payoff yet.", category: "LEDGER" });
+  return { errors, warnings, pass: errors.length === 0, stats: { events: events.length, plants: plantCount, payoffs: payoffCount, reminders: events.filter((event) => event.type === "REMIND").length } };
+}
+
+export function buildAiFilmShotStateSnapshot(input: {
+  shot: { shotNumber: number; locationName?: string | null; characterNames: string[]; propNames?: string[]; continuityIn?: unknown; continuityOut?: unknown };
+  characters: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  locations: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  props?: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  episodeNumber?: number;
+}) {
+  const characterByName = new Map(input.characters.map((character) => [character.name, character]));
+  const locationByName = new Map(input.locations.map((location) => [location.name, location]));
+  const propByName = new Map((input.props ?? []).map((prop) => [prop.name, prop]));
+  return {
+    episodeNumber: input.episodeNumber ?? null,
+    shotNumber: input.shot.shotNumber,
+    capturedAt: new Date().toISOString(),
+    continuityIn: input.shot.continuityIn ?? null,
+    continuityOut: input.shot.continuityOut ?? null,
+    characters: input.shot.characterNames.map((name) => {
+      const character = characterByName.get(name);
+      return { name, visualDescription: character?.visualDescription ?? null, continuityState: character?.continuityState ?? null };
+    }),
+    location: input.shot.locationName ? (() => {
+      const location = locationByName.get(input.shot.locationName!);
+      return { name: input.shot.locationName, visualDescription: location?.visualDescription ?? null, continuityState: location?.continuityState ?? null };
+    })() : null,
+    props: (input.shot.propNames ?? []).map((name) => {
+      const prop = propByName.get(name);
+      return { name, visualDescription: prop?.visualDescription ?? null, continuityState: prop?.continuityState ?? null };
+    }),
+  };
+}
+
 export type AiFilmLedgerEvent = {
   id: string;
   type: "PLANT" | "REMIND" | "PAYOFF" | "STATE_CHANGE" | "REVEAL" | "PROMISE";
@@ -264,37 +360,38 @@ export function buildShotContinuityPrompt(input: { basePrompt: string; character
 
 export function validateAiFilmShotForApproval(input: {
   shot: { durationSeconds: number; prompt: string; cameraDirection: string | null; characterIds: unknown; propIds: unknown; continuityIn: unknown; continuityOut: unknown; keyframeAssetId: string | null };
-  characters: Array<{ id: string; name: string; referenceAssetIds: unknown }>;
-  locations: Array<{ id: string; name: string; referenceAssetIds: unknown }>;
-  props: Array<{ id: string; name: string; referenceAssetIds: unknown }>;
+  characters: Array<{ id: string; name: string; referenceAssetIds: unknown; lockedReferenceAssetId?: string | null }>;
+  locations: Array<{ id: string; name: string; referenceAssetIds: unknown; lockedReferenceAssetId?: string | null }>;
+  props: Array<{ id: string; name: string; referenceAssetIds: unknown; lockedReferenceAssetId?: string | null }>;
 }) {
-  const issues: Array<{ severity: "HIGH" | "MEDIUM"; message: string }> = [];
+  const issues: Array<{ severity: "HIGH" | "MEDIUM"; category: AiFilmQaCategory; message: string }> = [];
+  const hasRef = (entity: { referenceAssetIds: unknown; lockedReferenceAssetId?: string | null }) => Boolean(entity.lockedReferenceAssetId) || (Array.isArray(entity.referenceAssetIds) && entity.referenceAssetIds.length > 0);
   const shot = input.shot;
-  if (shot.durationSeconds < 3 || shot.durationSeconds > 15) issues.push({ severity: "HIGH", message: "Shot duration is outside the provider-safe 3-15 second range." });
-  if (!shot.prompt || shot.prompt.trim().length < 20) issues.push({ severity: "HIGH", message: "Shot prompt is too weak to generate a consistent take." });
-  if (!shot.cameraDirection || shot.cameraDirection.trim().length < 3) issues.push({ severity: "HIGH", message: "Shot has no camera direction; camera grammar cannot be verified." });
-  if (!shot.continuityIn || !shot.continuityOut) issues.push({ severity: "HIGH", message: "Shot continuity handoff is incomplete." });
-  if (!shot.keyframeAssetId) issues.push({ severity: "HIGH", message: "Shot has no approved keyframe to anchor identity and environment." });
+  if (shot.durationSeconds < 3 || shot.durationSeconds > 15) issues.push({ severity: "HIGH", category: "DURATION", message: "Shot duration is outside the provider-safe 3-15 second range." });
+  if (!shot.prompt || shot.prompt.trim().length < 20) issues.push({ severity: "HIGH", category: "SCRIPT", message: "Shot prompt is too weak to generate a consistent take." });
+  if (!shot.cameraDirection || shot.cameraDirection.trim().length < 3) issues.push({ severity: "HIGH", category: "CAMERA", message: "Shot has no camera direction; camera grammar cannot be verified." });
+  if (!shot.continuityIn || !shot.continuityOut) issues.push({ severity: "HIGH", category: "CONTINUITY", message: "Shot continuity handoff is incomplete." });
+  if (!shot.keyframeAssetId) issues.push({ severity: "HIGH", category: "IDENTITY", message: "Shot has no approved keyframe to anchor identity and environment." });
   const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
   const charactersById = new Map(input.characters.map((character) => [character.id, character]));
   for (const id of characterIds) {
     const character = charactersById.get(id);
-    if (!character) issues.push({ severity: "HIGH", message: "Shot references a character outside the story bible." });
-    else if (!Array.isArray(character.referenceAssetIds) || character.referenceAssetIds.length === 0) issues.push({ severity: "HIGH", message: `${character.name} has no identity reference image.` });
+    if (!character) issues.push({ severity: "HIGH", category: "IDENTITY", message: "Shot references a character outside the story bible." });
+    else if (!hasRef(character)) issues.push({ severity: "HIGH", category: "IDENTITY", message: `${character.name} has no identity reference image.` });
   }
   const propIds = Array.isArray(shot.propIds) ? shot.propIds.filter((id): id is string => typeof id === "string") : [];
   const propsById = new Map(input.props.map((prop) => [prop.id, prop]));
   for (const id of propIds) {
     const prop = propsById.get(id);
-    if (!prop) issues.push({ severity: "HIGH", message: "Shot references a prop outside the prop inventory." });
-    else if (!Array.isArray(prop.referenceAssetIds) || prop.referenceAssetIds.length === 0) issues.push({ severity: "HIGH", message: `${prop.name} has no prop reference image.` });
+    if (!prop) issues.push({ severity: "HIGH", category: "CONTINUITY", message: "Shot references a prop outside the prop inventory." });
+    else if (!hasRef(prop)) issues.push({ severity: "HIGH", category: "IDENTITY", message: `${prop.name} has no prop reference image.` });
   }
   const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
   const locationName = typeof continuityIn?.locationName === "string" ? continuityIn.locationName : null;
   if (locationName) {
     const location = input.locations.find((entry) => entry.name.toLowerCase() === locationName.toLowerCase());
-    if (!location) issues.push({ severity: "HIGH", message: `Shot location "${locationName}" is missing from the story bible.` });
-    else if (!Array.isArray(location.referenceAssetIds) || location.referenceAssetIds.length === 0) issues.push({ severity: "MEDIUM", message: `Location "${location.name}" has no reference image yet.` });
+    if (!location) issues.push({ severity: "HIGH", category: "ENVIRONMENT", message: `Shot location "${locationName}" is missing from the story bible.` });
+    else if (!hasRef(location)) issues.push({ severity: "MEDIUM", category: "ENVIRONMENT", message: `Location "${location.name}" has no reference image yet.` });
   }
   return { pass: !issues.some((issue) => issue.severity === "HIGH"), issues };
 }

@@ -15,6 +15,7 @@ import { prisma } from "@/lib/db";
 import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { processAiFilmStoryJob } from "@/lib/ai-film-story";
+import { recordAiFilmArtifact, recordAiFilmEpisodeVersion, recordAiFilmQaReport } from "@/lib/ai-film-artifacts";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import {
   generatePlannerTextWithFallback,
@@ -116,7 +117,7 @@ import {
 } from "@/lib/ai-film-postproduction";
 import { AiFilmStoryBibleSchema } from "@/lib/ai-film-studio";
 import { generateAiFilmEpisodeBreakdown, generateAiFilmSceneCoverage, runAiFilmScriptDoctor } from "@/lib/ai-film-episode-planner";
-import { buildAiFilmEpisodeStateSnapshots, compileAiFilmShotCanonPrompt, getAiFilmEpisodeLedgerDigest, validateAiFilmEpisodeLedgerCoverage } from "@/lib/ai-film-quality";
+import { buildAiFilmEpisodeStateSnapshots, buildAiFilmShotStateSnapshot, compileAiFilmShotCanonPrompt, getAiFilmEpisodeLedgerDigest, validateAiFilmEpisodeLedgerCoverage, validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
 import { buildAiFilmShotKeyframePrompt, buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, preferredAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs, queueMissingAiFilmShotKeyframeJobs } from "@/lib/ai-film-refs";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
@@ -276,83 +277,6 @@ async function storeAiFilmSidecar(asset: AiFilmStoredAsset) {
   }
   await uploadFileToS3(key, path, contentType);
   return { provider, key };
-}
-
-async function recordAiFilmArtifact(input: {
-  projectId: string;
-  episodeId?: string | null;
-  sceneId?: string | null;
-  shotId?: string | null;
-  createdById?: string | null;
-  kind: string;
-  label: string;
-  storageKey?: string | null;
-  storageProvider?: "LOCAL" | "R2" | "S3" | null;
-  contentType?: string | null;
-  metadata?: Record<string, unknown>;
-}) {
-  try {
-    await prisma.aiFilmArtifact.create({
-      data: {
-        projectId: input.projectId,
-        episodeId: input.episodeId ?? null,
-        sceneId: input.sceneId ?? null,
-        shotId: input.shotId ?? null,
-        createdById: input.createdById ?? null,
-        kind: input.kind,
-        label: input.label,
-        storageKey: input.storageKey ?? null,
-        storageProvider: input.storageProvider ?? null,
-        contentType: input.contentType ?? null,
-        metadata: (input.metadata ?? {}) as Prisma.InputJsonValue,
-      },
-    });
-  } catch (error) {
-    console.warn(`[ai-film] Could not record ${input.kind} artifact for project ${input.projectId}:`, error);
-  }
-}
-
-async function recordAiFilmEpisodeVersion(input: {
-  episodeId: string;
-  source: "AI_ASSEMBLY" | "VIDEO_EDITOR" | "MANUAL";
-  outputKey: string;
-  outputStorageProvider: "LOCAL" | "R2" | "S3";
-  createdById?: string | null;
-  note?: string | null;
-  metadata?: Record<string, unknown>;
-}) {
-  try {
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const latest = await prisma.aiFilmEpisodeVersion.findFirst({
-        where: { episodeId: input.episodeId },
-        orderBy: { versionNumber: "desc" },
-        select: { versionNumber: true },
-      });
-      const versionNumber = (latest?.versionNumber ?? 0) + 1;
-      try {
-        const version = await prisma.aiFilmEpisodeVersion.create({
-          data: {
-            episodeId: input.episodeId,
-            versionNumber,
-            source: input.source,
-            outputKey: input.outputKey,
-            outputStorageProvider: input.outputStorageProvider,
-            createdById: input.createdById ?? null,
-            note: input.note ?? null,
-            metadata: (input.metadata ?? {}) as Prisma.InputJsonValue,
-          },
-          select: { id: true, versionNumber: true },
-        });
-        return version;
-      } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") continue;
-        throw error;
-      }
-    }
-  } catch (error) {
-    console.warn(`[ai-film] Could not record episode version for ${input.episodeId}:`, error);
-  }
-  return null;
 }
 
 async function processAiFilmShotJob(jobId: string, workspace: string) {
@@ -829,9 +753,51 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
         metadata: { jobId: job.id, ...scriptDoctor },
       });
     }
+    await recordAiFilmQaReport({
+      projectId: job.projectId,
+      episodeId: job.episode!.id,
+      createdById: job.createdById,
+      gate: "EPISODE_BREAKDOWN",
+      pass: ledgerCoverage.pass,
+      issues: ledgerCoverage.warnings,
+      metadata: { jobId: job.id, episodeNumber: job.episode!.episodeNumber, ledgerDue: ledgerDigest.dueEvents.length, ledgerWarnings: ledgerCoverage.warnings.length },
+    });
   } catch (error) {
     console.warn(`[ai-film] Failed to store episode ${job.episode!.episodeNumber} breakdown artifact:`, error);
   }
+}
+
+async function recordAiFilmStoryBibleArtifacts(jobId: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { id: true, projectId: true, createdById: true, project: { select: { storyBible: true } } } });
+  if (!job?.project.storyBible) return;
+  const story = job.project.storyBible as Parameters<typeof validateAiFilmStoryBibleReferences>[0];
+  const qa = validateAiFilmStoryBibleReferences(story);
+  try {
+    const artifactPath = join(tmpdir(), `ai-film-story-bible-${job.projectId}.json`);
+    await writeFile(artifactPath, JSON.stringify(job.project.storyBible, null, 2), "utf8");
+    const sidecar = await storeAiFilmSidecar({ projectId: job.projectId, kind: "project", area: "story", filename: "story-bible.json", path: artifactPath, contentType: "application/json" });
+    await rm(artifactPath, { force: true });
+    await recordAiFilmArtifact({
+      projectId: job.projectId,
+      createdById: job.createdById,
+      kind: "STORY_BIBLE",
+      label: "Approved story bible source",
+      storageKey: sidecar.key,
+      storageProvider: sidecar.provider,
+      contentType: "application/json",
+      metadata: { jobId: job.id, stats: qa.stats, warnings: qa.warnings.length },
+    });
+  } catch (error) {
+    console.warn(`[ai-film] Failed to store story bible artifact for project ${job.projectId}:`, error);
+  }
+  await recordAiFilmQaReport({
+    projectId: job.projectId,
+    createdById: job.createdById,
+    gate: "STORY_BIBLE",
+    pass: qa.pass,
+    issues: [...qa.errors.map((message) => ({ severity: "HIGH", category: "LEDGER", message })), ...qa.warnings],
+    metadata: { jobId: job.id, stats: qa.stats },
+  });
 }
 
 async function processAiFilmStoryboardJob(jobId: string) {
@@ -853,9 +819,16 @@ async function processAiFilmStoryboardJob(jobId: string) {
   ]);
   const idByName = new Map(characterMap.map((character) => [character.name, character.id]));
   const propIdByName = new Map(propMap.map((prop) => [prop.name, prop.id]));
+  const shotSnapshots = coverage.shots.map((shot) => buildAiFilmShotStateSnapshot({
+    shot: { shotNumber: shot.shotNumber, locationName: shot.locationName, characterNames: shot.characterNames, propNames: shot.propNames ?? [], continuityIn: { summary: shot.continuityIn, locationName: shot.locationName }, continuityOut: { summary: shot.continuityOut, locationName: shot.locationName } },
+    characters: story.characters,
+    locations: story.locations,
+    props: story.props ?? [],
+    episodeNumber: job.episode!.episodeNumber,
+  }));
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmShot.deleteMany({ where: { sceneId: scene.id } });
-    await tx.aiFilmShot.createMany({ data: coverage.shots.map((shot) => ({ sceneId: scene.id, shotNumber: shot.shotNumber, durationSeconds: shot.durationSeconds, prompt: shot.prompt, cameraDirection: shot.cameraDirection, action: shot.action, dialogue: shot.dialogue, characterIds: shot.characterNames.map((name) => idByName.get(name)).filter((id): id is string => Boolean(id)), propIds: (shot.propNames ?? []).map((name) => propIdByName.get(name)).filter((id): id is string => Boolean(id)), continuityIn: { summary: shot.continuityIn, locationName: shot.locationName }, continuityOut: { summary: shot.continuityOut, locationName: shot.locationName } })) });
+    await tx.aiFilmShot.createMany({ data: coverage.shots.map((shot, index) => ({ sceneId: scene.id, shotNumber: shot.shotNumber, durationSeconds: shot.durationSeconds, prompt: shot.prompt, cameraDirection: shot.cameraDirection, action: shot.action, dialogue: shot.dialogue, characterIds: shot.characterNames.map((name) => idByName.get(name)).filter((id): id is string => Boolean(id)), propIds: (shot.propNames ?? []).map((name) => propIdByName.get(name)).filter((id): id is string => Boolean(id)), continuityIn: { summary: shot.continuityIn, locationName: shot.locationName }, continuityOut: { summary: shot.continuityOut, locationName: shot.locationName }, stateSnapshot: shotSnapshots[index] as Prisma.InputJsonValue })) });
     await tx.aiFilmScene.update({ where: { id: scene.id }, data: { continuityGraph: { status: "SHOT_PLAN_READY", shotCount: coverage.shots.length, totalSeconds: shotTotalSeconds, targetSeconds: scene.targetDurationSeconds, validatedAt: new Date().toISOString(), stylePreset: job.project.stylePreset, cameraGrammarPreset: job.project.cameraGrammarPreset } } });
   });
   try {
@@ -1281,7 +1254,10 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
   try {
     const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, select: { id: true, task: true } });
     if (!job) throw new Error("Claimed AI film production job no longer exists.");
-    if (job.task === "STORY_BIBLE") await processAiFilmStoryJob(job.id);
+    if (job.task === "STORY_BIBLE") {
+      await processAiFilmStoryJob(job.id);
+      await recordAiFilmStoryBibleArtifacts(job.id);
+    }
     else if (job.task === "EPISODE_BREAKDOWN") await processAiFilmEpisodeBreakdownJob(job.id);
     else if (job.task === "STORYBOARD_FRAME") await processAiFilmStoryboardJob(job.id);
     else if (job.task === "SHOT_VIDEO") await processAiFilmShotJob(job.id, workspace);

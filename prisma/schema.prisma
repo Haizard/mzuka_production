@@ -1433,6 +1433,7 @@ model AiFilmShot {
   referenceAssetIds             Json?
   continuityIn                  Json?
   continuityOut                 Json?
+  stateSnapshot                 Json?
   status                        AiFilmShotStatus      @default(PLANNED)
   selectedOutputKey             String?
   selectedOutputStorageProvider MediaStorageProvider?
