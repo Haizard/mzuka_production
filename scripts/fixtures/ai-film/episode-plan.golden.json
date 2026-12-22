@@ -1,0 +1,23 @@
+{
+  "episodeNumber": 1,
+  "title": "The Locket",
+  "hook": "A stranger recognizes the locket.",
+  "cliffhanger": "The blackout siren starts early.",
+  "callbackEventIds": [],
+  "plantsEventIds": ["evt-locket-plant"],
+  "scenes": [
+    {
+      "sceneNumber": 1,
+      "heading": "Night Market - Rain",
+      "targetDurationSeconds": 45,
+      "shots": [
+        { "shotNumber": 1, "durationSeconds": 8, "cameraDirection": "Wide establishing, slow push in", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": ["Family Locket"] },
+        { "shotNumber": 2, "durationSeconds": 7, "cameraDirection": "Medium tracking shot", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": ["Family Locket"] },
+        { "shotNumber": 3, "durationSeconds": 8, "cameraDirection": "Close-up insert", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": ["Family Locket"] },
+        { "shotNumber": 4, "durationSeconds": 7, "cameraDirection": "Over-shoulder reveal", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": ["Family Locket"] },
+        { "shotNumber": 5, "durationSeconds": 8, "cameraDirection": "Medium close reaction", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": [] },
+        { "shotNumber": 6, "durationSeconds": 7, "cameraDirection": "Wide exit with siren light", "locationName": "Night Market", "characterNames": ["Ari"], "propNames": [] }
+      ]
+    }
+  ]
+}

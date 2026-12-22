@@ -70,7 +70,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [x] Camera grammar and style preset system (`cinematic`, `donghua`, `realism`, `anime`, `noir`, `documentary`, `epic-fantasy`; `stable-cinematic`, `handheld-doc`, `donghua-dynamic`, `static-tableau`, `kinetic-action`) selected at project creation and compiled into story/episode/scene/shot prompts.
 - [x] Expert-agent prompt shaping + per-role review gates (Producer, Story, Director, Cinematography, Continuity) and re-plan with reviewer notes; episode plans stored in continuity graph.
 - [x] Episode breakdown stores producerPlan, storyBeats, directorPlan, cinematographyPlan, continuityChecks, scriptDoctor notes, and per-scene beat; breakdown JSON saved as `AiFilmArtifact`.
-- [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt and validated in story-bible QA; enforcement is still partly model-dependent.
+- [~] Structured hook/cliffhanger/callback requirements added to story schema/prompt, validated in story-bible QA, and deterministically defaulted in story normalization when missing; full dramatic quality is still model-dependent.
 - [x] Shot QA approval gate blocks `reviewAiFilmShotAction` on high-severity issues (identity/camera/continuity/script/duration/keyframe/refs), with QA report artifacts.
 - [x] “Open in Video Editor” handoff for manual AI-film episode fixes (round-trip export becomes a new episode version).
 - [x] New-episode notification on publish plus watchlist/subscription model and scheduled release auto-publish.
@@ -177,7 +177,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [x] Track failure reasons by stage/provider (production metrics action + Studio metrics summary show jobs/retries/failures by task/provider).
 - [x] Track regeneration/take counts per shot/episode in metrics/UI (take counts, retries, QA failures; no chart visualization).
 - [x] Track consistency QA failures (identity/camera/environment/script) via `AiFilmArtifact` QA_REPORT + metrics aggregation.
-- [~] Add golden test script for pure canon/ledger/snapshot/QA logic (`scripts/ai-film-golden-check.ts`, `pnpm ai-film:golden`; runtime blocked on this Windows env by esbuild mismatch, types pass). Full golden project/snapshot fixtures still pending.
+- [x] Golden logic script + runnable fixture checks: `scripts/ai-film-golden-check.ts` (pure TS) and `scripts/ai-film-golden-fixture-check.mjs` with 3-episode bible/plan/shot-state fixtures (`node scripts/ai-film-golden-fixture-check.mjs` passes).
 
 ---
 

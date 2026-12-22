@@ -91,6 +91,11 @@ export async function generateAiFilmStoryForProject(projectId: string) {
   for (const episode of story.episodes) {
     episode.callbackEventIds = episode.callbackEventIds.filter((id) => ledgerIds.has(id));
     episode.plantsEventIds = episode.plantsEventIds.filter((id) => ledgerIds.has(id));
+    if (!episode.hook || episode.hook.trim().length < 5) episode.hook = `Episode ${episode.episodeNumber} opens with a clear dramatic question: ${episode.synopsis.slice(0, 120)}`;
+    if (!episode.cliffhanger || episode.cliffhanger.trim().length < 5) episode.cliffhanger = `Episode ${episode.episodeNumber} ends on an unresolved consequence that forces Episode ${episode.episodeNumber + 1} to respond.`;
+    if (!episode.beginning?.trim()) episode.beginning = `Set the episode goal and stakes: ${episode.synopsis.slice(0, 140)}`;
+    if (!episode.middle?.trim()) episode.middle = `Escalate conflict and force a costly choice.`;
+    if (!episode.ending?.trim()) episode.ending = episode.cliffhanger;
   }
   const storyQa = validateAiFilmStoryBibleReferences(story);
   if (storyQa.errors.length > 0 || storyQa.warnings.length > 0) {

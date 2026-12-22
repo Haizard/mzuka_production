@@ -1,0 +1,28 @@
+{
+  "episodeNumber": 1,
+  "shotNumber": 1,
+  "continuityIn": { "summary": "Ari enters alone, rain-soaked, no proof.", "locationName": "Night Market" },
+  "continuityOut": { "summary": "Ari holds locket, hears warning.", "locationName": "Night Market" },
+  "characters": [
+    {
+      "name": "Ari",
+      "visualDescription": "Lean, short dark hair, scar on left eyebrow, navy jacket.",
+      "continuityState": { "wardrobe": "navy jacket", "injury": "none" },
+      "episodeVariant": { "wardrobe": "navy jacket, wet", "notes": "rain-soaked from opening" }
+    }
+  ],
+  "location": {
+    "name": "Night Market",
+    "visualDescription": "Wet streets, red neon, steam vents.",
+    "continuityState": { "time": "night", "weather": "rain" },
+    "episodeVariant": null
+  },
+  "props": [
+    {
+      "name": "Family Locket",
+      "visualDescription": "Oval brass locket, worn hinge, etched star.",
+      "continuityState": { "condition": "scratched" },
+      "episodeVariant": { "condition": "scratched, newly discovered" }
+    }
+  ]
+}
