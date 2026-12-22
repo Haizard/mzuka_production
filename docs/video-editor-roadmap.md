@@ -1,7 +1,7 @@
 # AI Video Editor: Path to Production Parity
 
 Maps the editor against the features needed to compete with large video tools.
-Status: DONE = implemented and wired, PARTIAL = helper exists, MISSING = not implemented.
+Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exists, MISSING = not implemented.
 
 ## Performance and preview
 - Real-time preview without disk render: PARTIAL (program monitor plays source; filter preview not live)
@@ -11,9 +11,9 @@ Status: DONE = implemented and wired, PARTIAL = helper exists, MISSING = not imp
 ## AI features
 - Auto captions with speaker labels and translation: DONE (transcript, video-caption-translation)
 - Scene and beat detection to auto-cut to music: PARTIAL (video-analysis-tools)
-- Smart reframe for vertical and square outputs: MISSING -> added helper 2026-12-19 (src/lib/video-edit-reframe.ts)
+- Smart reframe for vertical and square outputs: DONE (plan `reframeAnchor` + worker `reframeFillFilter` in `src/lib/video-edit-reframe.ts`)
 - Object removal and background replacement: PARTIAL (video-ai-capabilities)
-- Voice cloning and dubbing: MISSING
+- Voice cloning and dubbing: MISSING (requires provider/product decision + voice rights/consent flow; no fake implementation)
 
 ## Editing depth
 - Multi-track timeline with nested sequences: DONE (video-edit-multitrack)
@@ -25,7 +25,7 @@ Status: DONE = implemented and wired, PARTIAL = helper exists, MISSING = not imp
 ## Audio
 - Loudness normalization to broadcast standards: DONE (loudnorm, loudness-meter)
 - Noise reduction and room tone removal: PARTIAL (denoise in audioChain)
-- Surround and spatial audio: MISSING
+- Surround and spatial audio: MISSING (requires channel-layout plan schema + render/output validation; currently stereo pipeline)
 - Music ducking that follows speech: DONE (duckMusic, duckAmountDb)
 
 ## Color
@@ -37,22 +37,22 @@ Status: DONE = implemented and wired, PARTIAL = helper exists, MISSING = not imp
 - Comments and review links with time-stamped notes: DONE (review-links-panel, video-review)
 - Version history and branching: PARTIAL (checkpoints; no branching)
 - Team roles and permissions: DONE (admin-permissions)
-- Cloud project sync: MISSING
+- Cloud project sync: PARTIAL (manual project plan export/import actions added: `exportVideoEditProjectAction` / `importVideoEditProjectPlanAction`; no realtime multi-device sync)
 
 ## Export and delivery
-- Direct publish to YouTube, TikTok, Instagram, Vimeo: PARTIAL (social-publishing-worker; not wired into editor)
+- Direct publish to YouTube, TikTok, Instagram, Vimeo: PARTIAL (social-publishing-worker exists; not fully wired into editor UI)
 - Batch export with presets: DONE (batchQualities, export-presets-panel)
-- Watch folders and automated pipelines: MISSING
+- Watch folders and automated pipelines: MISSING (requires deployment-specific watcher/queue infra; not safe to fake in app runtime)
 - Burned-in or sidecar captions in many formats: DONE (SRT, VTT, SCC)
 
 ## Reliability and trust
-- Auto-save and crash recovery: PARTIAL (autosave exists; no crash recovery) -> added persistence helper 2026-12-19 (src/lib/video-edit-recovery.ts)
-- Undo history that survives reload: MISSING -> added persistence helper 2026-12-19
+- Auto-save and crash recovery: PARTIAL (autosave exists; local recovery helper exists in `src/lib/video-edit-recovery.ts`, full UI wiring still a follow-up)
+- Undo history that survives reload: PARTIAL (localStorage persistence helper exists in `src/lib/video-edit-recovery.ts`; full editor UI wiring still a follow-up)
 - Clear error messages with suggested fixes: PARTIAL
-- Telemetry for render failures: MISSING -> added helper 2026-12-19 (src/lib/video-edit-telemetry.ts)
+- Telemetry for render failures: DONE (worker records failures via `src/lib/video-edit-telemetry.ts`)
 
 ## Phases
-- Phase 1 (now): smart reframe helper, undo/crash-recovery persistence, render-failure telemetry helper.
-- Phase 2: wire direct social publish into the editor; add cloud project sync.
-- Phase 3: surround audio, voice cloning integration, watch folders, live filter preview.
+- Phase 1 (done): smart reframe wired, render-failure telemetry wired, recovery/undo persistence helpers present, manual project plan export/import added.
+- Phase 2 (next): wire direct social publish into editor UI; wire recovery/undo helpers into editor page; add realtime cloud sync.
+- Phase 3 (backlog/infra): surround/spatial audio, voice cloning/dubbing (consent + provider), watch folders/automated pipelines, live filter preview.
 - Phase 4: polish, tests, docs.

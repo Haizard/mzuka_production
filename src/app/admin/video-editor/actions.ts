@@ -2728,3 +2728,44 @@ export async function uploadVideoDirectAction(input: unknown) {
     return { success: false as const, error: isStorageSetupError ? message : "Failed to prepare video upload." };
   }
 }
+
+
+export async function exportVideoEditProjectAction(jobId: string) {
+  await requireAdminAccess("/admin/video-editor");
+  if (!jobId) return { success: false as const, error: "Missing job id." };
+  const job = await prisma.videoEditJob.findUnique({
+    where: { id: jobId },
+    select: { id: true, status: true, plan: true, sourceAssetIds: true, prompt: true, updatedAt: true, createdAt: true, galleryId: true },
+  });
+  if (!job) return { success: false as const, error: "Job not found." };
+  return {
+    success: true as const,
+    project: {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      jobId: job.id,
+      prompt: job.prompt ?? null,
+      status: job.status,
+      galleryId: job.galleryId,
+      sourceAssetIds: job.sourceAssetIds,
+      plan: job.plan,
+      updatedAt: job.updatedAt,
+      createdAt: job.createdAt,
+    },
+  };
+}
+
+export async function importVideoEditProjectPlanAction(input: { jobId: string; plan: unknown }) {
+  await requireAdminAccess("/admin/video-editor");
+  const jobId = input?.jobId;
+  if (!jobId) return { success: false as const, error: "Missing job id." };
+  const plan = input?.plan;
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+    return { success: false as const, error: "Invalid plan JSON." };
+  }
+  const job = await prisma.videoEditJob.findUnique({ where: { id: jobId }, select: { id: true, status: true } });
+  if (!job) return { success: false as const, error: "Job not found." };
+  if (job.status === "PROCESSING") return { success: false as const, error: "Cannot import while job is processing." };
+  await prisma.videoEditJob.update({ where: { id: jobId }, data: { plan: plan as any } });
+  return { success: true as const };
+}
