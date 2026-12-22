@@ -74,7 +74,7 @@ The system must make it possible to trace why Episode 150 references an event pl
 - [x] Shot QA approval gate blocks `reviewAiFilmShotAction` on high-severity issues (identity/camera/continuity/script/duration/keyframe/refs), with QA report artifacts.
 - [x] “Open in Video Editor” handoff for manual AI-film episode fixes (round-trip export becomes a new episode version).
 - [x] New-episode notification on publish plus watchlist/subscription model and scheduled release auto-publish.
-- [~] Inventory browser per movie/episode (artifacts, versions, metrics panel added; full inline media gallery still basic).
+- [~] Inventory browser per movie/episode (artifacts, versions, metrics panel, artifact open links, QA preview action added; full inline media gallery still basic).
 
 ---
 
@@ -131,7 +131,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [x] Location refs are attached to shot reference inputs when a shot's continuity location matches a known location.
 - [x] Auto-create prop reference jobs for key props (auto-queue after story generation + manual prop reference action + gating).
 - [x] Admin reviews/locks refs; locked refs become default shot references (`lockedReferenceAssetId` + Studio lock controls).
-- [ ] Episode-specific variants (outfit/injury/age/weather) are versioned, not overwritten.
+- [~] Episode-specific variants supported via episodeVariants JSON on characters/locations/props (resolved into shot state/canon by episode number); Studio editing UI for variants still minimal.
 
 ### D. Episode planning (one at a time)
 - [x] Episode N cannot start before earlier episode is complete enough.
@@ -351,6 +351,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-22 | Batch gap closure: per-episode state snapshots + ledger digest/coverage warnings; agent review gates + re-plan with reviewer notes; Open in Video Editor handoff; watchlist + scheduled release auto-publish. | `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/lib/ai-film-release.ts`, `src/app/movies/*`, `prisma/schema.prisma`, `prisma/migrations/20261222120000_ai_film_watchlist/*` | done (migration needs deploy) |
 | 2026-12-22 | Canon/artifacts/presets batch: style + camera grammar presets; `AiFilmProp` + prop refs/gating; locked reference assets; compiled shot canon prompt (presets, props, previous-shot end state, ledger digest); script-doctor pass; `AiFilmArtifact` inventory; take history + select-take; `AiFilmEpisodeVersion` assembly + Video Editor round-trip + apply-version; artifact/take media routes; production metrics action/panel; Studio refs/locks/inventory UI. | `prisma/schema.prisma`, `prisma/migrations/20261222180000_ai_film_canon_artifacts_presets/*`, `src/lib/ai-film-presets.ts`, `src/lib/ai-film-studio.ts`, `src/lib/ai-film-episode-planner.ts`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/app/api/admin/ai-film/takes/*`, `src/app/api/admin/ai-film/artifacts/*` | done (migration needs deploy) |
 | 2026-12-22 | Story bible edit/re-approval action with continuity validation + QA report; StoryBible UI shows hook/cliffhanger/callback/plant IDs and ledger warnings; hard shot-approval QA gate (keyframe/ref/camera/continuity/script) records QA artifacts; per-shot `stateSnapshot` persisted (migration); final-QC/story/episode QA reports aggregated in production metrics; golden pure-logic check script added. | `prisma/schema.prisma`, `prisma/migrations/20261222193000_ai_film_shot_state_snapshots/*`, `src/lib/ai-film-quality.ts`, `src/lib/ai-film-artifacts.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `scripts/ai-film-golden-check.ts`, `package.json`, `docs/ai-film-production-a-to-z.md` | done (migration needs deploy; golden runtime blocked on local esbuild mismatch, tsc passes) |
+| 2026-12-22 | Episode variant overlay support: `episodeVariants` on characters/locations/props (migration), resolved into canon prompt + per-shot snapshots by episode number. Added shot QA preview action/button and kept artifact inventory open links/metrics QA aggregation. | `prisma/schema.prisma`, `prisma/migrations/20261222194500_ai_film_episode_variants/*`, `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `docs/ai-film-production-a-to-z.md` | done (migration needs deploy) |
 
 ---
 

@@ -165,11 +165,42 @@ export function validateAiFilmStoryBibleReferences(story: AiFilmStoryBibleLike) 
   return { errors, warnings, pass: errors.length === 0, stats: { events: events.length, plants: plantCount, payoffs: payoffCount, reminders: events.filter((event) => event.type === "REMIND").length } };
 }
 
+function asObject(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+export function resolveAiFilmEpisodeVariantState(baseState: unknown, episodeVariants: unknown, episodeNumber?: number | null) {
+  const base = asObject(baseState) ?? {};
+  if (!episodeNumber) return { state: Object.keys(base).length ? base : null, variant: null as Record<string, unknown> | null };
+  const variants = episodeVariants;
+  let variant: Record<string, unknown> | null = null;
+  if (Array.isArray(variants)) {
+    const match = variants.find((entry) => {
+      const obj = asObject(entry);
+      const n = obj?.episodeNumber ?? obj?.episode;
+      return typeof n === "number" ? n === episodeNumber : typeof n === "string" ? Number(n) === episodeNumber : false;
+    });
+    variant = asObject(match);
+  } else {
+    const obj = asObject(variants);
+    if (obj) {
+      variant = asObject(obj[String(episodeNumber)]) ?? asObject(obj[`ep${episodeNumber}`]) ?? asObject(obj[`episode${episodeNumber}`]);
+      if (!variant) {
+        const match = Object.entries(obj).find(([key]) => Number(key) === episodeNumber);
+        variant = match ? asObject(match[1]) : null;
+      }
+    }
+  }
+  if (!variant) return { state: Object.keys(base).length ? base : null, variant: null };
+  const merged = { ...base, ...variant };
+  return { state: merged, variant };
+}
+
 export function buildAiFilmShotStateSnapshot(input: {
   shot: { shotNumber: number; locationName?: string | null; characterNames: string[]; propNames?: string[]; continuityIn?: unknown; continuityOut?: unknown };
-  characters: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
-  locations: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
-  props?: Array<{ name: string; visualDescription?: string; continuityState?: unknown }>;
+  characters: Array<{ name: string; visualDescription?: string; continuityState?: unknown; episodeVariants?: unknown }>;
+  locations: Array<{ name: string; visualDescription?: string; continuityState?: unknown; episodeVariants?: unknown }>;
+  props?: Array<{ name: string; visualDescription?: string; continuityState?: unknown; episodeVariants?: unknown }>;
   episodeNumber?: number;
 }) {
   const characterByName = new Map(input.characters.map((character) => [character.name, character]));
@@ -183,15 +214,18 @@ export function buildAiFilmShotStateSnapshot(input: {
     continuityOut: input.shot.continuityOut ?? null,
     characters: input.shot.characterNames.map((name) => {
       const character = characterByName.get(name);
-      return { name, visualDescription: character?.visualDescription ?? null, continuityState: character?.continuityState ?? null };
+      const resolved = resolveAiFilmEpisodeVariantState(character?.continuityState, character?.episodeVariants, input.episodeNumber);
+      return { name, visualDescription: character?.visualDescription ?? null, continuityState: resolved.state, episodeVariant: resolved.variant };
     }),
     location: input.shot.locationName ? (() => {
       const location = locationByName.get(input.shot.locationName!);
-      return { name: input.shot.locationName, visualDescription: location?.visualDescription ?? null, continuityState: location?.continuityState ?? null };
+      const resolved = resolveAiFilmEpisodeVariantState(location?.continuityState, location?.episodeVariants, input.episodeNumber);
+      return { name: input.shot.locationName, visualDescription: location?.visualDescription ?? null, continuityState: resolved.state, episodeVariant: resolved.variant };
     })() : null,
     props: (input.shot.propNames ?? []).map((name) => {
       const prop = propByName.get(name);
-      return { name, visualDescription: prop?.visualDescription ?? null, continuityState: prop?.continuityState ?? null };
+      const resolved = resolveAiFilmEpisodeVariantState(prop?.continuityState, prop?.episodeVariants, input.episodeNumber);
+      return { name, visualDescription: prop?.visualDescription ?? null, continuityState: resolved.state, episodeVariant: resolved.variant };
     }),
   };
 }

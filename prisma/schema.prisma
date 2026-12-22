@@ -1277,6 +1277,7 @@ model AiFilmCharacter {
   voiceDescription  String?
   arc               Json?
   continuityState   Json?
+  episodeVariants   Json?
   referenceAssetIds Json?
   lockedReferenceAssetId String?
   createdAt         DateTime      @default(now())
@@ -1295,6 +1296,7 @@ model AiFilmLocation {
   description       String        @db.Text
   visualDescription String        @db.Text
   continuityState   Json?
+  episodeVariants   Json?
   referenceAssetIds Json?
   lockedReferenceAssetId String?
   createdAt         DateTime      @default(now())
@@ -1313,6 +1315,7 @@ model AiFilmProp {
   description            String        @db.Text
   visualDescription      String        @db.Text
   continuityState        Json?
+  episodeVariants        Json?
   referenceAssetIds      Json?
   lockedReferenceAssetId String?
   createdAt              DateTime      @default(now())
