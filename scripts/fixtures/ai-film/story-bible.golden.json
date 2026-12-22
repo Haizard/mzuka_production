@@ -1,0 +1,34 @@
+{
+  "logline": "A disgraced courier must reunite a fractured family before a city-wide blackout erases the last proof of their inheritance.",
+  "themes": ["family", "truth", "urgency"],
+  "worldRules": ["The blackout deadline is fixed.", "The locket proves identity."],
+  "visualLanguage": "Cinematic neo-noir with warm memory flashes.",
+  "audioLanguage": "Low percussion, intimate dialogue, rising tension.",
+  "storyArc": {
+    "seasonObjective": "Reunite the siblings and secure the archive before blackout.",
+    "majorTurns": ["The locket is found.", "The brother betrays the plan.", "The archive is restored."],
+    "endingPromise": "The family chooses truth over fear."
+  },
+  "continuityLedger": [
+    { "id": "evt-locket-plant", "type": "PLANT", "title": "Locket discovered", "description": "Ari finds the family locket.", "episodeNumber": 1, "characterNames": ["Ari"], "locationNames": ["Night Market"] },
+    { "id": "evt-map-remind", "type": "REMIND", "title": "Map reminder", "description": "The map points to the archive.", "episodeNumber": 2, "characterNames": ["Ari", "Mina"], "locationNames": ["Rooftop"] },
+    { "id": "evt-locket-payoff", "type": "PAYOFF", "title": "Locket proves identity", "description": "The locket opens the archive gate.", "episodeNumber": 3, "paysOffEventId": "evt-locket-plant", "characterNames": ["Ari", "Mina"], "locationNames": ["Archive Vault"] }
+  ],
+  "characters": [
+    { "name": "Ari", "role": "Courier", "storyDescription": "Determined but guilt-ridden.", "visualDescription": "Lean, short dark hair, scar on left eyebrow, navy jacket.", "voiceDescription": "Low, urgent.", "arc": ["Avoids family", "Faces truth", "Protects family"], "continuityState": { "wardrobe": "navy jacket", "injury": "none" } },
+    { "name": "Mina", "role": "Sister", "storyDescription": "Guarded archivist.", "visualDescription": "Curly hair, amber coat, silver ring.", "voiceDescription": "Measured.", "arc": ["Distrusts Ari", "Tests Ari", "Accepts Ari"], "continuityState": { "wardrobe": "amber coat" } }
+  ],
+  "locations": [
+    { "name": "Night Market", "description": "Crowded neon market.", "visualDescription": "Wet streets, red neon, steam vents.", "continuityState": { "time": "night", "weather": "rain" } },
+    { "name": "Rooftop", "description": "Quiet rooftop above market.", "visualDescription": "Concrete ledge, city skyline haze.", "continuityState": { "time": "night" } },
+    { "name": "Archive Vault", "description": "Underground archive.", "visualDescription": "Steel doors, blue emergency lights.", "continuityState": { "time": "night" } }
+  ],
+  "props": [
+    { "name": "Family Locket", "description": "Brass locket with cracked photo.", "visualDescription": "Oval brass locket, worn hinge, etched star.", "continuityState": { "condition": "scratched" } }
+  ],
+  "episodes": [
+    { "episodeNumber": 1, "title": "The Locket", "synopsis": "Ari finds proof the family story was true.", "hook": "A stranger recognizes the locket.", "cliffhanger": "The blackout siren starts early.", "callbackEventIds": [], "plantsEventIds": ["evt-locket-plant"], "continuityStart": "Ari is alone and avoiding Mina.", "continuityEnd": "Ari has the locket and a warning.", "characterNames": ["Ari"], "locationNames": ["Night Market"], "beginning": "Ari searches the market.", "middle": "Ari finds the locket.", "ending": "A siren warns of blackout." },
+    { "episodeNumber": 2, "title": "The Map", "synopsis": "Ari and Mina decode where the archive is hidden.", "hook": "Mina threatens to destroy the map.", "cliffhanger": "The route reveals a betrayal.", "callbackEventIds": ["evt-map-remind"], "plantsEventIds": [], "continuityStart": "Ari has the locket but no trust.", "continuityEnd": "Ari and Mina reach the archive route.", "characterNames": ["Ari", "Mina"], "locationNames": ["Rooftop"], "beginning": "Mina confronts Ari.", "middle": "They decode the map.", "ending": "A betrayal is revealed." },
+    { "episodeNumber": 3, "title": "The Vault", "synopsis": "The siblings use the locket to save the archive.", "hook": "The vault rejects the first key.", "cliffhanger": "The archive opens but power fails.", "callbackEventIds": ["evt-locket-payoff"], "plantsEventIds": [], "continuityStart": "Ari and Mina reach the vault.", "continuityEnd": "The archive is saved and family reconciled.", "characterNames": ["Ari", "Mina"], "locationNames": ["Archive Vault"], "beginning": "They enter the vault.", "middle": "The locket becomes the key.", "ending": "The archive opens." }
+  ]
+}

@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "ai-film:golden": "tsx scripts/ai-film-golden-check.ts",
+    "ai-film:golden:fixture": "node scripts/ai-film-golden-fixture-check.mjs",
     "video:worker": "tsx src/lib/video-edit-worker-cli.ts",
     "video:doctor": "tsx src/lib/video-edit-doctor-cli.ts",
     "video:commands": "tsx src/lib/video-edit-commands-cli.ts",

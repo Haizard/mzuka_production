@@ -1476,6 +1476,11 @@ export async function createAiFilmEpisodeVideoEditHandoffAction(input: unknown) 
     },
   });
   if (!episode) return { success: false as const, error: "Episode not found." };
+  const episodeScenes = await prisma.aiFilmScene.findMany({
+    where: { episodeId: episode.id },
+    orderBy: { sceneNumber: "asc" },
+    select: { sceneNumber: true, heading: true, targetDurationSeconds: true, shots: { orderBy: { shotNumber: "asc" }, select: { shotNumber: true, durationSeconds: true, prompt: true, cameraDirection: true, status: true } } },
+  });
   const sourceKey = episode.deliveryOutputKey ?? episode.outputKey;
   const sourceProvider = episode.deliveryOutputKey ? episode.deliveryStorageProvider : episode.outputStorageProvider;
   if (!sourceKey || !sourceProvider) return { success: false as const, error: "Generate an episode video before opening it in the Video Editor." };
@@ -1519,6 +1524,15 @@ export async function createAiFilmEpisodeVideoEditHandoffAction(input: unknown) 
     select: { id: true },
   });
 
+  const shotTimeline = episodeScenes.flatMap((scene) => scene.shots.map((shot) => ({
+    sceneNumber: scene.sceneNumber,
+    shotNumber: shot.shotNumber,
+    durationSeconds: shot.durationSeconds,
+    status: shot.status,
+    heading: scene.heading,
+    cameraDirection: shot.cameraDirection,
+    prompt: shot.prompt.slice(0, 240),
+  })));
   const job = await prisma.videoEditJob.create({
     data: {
       galleryId: gallery.id,
@@ -1528,7 +1542,16 @@ export async function createAiFilmEpisodeVideoEditHandoffAction(input: unknown) 
       planningMode: "MANUAL",
       outputStorageProvider: getVideoEditStorageProvider(),
       status: "QUEUED",
-      revisionContext: { source: "AI_FILM_HANDOFF", aiFilmEpisodeId: episode.id },
+      revisionContext: {
+        source: "AI_FILM_HANDOFF",
+        aiFilmEpisodeId: episode.id,
+        projectId: episode.project.id,
+        episodeNumber: episode.episodeNumber,
+        title: episode.title,
+        sceneCount: episodeScenes.length,
+        shotCount: shotTimeline.length,
+        shotTimeline,
+      },
     },
     select: { id: true },
   });

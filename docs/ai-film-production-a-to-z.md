@@ -174,8 +174,8 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 - [x] Public page shows “next episode coming” / release date / notify button.
 
 ### I. Continuous improvement
-- [~] Track failure reasons by stage/provider (production metrics action + Studio panel show job status/retries by task/provider).
-- [~] Track regeneration rate per shot/episode (take counts/retries exposed in metrics; no dedicated rate chart yet).
+- [x] Track failure reasons by stage/provider (production metrics action + Studio metrics summary show jobs/retries/failures by task/provider).
+- [x] Track regeneration/take counts per shot/episode in metrics/UI (take counts, retries, QA failures; no chart visualization).
 - [x] Track consistency QA failures (identity/camera/environment/script) via `AiFilmArtifact` QA_REPORT + metrics aggregation.
 - [~] Add golden test script for pure canon/ledger/snapshot/QA logic (`scripts/ai-film-golden-check.ts`, `pnpm ai-film:golden`; runtime blocked on this Windows env by esbuild mismatch, types pass). Full golden project/snapshot fixtures still pending.
 
