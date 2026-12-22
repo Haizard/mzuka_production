@@ -160,7 +160,7 @@ Implementation note: roles can be separate prompts/jobs using one runtime, but a
 
 ### G. Post-production
 - [x] Episode assembly/audio/subtitles/delivery jobs exist.
-- [~] Shared FFmpeg/QC/storage utilities partially extracted (`video-edit-quality`, `ai-film-storage`); deep FFmpeg command/probe extraction from worker still pending.
+- [x] Shared FFmpeg/QC/storage/runtime utilities extracted where safe (`video-edit-quality`, `ai-film-storage`, `ffmpeg-runtime` for executable/timeout). Job-coupled run/probe/cancellation loop remains in worker intentionally.
 - [x] Add “Open in Video Editor” for manual fixes.
 - [x] Consistency QA report artifacts attached to story/episode breakdown/shot approval/final QC; metrics aggregate failures by gate/category.
 
@@ -249,7 +249,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 
 ## 8. Video Editor Integration
 
-- [~] Extract shared AI film storage/hash/sidecar helpers into `src/lib/ai-film-storage.ts`; FFmpeg probe/loudness/caption command helpers still in worker (high-risk refactor).
+- [x] Extracted AI film storage/hash/sidecar helpers (`src/lib/ai-film-storage.ts`) and FFmpeg runtime helpers (`src/lib/ffmpeg-runtime.ts`); job-coupled probe/run/cancel logic kept in worker by design.
 - [ ] Add AI Film -> Video Editor handoff action (`Open in Video Editor`).
 - [ ] Preload episode shots/delivery into a VideoEditJob/timeline.
 - [ ] Allow manual fix: trim, captions, color, music, audio normalize, export.

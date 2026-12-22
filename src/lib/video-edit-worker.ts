@@ -17,6 +17,7 @@ import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { processAiFilmStoryJob } from "@/lib/ai-film-story";
 import { recordAiFilmArtifact, recordAiFilmEpisodeVersion, recordAiFilmQaReport } from "@/lib/ai-film-artifacts";
 import { downloadAiFilmOutput, hashFileSha256, storeAiFilmOutput, storeAiFilmSidecar, storeDeliverySidecar } from "@/lib/ai-film-storage";
+import { ffmpegExecutable, videoEditFfmpegTimeoutMs } from "@/lib/ffmpeg-runtime";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import {
   generatePlannerTextWithFallback,
@@ -1367,11 +1368,7 @@ async function updateProcessingJob(
   if (result.count !== 1) await assertJobProcessing(jobId);
 }
 
-function ffmpegExecutable() {
-  const executable = process.env.FFMPEG_PATH || ffmpegPath;
-  if (!executable) throw new Error("FFmpeg is unavailable. Set FFMPEG_PATH or install ffmpeg-static.");
-  return executable;
-}
+
 
 function runFfmpeg(
   args: string[],
@@ -1663,11 +1660,7 @@ function sanitizeAiPlan(parsed: unknown, clipDurations: number[]) {
   }
 }
 
-function videoEditFfmpegTimeoutMs(durationSeconds: number, minimumMinutes = 60) {
-  const configuredMinutes = Number(process.env.VIDEO_EDITOR_FFMPEG_TIMEOUT_MINUTES);
-  const minimumMs = (Number.isFinite(configuredMinutes) && configuredMinutes >= 30 ? configuredMinutes : minimumMinutes) * 60_000;
-  return Math.min(Math.max(minimumMs, Math.ceil(durationSeconds * 10_000)), 4 * 60 * 60_000);
-}
+
 
 function preserveFullSourcePlan(parsed: unknown, clipDurations: number[]) {
   if (!parsed || typeof parsed !== "object") return;
