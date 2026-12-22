@@ -25,7 +25,7 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 ## Audio
 - Loudness normalization to broadcast standards: DONE (loudnorm, loudness-meter)
 - Noise reduction and room tone removal: PARTIAL (denoise in audioChain)
-- Surround and spatial audio: MISSING (requires channel-layout plan schema + FFmpeg/output validation; currently stereo pipeline)
+- Surround and spatial audio: PARTIAL (output channel layout wired: plan `audioOutputLayout` mono/stereo/5.1 + `plan.set` command + FFmpeg -ac/channel_layout wiring; full per-track spatial panning/binaural mix still backlog)
 - Music ducking that follows speech: DONE (duckMusic, duckAmountDb)
 
 ## Color
@@ -54,5 +54,5 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 ## Phases
 - Phase 1 (done): smart reframe wired, render-failure telemetry wired, recovery/undo/autosave wired, manual project plan export/import actions + UI added.
 - Phase 2 (next): deepen direct social publish UX, dedicated branch UI, realtime cloud sync.
-- Phase 3 (backlog/infra): surround/spatial audio, voice cloning/dubbing (consent + provider), deployment watch-folder automation, full realtime rendered preview, full AI background replacement.
+- Phase 3 (backlog/infra): deeper surround/spatial mixing (binaural/per-track panning), voice cloning/dubbing (consent + provider), deployment watch-folder automation, full realtime rendered preview, full AI background replacement.
 - Phase 4: polish, tests, docs.

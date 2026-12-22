@@ -821,6 +821,7 @@ const VIDEO_EDIT_COMMANDS: VideoEditCommandDefinition[] = [
       musicVolume: z.number().finite().min(0).max(2).optional(),
       masterVolume: z.number().finite().min(0).max(2).optional(),
       normalizeLoudness: z.boolean().optional(),
+      audioOutputLayout: z.enum(["mono", "stereo", "5.1"]).optional(),
       duckMusic: z.boolean().optional(),
       duckAmountDb: z.number().finite().min(-30).max(0).optional(),
       codec: z.enum(VIDEO_EDIT_CODECS).optional(),

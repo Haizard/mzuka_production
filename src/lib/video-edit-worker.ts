@@ -1904,7 +1904,7 @@ function buildPlanSummary(plan: VideoEditPlan): string {
     if (seg.effect && seg.effect !== "none") parts.push(`Effect: ${seg.effect}.`);
     if (seg.motion?.scale && seg.motion.scale !== 1) parts.push(`Camera: slow push-in to ${seg.motion.scale}x.`);
   }
-  parts.push(`Audio: ${plan.audio}${plan.normalizeLoudness ? " (loudness normalized)" : ""}.`);
+  parts.push(`Audio: ${plan.audio}${plan.normalizeLoudness ? " (loudness normalized)" : ""}${plan.audioOutputLayout ? ` (${plan.audioOutputLayout})` : ""}.`);
   if (plan.transition) parts.push(`Transition: ${plan.transition}.`);
   return parts.join(" ");
 }

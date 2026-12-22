@@ -1749,6 +1749,8 @@ export const VideoEditPlanSchema = z.object({
   codec: z.enum(VIDEO_EDIT_CODECS).optional(),
   masterVolume: z.number().finite().min(0).max(2).optional(),
   normalizeLoudness: z.boolean().optional(),
+  /** Output channel layout for the final audio mix. */
+  audioOutputLayout: z.enum(["mono", "stereo", "5.1"]).optional(),
   /** Gap 10: platform export preset applied to this render. */
   exportPresetId: z.enum([
     "youtube_1080p",
@@ -2610,6 +2612,8 @@ export function buildFfmpegArgs(
   if (inputPaths.length !== audioPresence.length) {
     throw new Error("Video input and audio metadata do not match.");
   }
+  const audioOutputLayout = plan.audioOutputLayout ?? "stereo";
+  const audioChannels = audioOutputLayout === "mono" ? "1" : audioOutputLayout === "5.1" ? "6" : "2";
   if ((plan.audio === "music" || plan.audio === "mix") && !options.musicPath) {
     throw new Error("A music track is required for the selected audio mode.");
   }
@@ -2769,7 +2773,7 @@ export function buildFfmpegArgs(
       }
       if (segment.freezeFrame) {
         filters.push(
-          `anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${duration},` +
+          `anullsrc=channel_layout=${audioOutputLayout}:sample_rate=48000,atrim=duration=${duration},` +
           `asetpts=PTS-STARTPTS,${audioTail.join(",")}[a${index}]`
         );
       } else if (shouldKeepAudioNatural(segment)) {
@@ -2798,7 +2802,7 @@ export function buildFfmpegArgs(
       }
     } else {
       filters.push(
-        `anullsrc=channel_layout=stereo:sample_rate=48000,` +
+        `anullsrc=channel_layout=${audioOutputLayout}:sample_rate=48000,` +
         `atrim=duration=${duration},asetpts=PTS-STARTPTS[a${index}]`
       );
     }
@@ -3055,12 +3059,12 @@ export function buildFfmpegArgs(
       const clipAudioTail = [
         `volume=${volume.toFixed(3)}`,
         ...(panFilter ? [panFilter] : []),
-        "aformat=sample_rates=48000:channel_layouts=stereo",
+        "aformat=sample_rates=48000:channel_layouts=${audioOutputLayout}",
         `adelay=delays=${Math.round(clip.timelineStartSeconds * 1000)}:all=1`,
       ];
       if (clip.freezeFrame) {
         filters.push(
-          `anullsrc=channel_layout=stereo:sample_rate=48000,` +
+          `anullsrc=channel_layout=${audioOutputLayout}:sample_rate=48000,` +
           `atrim=duration=${clipDuration.toFixed(6)},asetpts=PTS-STARTPTS,` +
           `${clipAudioTail.join(",")}[${label}]`
         );
@@ -3376,7 +3380,7 @@ export function buildFfmpegArgs(
   );
 
   if (plan.audio !== "mute") {
-    args.push("-map", `[${outputAudio}]`, ...presetEncode.audioArgs);
+    args.push("-map", `[${outputAudio}]`, ...presetEncode.audioArgs, "-ar", "48000", "-ac", audioChannels);
   } else {
     args.push("-an");
   }
