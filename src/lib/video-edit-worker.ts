@@ -16,6 +16,7 @@ import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { processAiFilmStoryJob } from "@/lib/ai-film-story";
 import { recordAiFilmArtifact, recordAiFilmEpisodeVersion, recordAiFilmQaReport } from "@/lib/ai-film-artifacts";
+import { downloadAiFilmOutput, hashFileSha256, storeAiFilmOutput, storeAiFilmSidecar, storeDeliverySidecar } from "@/lib/ai-film-storage";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import {
   generatePlannerTextWithFallback,
@@ -193,32 +194,6 @@ function aiFilmStructuredKey(asset: Omit<AiFilmStoredAsset, "path" | "contentTyp
   return buildAiFilmStorageKey(asset);
 }
 
-async function storeAiFilmOutput(asset: AiFilmStoredAsset) {
-  const provider = getVideoEditStorageProvider();
-  const filename = asset.filename;
-  const path = asset.path;
-  const contentType = asset.contentType ?? "video/mp4";
-  if (provider === "LOCAL") {
-    const key = aiFilmStructuredKey(asset);
-    await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
-    return { provider, key };
-  }
-  if (provider === "R2") {
-    const key = aiFilmStructuredKey(asset);
-    await uploadFileToR2(key, path, contentType);
-    return { provider, key };
-  }
-  const key = aiFilmStructuredKey(asset);
-  await uploadFileToS3(key, path, contentType);
-  return { provider, key };
-}
-
-async function downloadAiFilmOutput(provider: "S3" | "R2" | "LOCAL", key: string, path: string) {
-  if (provider === "LOCAL") return copyLocalMediaToFile(key, path, MAX_OUTPUT_BYTES);
-  if (provider === "R2") return downloadR2ObjectToFile(key, path, MAX_OUTPUT_BYTES);
-  return downloadS3ObjectToFile(key, path, MAX_OUTPUT_BYTES);
-}
-
 async function runAiFilmFfmpeg(args: string[], timeoutMs: number): Promise<string> {
   const child = spawn(ffmpegExecutable(), args, { stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
@@ -233,50 +208,6 @@ async function runAiFilmFfmpeg(args: string[], timeoutMs: number): Promise<strin
     child.once("close", (code) => code === 0 ? resolve(stderr) : reject(new Error(stderr.trim() || `FFmpeg exited with code ${code}.`)));
   });
   return Promise.race([finished, timedOut]);
-}
-
-async function hashFileSha256(path: string) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest("hex");
-}
-
-/** Gap 10: store a delivery package sidecar in the same provider as the output. */
-async function storeDeliverySidecar(input: {
-  jobId: string;
-  bookingId: string;
-  provider: "LOCAL" | "R2" | "S3";
-  filename: string;
-  filePath: string;
-  mimeType: string;
-}): Promise<{ storageKey: string; sizeBytes: number; sha256: string }> {
-  const filename = `ai-edit-${input.jobId}-${input.filename}`;
-  const key = input.provider === "LOCAL"
-    ? createLocalMediaKey("outputs", filename)
-    : buildS3Key(input.bookingId, "edited", filename);
-  if (input.provider === "LOCAL") await copyFileToLocalMedia(input.filePath, key, MAX_OUTPUT_BYTES);
-  else if (input.provider === "R2") await uploadFileToR2(key, input.filePath, input.mimeType);
-  else await uploadFileToS3(key, input.filePath, input.mimeType);
-  const stats = await stat(input.filePath);
-  return { storageKey: key, sizeBytes: stats.size, sha256: await hashFileSha256(input.filePath) };
-}
-
-async function storeAiFilmSidecar(asset: AiFilmStoredAsset) {
-  const provider = getVideoEditStorageProvider();
-  const filename = asset.filename;
-  const path = asset.path;
-  const contentType = asset.contentType ?? "application/octet-stream";
-  const key = aiFilmStructuredKey(asset);
-  if (provider === "LOCAL") {
-    await copyFileToLocalMedia(path, key, MAX_OUTPUT_BYTES);
-    return { provider, key };
-  }
-  if (provider === "R2") {
-    await uploadFileToR2(key, path, contentType);
-    return { provider, key };
-  }
-  await uploadFileToS3(key, path, contentType);
-  return { provider, key };
 }
 
 async function processAiFilmShotJob(jobId: string, workspace: string) {
