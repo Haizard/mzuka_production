@@ -1,5 +1,17 @@
 # Mzuka AI Film Production — A to Z Plan
 
+### E2E runbook (deploy validation)
+
+1. Deploy web (Vercel) and ensure migrations applied (including `20261222193000_ai_film_shot_state_snapshots`, `20261222194500_ai_film_episode_variants`).
+2. Rebuild/redeploy Contabo worker with latest `main` and `FAL_KEY` set.
+3. Create a fresh AI film project (do not reuse failed test jobs).
+4. Develop story bible, edit if needed, approve story.
+5. Confirm character/location/prop refs are queued/generated and lock canon refs.
+6. Create Episode 1 only; verify keyframes queue, shot QA gate blocks bad shots, FAL takes generate, take selection works.
+7. Approve shots/episode, confirm ordered next-episode flow (no parallel jump).
+8. Publish episode, confirm public movie page/watch/download and watchlist notification.
+9. Open an episode in Video Editor handoff and confirm version round-trip.
+
 > Living document. Update this file whenever a gap is closed, a decision changes, or a new gap is found.
 >
 > **Owner:** AI Film Studio / Video Worker / Admin
