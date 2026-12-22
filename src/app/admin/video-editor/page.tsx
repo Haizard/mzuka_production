@@ -7259,6 +7259,8 @@ export default function AdminVideoEditorPage() {
                   onScanWatchFolder={handleScanWatchFolder}
                   renderFailures={(jobDetail.runReport as { failure?: { message: string; at: string } } | null)?.failure ? [(jobDetail.runReport as { failure: { message: string; at: string } }).failure] : []}
                   onApplyObjectRemoval={(segmentIndex, region) => void handleObjectRemovalApply(segmentIndex, region)}
+                  jobId={jobDetail.id}
+                  onImportedPlan={(plan) => updatePlanDraft(plan as unknown as EditPlan)}
                 />
               )}
 

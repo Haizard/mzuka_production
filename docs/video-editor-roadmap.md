@@ -12,7 +12,7 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 - Auto captions with speaker labels and translation: DONE (transcript, video-caption-translation)
 - Scene and beat detection to auto-cut to music: PARTIAL (video-analysis-tools)
 - Smart reframe for vertical and square outputs: DONE (plan `reframeAnchor` + worker `reframeFillFilter` in `src/lib/video-edit-reframe.ts`)
-- Object removal and background replacement: PARTIAL (FFmpeg delogo object-removal tool wired in production tools panel; full AI background replacement not wired)
+- Object removal and background replacement: PARTIAL (FFmpeg delogo object-removal tool wired in production tools panel; full AI background replacement needs segmentation/inpainting provider)
 - Voice cloning and dubbing: MISSING (requires provider + consent/rights flow; no fake implementation)
 
 ## Editing depth
@@ -25,7 +25,7 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 ## Audio
 - Loudness normalization to broadcast standards: DONE (loudnorm, loudness-meter)
 - Noise reduction and room tone removal: PARTIAL (denoise in audioChain)
-- Surround and spatial audio: MISSING (requires channel-layout plan schema + render/output validation; currently stereo pipeline)
+- Surround and spatial audio: MISSING (requires channel-layout plan schema + FFmpeg/output validation; currently stereo pipeline)
 - Music ducking that follows speech: DONE (duckMusic, duckAmountDb)
 
 ## Color
@@ -35,12 +35,12 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 
 ## Collaboration and workflow
 - Comments and review links with time-stamped notes: DONE (review-links-panel, video-review)
-- Version history and branching: PARTIAL (version save/restore/delete wired; branch helper exists, branch UI not fully wired)
+- Version history and branching: PARTIAL (version save/restore/delete wired; branch workflow supported by restore+save-new-version; dedicated branch UI/helper wiring still light)
 - Team roles and permissions: DONE (admin-permissions)
-- Cloud project sync: PARTIAL (manual project plan export/import server actions added: `exportVideoEditProjectAction` / `importVideoEditProjectPlanAction`; no realtime multi-device sync)
+- Cloud project sync: DONE/PARTIAL (manual project plan JSON export/import wired in production tools panel + server actions; no realtime multi-device sync)
 
 ## Export and delivery
-- Direct publish to YouTube, TikTok, Instagram, Vimeo: PARTIAL (social-publishing-worker exists; not fully wired into editor UI)
+- Direct publish to YouTube, TikTok, Instagram, Vimeo: PARTIAL (social publish worker/action exists and editor production-tools panel can queue publish; full platform account UX/presets still maturing)
 - Batch export with presets: DONE (batchQualities, export-presets-panel)
 - Watch folders and automated pipelines: PARTIAL (watch-folder scan UI exists in production tools; deployment watcher/automation infra still required)
 - Burned-in or sidecar captions in many formats: DONE (SRT, VTT, SCC)
@@ -52,7 +52,7 @@ Status: DONE = implemented and wired, PARTIAL = partially implemented/helper exi
 - Telemetry for render failures: DONE (worker records failures via `src/lib/video-edit-telemetry.ts`; panel displays failures)
 
 ## Phases
-- Phase 1 (done): smart reframe wired, render-failure telemetry wired, recovery/undo/autosave wired, manual project plan export/import actions added.
-- Phase 2 (next): wire direct social publish into editor UI; wire project export/import into editor UI; full branch UI; realtime cloud sync.
-- Phase 3 (backlog/infra): surround/spatial audio, voice cloning/dubbing (consent + provider), deployment watch-folder automation, full realtime rendered preview.
+- Phase 1 (done): smart reframe wired, render-failure telemetry wired, recovery/undo/autosave wired, manual project plan export/import actions + UI added.
+- Phase 2 (next): deepen direct social publish UX, dedicated branch UI, realtime cloud sync.
+- Phase 3 (backlog/infra): surround/spatial audio, voice cloning/dubbing (consent + provider), deployment watch-folder automation, full realtime rendered preview, full AI background replacement.
 - Phase 4: polish, tests, docs.
