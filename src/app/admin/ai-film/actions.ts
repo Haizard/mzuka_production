@@ -113,9 +113,9 @@ export async function listAiFilmProjectsAction() {
           } },
         },
       },
-      characters: { orderBy: { name: "asc" }, select: { id: true, name: true, role: true, storyDescription: true, visualDescription: true, voiceDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
-      locations: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
-      props: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+      characters: { orderBy: { name: "asc" }, select: { id: true, name: true, role: true, storyDescription: true, visualDescription: true, voiceDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+      locations: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+      props: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
     },
   });
 }
@@ -280,6 +280,38 @@ export async function lockAiFilmReferenceAction(input: unknown) {
     const updated = await prisma.aiFilmProp.updateMany({ where: { id: parsed.data.entityId, projectId: parsed.data.projectId, project: { createdById: user.id } }, data: lockData });
     if (updated.count !== 1) return { success: false as const, error: "Prop not found in this film project." };
   }
+  return { success: true as const };
+}
+
+export async function updateAiFilmEpisodeVariantAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    projectId: z.string().cuid(),
+    entityType: z.enum(["CHARACTER", "LOCATION", "PROP"]),
+    entityId: z.string().cuid(),
+    episodeNumber: z.coerce.number().int().min(1).max(500),
+    variant: z.record(z.string(), z.unknown()).nullable(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid episode variant update." };
+  const select = { id: true, episodeVariants: true } as const;
+  const where = { id: parsed.data.entityId, projectId: parsed.data.projectId, project: { createdById: user.id } };
+  const existing = parsed.data.entityType === "CHARACTER"
+    ? await prisma.aiFilmCharacter.findFirst({ where, select })
+    : parsed.data.entityType === "LOCATION"
+      ? await prisma.aiFilmLocation.findFirst({ where, select })
+      : await prisma.aiFilmProp.findFirst({ where, select });
+  if (!existing) return { success: false as const, error: "Reference entity not found in this film project." };
+  const current = existing.episodeVariants && typeof existing.episodeVariants === "object" && !Array.isArray(existing.episodeVariants)
+    ? { ...(existing.episodeVariants as Record<string, unknown>) }
+    : {};
+  const key = String(parsed.data.episodeNumber);
+  if (parsed.data.variant && Object.keys(parsed.data.variant).length > 0) current[key] = parsed.data.variant;
+  else delete current[key];
+  const data = { episodeVariants: Object.keys(current).length > 0 ? (current as Prisma.InputJsonValue) : Prisma.DbNull };
+  if (parsed.data.entityType === "CHARACTER") await prisma.aiFilmCharacter.update({ where: { id: existing.id }, data });
+  else if (parsed.data.entityType === "LOCATION") await prisma.aiFilmLocation.update({ where: { id: existing.id }, data });
+  else await prisma.aiFilmProp.update({ where: { id: existing.id }, data });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_QC_UPDATED", entity: "AiFilmProject", entityId: parsed.data.projectId, metadata: { section: "episodeVariant", entityType: parsed.data.entityType, entityId: parsed.data.entityId, episodeNumber: parsed.data.episodeNumber } } });
   return { success: true as const };
 }
 

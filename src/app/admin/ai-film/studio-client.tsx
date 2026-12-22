@@ -20,6 +20,7 @@ import {
   previewAiFilmShotQaAction,
   reviewAiFilmShotAction,
   saveAiFilmShotDirectorNoteAction,
+  updateAiFilmEpisodeVariantAction,
   updateAiFilmStoryBibleAction,
   approveAiFilmEpisodeAction,
   finishAiFilmEpisodeAudioAction,
@@ -538,8 +539,37 @@ function EpisodeAgentRoom({ episode, busy, run }: { episode: Episode; busy: stri
 
 function ContinuityReferencesPanel({ project, photos, busy, run }: { project: Project; photos: ReferencePhotos; busy: string | null; run: (key: string, operation: () => Promise<StudioActionResult>, successNotice: string) => Promise<StudioActionResult | undefined> }) {
   const [selection, setSelection] = useState<Record<string, string>>({});
+  const [variantEntity, setVariantEntity] = useState("");
+  const [variantEpisode, setVariantEpisode] = useState("1");
+  const [variantText, setVariantText] = useState("{\n  \"wardrobe\": \"\",\n  \"age_or_condition\": \"\",\n  \"injury_or_damage\": \"\",\n  \"notes\": \"\"\n}");
   const locations = project.locations ?? [];
   const props = project.props ?? [];
+  const variantOptions = [
+    ...project.characters.map((character) => ({ value: `CHARACTER:${character.id}`, label: `Character · ${character.name}` })),
+    ...locations.map((location) => ({ value: `LOCATION:${location.id}`, label: `Location · ${location.name}` })),
+    ...props.map((prop) => ({ value: `PROP:${prop.id}`, label: `Prop · ${prop.name}` })),
+  ];
+  const loadVariant = (value: string, episodeNumber: string) => {
+    setVariantEntity(value);
+    const [entityType, entityId] = value.split(":");
+    const collection = entityType === "CHARACTER" ? project.characters : entityType === "LOCATION" ? locations : props;
+    const entity = collection.find((item) => item.id === entityId) as { episodeVariants?: unknown } | undefined;
+    const variants = entity?.episodeVariants && typeof entity.episodeVariants === "object" && !Array.isArray(entity.episodeVariants) ? entity.episodeVariants as Record<string, unknown> : {};
+    const existing = variants[episodeNumber];
+    setVariantText(existing && typeof existing === "object" ? JSON.stringify(existing, null, 2) : "{\n  \"wardrobe\": \"\",\n  \"age_or_condition\": \"\",\n  \"injury_or_damage\": \"\",\n  \"notes\": \"\"\n}");
+  };
+  const saveVariant = async () => {
+    const [entityType, entityId] = variantEntity.split(":");
+    const episodeNumber = Number(variantEpisode);
+    if (!entityType || !entityId || !Number.isFinite(episodeNumber) || episodeNumber < 1) return;
+    let parsed: Record<string, unknown> | null = null;
+    const trimmed = variantText.trim();
+    if (trimmed && trimmed !== "{}") {
+      try { parsed = JSON.parse(trimmed) as Record<string, unknown>; } catch { window.alert("Variant must be valid JSON."); return; }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { window.alert("Variant must be a JSON object."); return; }
+    }
+    await run(`variant:${entityId}:${episodeNumber}`, () => updateAiFilmEpisodeVariantAction({ projectId: project.id, entityType: entityType as "CHARACTER" | "LOCATION" | "PROP", entityId, episodeNumber, variant: parsed }), `Episode ${episodeNumber} variant saved.`);
+  };
   const firstRef = (value: unknown) => (Array.isArray(value) ? value.find((item): item is string => typeof item === "string") ?? "" : "");
   const missingCount = [...project.characters, ...locations, ...props].filter((entity) => !firstRef(entity.referenceAssetIds)).length;
   const photoOptions = <><option value="">Choose a photo…</option>{photos.map((photo) => <option key={photo.id} value={photo.id}>{photo.filename}</option>)}</>;
@@ -554,6 +584,19 @@ function ContinuityReferencesPanel({ project, photos, busy, run }: { project: Pr
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-zinc-400">Lock the best reference image for each character, location, and prop. Locked references are preferred for keyframes and shot video.</p>
         {missingCount > 0 && <button type="button" disabled={busy !== null} onClick={() => void run(`refs:${project.id}`, () => queueMissingAiFilmCharacterReferencesAction(project.id), "Reference generation queued.")} className="rounded border border-sky-700 px-3 py-1.5 text-[11px] text-sky-200 disabled:opacity-40">{busy === `refs:${project.id}` ? "Queueing…" : `Generate ${missingCount} missing ref${missingCount === 1 ? "" : "s"}`}</button>}
+      </div>
+      <div className="rounded border border-zinc-800 bg-black/20 p-3">
+        <p className="text-[11px] uppercase tracking-wide text-zinc-500">Episode variant (wardrobe / age / injury / condition)</p>
+        <p className="mt-1 text-[11px] text-zinc-500">Variants overlay the base continuity state for a specific episode (e.g. Ep 12 battle damage) without overwriting the master canon.</p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-[minmax(0,1fr)_120px]">
+          <label className="block text-zinc-500">Entity<select value={variantEntity} onChange={(event) => loadVariant(event.target.value, variantEpisode)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-white"><option value="">Choose character/location/prop...</option>{variantOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+          <label className="block text-zinc-500">Episode<input type="number" min={1} value={variantEpisode} onChange={(event) => { const value = event.target.value; setVariantEpisode(value); if (variantEntity) loadVariant(variantEntity, value); }} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-white" /></label>
+        </div>
+        <label className="mt-2 block text-zinc-500">Variant JSON<textarea value={variantText} onChange={(event) => setVariantText(event.target.value)} spellCheck={false} className="mt-1 min-h-24 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-[10px] text-white" /></label>
+        <div className="mt-2 flex items-center gap-2">
+          <button type="button" disabled={busy !== null || !variantEntity} onClick={() => void saveVariant()} className="rounded border border-amber-700 px-2 py-1 text-[10px] text-amber-200 disabled:opacity-40">Save episode variant</button>
+          <span className="text-[10px] text-zinc-500">Leave JSON empty or set to {} to clear the variant for that episode.</span>
+        </div>
       </div>
       <div className="space-y-2">
         <p className="text-[11px] uppercase tracking-wide text-zinc-500">Characters</p>
@@ -661,13 +704,22 @@ function ProductionInventoryPanel({ project, busy, run }: { project: Project; bu
           <button type="button" disabled={busy !== null} onClick={() => void run(`apply-version:${version.id}`, () => applyAiFilmEpisodeVersionAction({ episodeId: version.episodeId, versionId: version.id }), `Episode ${version.episodeNumber} version ${version.versionNumber} applied.`)} className="ml-auto rounded border border-amber-700 px-2 py-1 text-[10px] text-amber-200 disabled:opacity-40">Apply &amp; re-finish audio</button>
         </div>)}
       </div>}
-      {loaded && <div className="max-h-72 space-y-1 overflow-y-auto">
-        {artifacts.length === 0 ? <p className="text-zinc-500">No artifacts recorded yet.</p> : artifacts.map((artifact) => <div key={artifact.id} className="flex flex-wrap items-center gap-2 rounded border border-zinc-800 bg-black/20 p-2">
-          <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-sky-300">{artifact.kind}</span>
-          <span className="text-zinc-300">{artifact.label}</span>
-          <span className="text-[10px] text-zinc-600">{new Date(artifact.createdAt).toLocaleString()}</span>
-          {artifact.storageKey && <a href={`/api/admin/ai-film/artifacts/${artifact.id}/media`} target="_blank" rel="noreferrer" className="ml-auto text-[10px] text-sky-300 hover:text-sky-200">Open</a>}
-        </div>)}
+      {loaded && <div className="max-h-72 overflow-y-auto">
+        {artifacts.length === 0 ? <p className="text-zinc-500">No artifacts recorded yet.</p> : <div className="grid gap-2 sm:grid-cols-2">{artifacts.map((artifact) => {
+          const isImage = (artifact.contentType ?? "").startsWith("image/");
+          const isVideo = (artifact.contentType ?? "").startsWith("video/");
+          const mediaUrl = artifact.storageKey ? `/api/admin/ai-film/artifacts/${artifact.id}/media` : null;
+          return <div key={artifact.id} className="rounded border border-zinc-800 bg-black/20 p-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] text-sky-300">{artifact.kind}</span>
+              <span className="min-w-0 flex-1 truncate text-zinc-300">{artifact.label}</span>
+              {mediaUrl && <a href={mediaUrl} target="_blank" rel="noreferrer" className="text-[10px] text-sky-300 hover:text-sky-200">Open</a>}
+            </div>
+            <p className="mt-1 text-[10px] text-zinc-600">{new Date(artifact.createdAt).toLocaleString()}</p>
+            {mediaUrl && isImage && <a href={mediaUrl} target="_blank" rel="noreferrer"><img src={mediaUrl} alt={artifact.label} loading="lazy" className="mt-2 aspect-video w-full rounded border border-zinc-800 bg-black object-cover" /></a>}
+            {mediaUrl && isVideo && <video controls preload="metadata" src={mediaUrl} className="mt-2 aspect-video w-full rounded border border-zinc-800 bg-black" />}
+          </div>;
+        })}</div>}
       </div>}
     </div>
   </details>;
