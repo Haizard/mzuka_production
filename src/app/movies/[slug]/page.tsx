@@ -2,6 +2,9 @@ import Link from "next/link";
 import { ArrowLeft, CalendarClock, CheckCircle2, Clapperboard, Download, LockKeyhole, Play } from "lucide-react";
 import { SiteNav } from "@/components/site-nav";
 import { prisma } from "@/lib/db";
+import { getCurrentUser } from "@/lib/auth";
+import { releaseDueAiFilmEpisodes } from "@/lib/ai-film-release";
+import { WatchlistButton } from "../watchlist-button";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +31,8 @@ export default async function MoviePage({ params }: MoviePageProps) {
     select: { title: true, publicSlug: true, publicStatus: true, publicSynopsis: true, genre: true, targetRuntimeMinutes: true, episodes: { where: { publicStatus: { in: ["UPCOMING", "PUBLISHED"] } }, orderBy: { episodeNumber: "asc" }, select: { id: true, episodeNumber: true, title: true, synopsis: true, publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true, deliveryOutputKey: true } } },
   });
   const demo = demoMovies.find((movie) => movie.slug === slug);
+  const viewer = await getCurrentUser().catch(() => null);
+  const watching = viewer && databaseMovie ? Boolean(await prisma.aiFilmWatchlist.findFirst({ where: { userId: viewer.id, project: { publicSlug: slug } }, select: { id: true } })) : false;
   if (!databaseMovie && !demo) return <main className="min-h-dvh bg-[#080808] text-white"><SiteNav /><div className="p-10 text-center"><p className="text-zinc-400">Movie not found.</p><Link href="/movies" className="mt-4 inline-flex text-amber-300">Browse movies</Link></div></main>;
 
   const movie = databaseMovie ? {
@@ -45,7 +50,7 @@ export default async function MoviePage({ params }: MoviePageProps) {
       <section className="relative overflow-hidden rounded-2xl border border-white/10 bg-zinc-950">
         <div className="absolute inset-0 bg-gradient-to-r from-black via-black/70 to-transparent" />
         <div className="relative grid min-h-[430px] items-end gap-8 p-6 sm:p-10 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-center lg:p-14">
-          <div className="max-w-2xl"><span className="rounded-full border border-amber-300/30 bg-black/30 px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-amber-200">{movie.status.toLowerCase()} · {movie.genre ?? "Original series"}</span><h1 className="mt-5 text-4xl font-semibold sm:text-6xl">{movie.title}</h1><p className="mt-5 max-w-xl text-sm leading-7 text-zinc-300">{movie.synopsis}</p><p className="mt-5 text-xs text-zinc-500">{movie.runtime} minute production · {movie.episodes.length} chapter{movie.episodes.length === 1 ? "" : "s"}</p></div>
+          <div className="max-w-2xl"><span className="rounded-full border border-amber-300/30 bg-black/30 px-3 py-1 text-[10px] uppercase tracking-[0.2em] text-amber-200">{movie.status.toLowerCase()} · {movie.genre ?? "Original series"}</span><h1 className="mt-5 text-4xl font-semibold sm:text-6xl">{movie.title}</h1><p className="mt-5 max-w-xl text-sm leading-7 text-zinc-300">{movie.synopsis}</p><p className="mt-5 text-xs text-zinc-500">{movie.runtime} minute production · {movie.episodes.length} chapter{movie.episodes.length === 1 ? "" : "s"}</p>{!isDemo ? <div className="mt-5"><WatchlistButton slug={movie.slug} initialWatching={watching} signedIn={Boolean(viewer)} /></div> : null}</div>
           <div className="relative aspect-video overflow-hidden rounded-xl border border-white/15 bg-zinc-900 shadow-2xl lg:aspect-[4/3]">
             {poster ? <img src={poster} alt="" className="absolute inset-0 h-full w-full object-cover opacity-75" /> : <div className="absolute inset-0 bg-gradient-to-br from-amber-950 via-zinc-900 to-violet-950" />}
             <div className="absolute inset-0 bg-black/35" /><div className="absolute inset-0 flex flex-col items-center justify-center gap-3"><span className="flex h-16 w-16 items-center justify-center rounded-full bg-amber-400 text-black shadow-lg"><Play className="ml-1 h-7 w-7 fill-current" /></span><span className="rounded-full bg-black/60 px-3 py-1 text-[10px] uppercase tracking-wider text-white/80">{isDemo ? "Preview player" : "Watch episodes below"}</span></div>

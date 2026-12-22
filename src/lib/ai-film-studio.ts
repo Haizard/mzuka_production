@@ -390,6 +390,7 @@ export function buildAiFilmEpisodePrompt(input: {
   storyBible: AiFilmStoryBible;
   episode: AiFilmStoryBible["episodes"][number];
   targetRuntimeSeconds: number;
+  revisionNote?: string;
 }) {
   return [
     AI_FILM_PRODUCTION_SKILL,
@@ -400,8 +401,9 @@ export function buildAiFilmEpisodePrompt(input: {
     "For each scene, write a real screenplay-style block in `screenplay` (INT/EXT heading context, action, short dialogue lines with character names, emotional beat, camera intention). Do not write vague summaries as screenplay.",
     "Each scene must move the story forward (new information, decision, conflict, reveal, or emotional shift). Include continuityIn/continuityOut as concrete state snapshots (time/place/costume/props/injuries/emotion/knowledge/open thread).",
     "Respect the story bible, continuity ledger, episode hook/cliffhanger, and character/location continuity. Use callbackEventIds when a beat pays off or reminds an earlier planted event. Do not create individual video shots yet.",
-    JSON.stringify(input),
-  ].join("\n\n");
+    input.revisionNote ? "REVISION NOTE FROM THE HUMAN REVIEWER (apply this): " + input.revisionNote : "",
+    JSON.stringify({ ...input, revisionNote: undefined }),
+  ].filter(Boolean).join("\n\n");
 }
 
 export function buildAiFilmSceneShotPrompt(input: {

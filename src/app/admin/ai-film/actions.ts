@@ -13,15 +13,15 @@ import {
 import { generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
-import { buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, validateAiFilmContinuity } from "@/lib/ai-film-quality";
+import { buildAiFilmEpisodeStateSnapshots, buildAiFilmPackageRecipe, buildShotContinuityPrompt, compareAiFilmShotRevisions, getAiFilmEpisodeLedgerDigest, normalizeAiFilmLedgerEvents, validateAiFilmContinuity, validateAiFilmEpisodeLedgerCoverage } from "@/lib/ai-film-quality";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
 import { isFalConfigured } from "@/lib/fal-ai";
 import { buildAiFilmCharacterPortraitPrompt, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs } from "@/lib/ai-film-refs";
-import { notifyNewEpisodeAvailable } from "@/lib/notify";
+import { notifyAiFilmAudienceForEpisode } from "@/lib/ai-film-release";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
-import { removeLocalMediaFile } from "@/lib/video-editor-storage";
+import { getVideoEditStorageProvider, removeLocalMediaFile } from "@/lib/video-editor-storage";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -83,7 +83,7 @@ export async function listAiFilmProjectsAction() {
     select: {
       id: true, title: true, premise: true, genre: true,
       targetRuntimeMinutes: true, episodeTargetMinutes: true, sourceScript: true,
-      status: true, storyBible: true, approvedStoryAt: true, updatedAt: true, finalOutputKey: true, scriptImportReport: true, finalQc: true, finalQcAt: true,
+      status: true, storyBible: true, continuityLedger: true, approvedStoryAt: true, updatedAt: true, finalOutputKey: true, scriptImportReport: true, finalQc: true, finalQcAt: true,
       publicSlug: true, publicStatus: true, publicSynopsis: true,
       productionJobs: { where: { task: "STORY_BIBLE" }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, attempts: true, maxAttempts: true, provider: true, modelId: true, providerJobId: true, result: true } },
       soundtracks: { orderBy: { createdAt: "desc" }, select: { id: true, name: true, mimeType: true } },
@@ -123,7 +123,7 @@ export async function getAiFilmContinuityReportAction(projectId: string) {
       characters: { select: { id: true, name: true, referenceAssetIds: true, continuityState: true } },
       locations: { select: { id: true, name: true, referenceAssetIds: true, continuityState: true } },
       voiceRecords: { select: { shotId: true, episodeId: true, consentStatus: true, lipSyncStatus: true } },
-      episodes: { orderBy: { episodeNumber: "asc" }, select: { episodeNumber: true, title: true, scenes: { orderBy: { sceneNumber: "asc" }, select: { sceneNumber: true, heading: true, continuityIn: true, continuityOut: true, continuityGraph: true, shots: { select: { id: true, shotNumber: true, characterIds: true, continuityIn: true, continuityOut: true, durationSeconds: true, status: true } } } } } },
+      episodes: { orderBy: { episodeNumber: "asc" }, select: { episodeNumber: true, title: true, continuityGraph: true, scenes: { orderBy: { sceneNumber: "asc" }, select: { sceneNumber: true, heading: true, summary: true, screenplay: true, continuityIn: true, continuityOut: true, continuityGraph: true, shots: { select: { id: true, shotNumber: true, characterIds: true, continuityIn: true, continuityOut: true, durationSeconds: true, status: true } } } } } },
     },
   });
   if (!project) return { success: false as const, error: "Film project not found." };
@@ -148,6 +148,21 @@ export async function getAiFilmContinuityReportAction(projectId: string) {
   }
   const quality = validateAiFilmContinuity({ characters: project.characters, locations: project.locations, scenes: project.episodes.flatMap((episode) => episode.scenes), voiceRecords: project.voiceRecords, continuityLedger: project.continuityLedger });
   warnings.push(...quality.warnings);
+  for (const episode of project.episodes) {
+    const planText = episode.scenes.map((scene) => [scene.heading, scene.summary, scene.screenplay ?? "", JSON.stringify(scene.continuityIn ?? ""), JSON.stringify(scene.continuityOut ?? "")].join(" ")).join("\n");
+    const coverage = validateAiFilmEpisodeLedgerCoverage({ continuityLedger: project.continuityLedger, episodeNumber: episode.episodeNumber, planText });
+    warnings.push(...coverage.warnings);
+    const digest = getAiFilmEpisodeLedgerDigest(project.continuityLedger, episode.episodeNumber);
+    const graph = episode.continuityGraph && typeof episode.continuityGraph === "object" && !Array.isArray(episode.continuityGraph) ? episode.continuityGraph as Record<string, unknown> : {};
+    const reviews = graph.agentReviews && typeof graph.agentReviews === "object" && !Array.isArray(graph.agentReviews) ? graph.agentReviews as Record<string, unknown> : {};
+    const roles = ["PRODUCER", "STORY", "DIRECTOR", "CINEMATOGRAPHY", "CONTINUITY"] as const;
+    for (const role of roles) {
+      const review = reviews[role] && typeof reviews[role] === "object" ? reviews[role] as Record<string, unknown> : null;
+      if (!review) warnings.push({ severity: "MEDIUM", location: `Episode ${episode.episodeNumber} agent room`, message: `${role.toLowerCase()} agent output has not been reviewed.` });
+      else if (review.status === "REVISION_REQUESTED") warnings.push({ severity: "MEDIUM", location: `Episode ${episode.episodeNumber} agent room`, message: `${role.toLowerCase()} agent revision requested: ${typeof review.note === "string" ? review.note : "see agent room"}.` });
+    }
+    if (digest.dueEvents.length > 0 && !graph.ledgerDue) warnings.push({ severity: "MEDIUM", location: `Episode ${episode.episodeNumber} ledger`, message: `${digest.dueEvents.length} continuity ledger event(s) are scheduled for this episode but no digest is stored.` });
+  }
   return { success: true as const, checkedAt: new Date().toISOString(), warnings, summary: { high: warnings.filter((warning) => warning.severity === "HIGH").length, medium: warnings.filter((warning) => warning.severity === "MEDIUM").length, low: warnings.filter((warning) => warning.severity === "LOW").length } };
 }
 
@@ -413,26 +428,6 @@ export async function publishAiFilmCatalogAction(input: unknown) {
 
 const PublicEpisodeSchema = z.object({ episodeId: z.string().cuid(), status: z.enum(["PRIVATE", "UPCOMING", "PUBLISHED"]), releaseAt: z.string().datetime().nullable().optional() });
 
-async function notifyAudienceForEpisode(episodeId: string) {
-  const episode = await prisma.aiFilmEpisode.findUnique({
-    where: { id: episodeId },
-    select: { episodeNumber: true, title: true, project: { select: { title: true, publicSlug: true } } },
-  });
-  if (!episode?.project.publicSlug) return;
-  const movieUrl = `${process.env.NEXT_PUBLIC_APP_URL ?? ""}/movies/${episode.project.publicSlug}`;
-  const clients = await prisma.user.findMany({
-    where: { role: "CLIENT", approvalStatus: "APPROVED" },
-    select: { id: true, name: true, email: true, phone: true },
-    take: 500,
-  });
-  await Promise.allSettled(clients.map((client) => notifyNewEpisodeAvailable(client, {
-    movieTitle: episode.project.title,
-    episodeTitle: episode.title,
-    episodeNumber: episode.episodeNumber,
-    movieUrl,
-  })));
-}
-
 export async function setAiFilmEpisodePublicStatusAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
   const parsed = PublicEpisodeSchema.safeParse(input);
@@ -442,7 +437,7 @@ export async function setAiFilmEpisodePublicStatusAction(input: unknown) {
   if (parsed.data.status === "PUBLISHED" && (episode.status !== "APPROVED" || !episode.deliveryOutputKey)) return { success: false as const, error: "Only an approved episode with a delivery master can be published." };
   await prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { publicStatus: parsed.data.status, publicReleaseAt: parsed.data.releaseAt ? new Date(parsed.data.releaseAt) : null } });
   if (parsed.data.status === "PUBLISHED" && episode.publicStatus !== "PUBLISHED") {
-    try { await notifyAudienceForEpisode(episode.id); } catch (error) { console.error("[ai-film] Failed to notify audience for episode publish:", error); }
+    try { await notifyAiFilmAudienceForEpisode(episode.id); } catch (error) { console.error("[ai-film] Failed to notify audience for episode publish:", error); }
   }
   return { success: true as const };
 }
@@ -974,16 +969,19 @@ export async function runAiFilmFinalQcAction(projectId: string) {
 
 export async function queueAiFilmShotKeyframeAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  const parsed = z.object({ shotId: z.string().cuid() }).safeParse(input);
+  const parsed = z.object({ shotId: z.string().cuid(), regenerate: z.boolean().optional() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot." };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id } } } },
     select: { id: true, prompt: true, cameraDirection: true, action: true, characterIds: true, continuityIn: true, keyframeAssetId: true, scene: { select: { episode: { select: { projectId: true } } } } },
   });
   if (!shot) return { success: false as const, error: "Shot not found." };
-  if (shot.keyframeAssetId) return { success: true as const, queued: false, message: "This shot already has a keyframe." };
   const existing = await prisma.aiImageJob.findFirst({ where: { shotId: shot.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
   if (existing) return { success: true as const, queued: false, message: "A keyframe job is already queued for this shot." };
+  if (shot.keyframeAssetId && !parsed.data.regenerate) return { success: true as const, queued: false, message: "This shot already has a keyframe." };
+  if (parsed.data.regenerate) {
+    await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { keyframeAssetId: null } });
+  }
   const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
   const characters = characterIds.length ? await prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds } }, select: { name: true } }) : [];
   const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
@@ -991,4 +989,131 @@ export async function queueAiFilmShotKeyframeAction(input: unknown) {
   const prompt = `Create a cinematic film still keyframe for this shot. ${characters.length ? `Characters in frame: ${characters.map((c) => c.name).join(", ")}.` : ""} ${locationName ? `Location: ${locationName}.` : ""} ${shot.cameraDirection ? `Camera/composition: ${shot.cameraDirection}.` : ""} ${shot.action ? `Action moment: ${shot.action}.` : ""} Shot description: ${shot.prompt} Keep character identity, wardrobe, environment, lighting, and composition consistent. No text, no logos, no watermark.`.slice(0, 3500);
   await prisma.aiImageJob.create({ data: { createdById: user.id, prompt, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3", filmProjectId: shot.scene.episode.projectId, shotId: shot.id } });
   return { success: true as const, queued: true, message: "Keyframe generation queued." };
+}
+
+const AGENT_ROLES = ["PRODUCER", "STORY", "DIRECTOR", "CINEMATOGRAPHY", "CONTINUITY"] as const;
+const AgentReviewSchema = z.object({
+  episodeId: z.string().cuid(),
+  role: z.enum(AGENT_ROLES),
+  decision: z.enum(["APPROVE", "REQUEST_REVISION"]),
+  note: z.string().trim().max(2000).optional(),
+});
+
+export async function reviewAiFilmEpisodeAgentAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = AgentReviewSchema.safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid agent and decision." };
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true, continuityGraph: true, projectId: true } });
+  if (!episode) return { success: false as const, error: "Episode not found." };
+  const graph = episode.continuityGraph && typeof episode.continuityGraph === "object" && !Array.isArray(episode.continuityGraph) ? episode.continuityGraph as Record<string, unknown> : {};
+  const reviews = graph.agentReviews && typeof graph.agentReviews === "object" && !Array.isArray(graph.agentReviews) ? graph.agentReviews as Record<string, unknown> : {};
+  const nextReviews = {
+    ...reviews,
+    [parsed.data.role]: {
+      status: parsed.data.decision === "APPROVE" ? "APPROVED" : "REVISION_REQUESTED",
+      note: parsed.data.note ?? null,
+      reviewedAt: new Date().toISOString(),
+      reviewedById: user.id,
+    },
+  };
+  await prisma.$transaction([
+    prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { continuityGraph: { ...graph, agentReviews: nextReviews } as Prisma.InputJsonValue } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_QC_UPDATED", entity: "AiFilmEpisode", entityId: episode.id, metadata: { role: parsed.data.role, decision: parsed.data.decision } } }),
+  ]);
+  return { success: true as const, status: (nextReviews[parsed.data.role] as { status: string }).status };
+}
+
+export async function requestAiFilmEpisodeReplanAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ episodeId: z.string().cuid(), note: z.string().trim().max(2000).optional() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid episode." };
+  const episode = await prisma.aiFilmEpisode.findFirst({
+    where: { id: parsed.data.episodeId, project: { createdById: user.id, approvedStoryAt: { not: null } } },
+    select: { id: true, episodeNumber: true, projectId: true, continuityGraph: true },
+  });
+  if (!episode) return { success: false as const, error: "Approve the story and confirm this episode exists before re-planning it." };
+  const activeJob = await prisma.aiFilmProductionJob.findFirst({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+  if (activeJob) return { success: false as const, error: "This episode has an active agent job. Stop it before requesting a re-plan." };
+  const graph = episode.continuityGraph && typeof episode.continuityGraph === "object" && !Array.isArray(episode.continuityGraph) ? episode.continuityGraph as Record<string, unknown> : {};
+  const reviews = graph.agentReviews && typeof graph.agentReviews === "object" && !Array.isArray(graph.agentReviews) ? graph.agentReviews as Record<string, unknown> : {};
+  const nextReviews = Object.fromEntries(AGENT_ROLES.map((role) => [role, { status: "PENDING", note: null, reviewedAt: null }]));
+  const job = await createProductionJob({ projectId: episode.projectId, episodeId: episode.id, createdById: user.id, task: "EPISODE_BREAKDOWN", status: "QUEUED" });
+  if (parsed.data.note) {
+    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { request: { revisionNote: parsed.data.note, previousReviews: reviews } as Prisma.InputJsonValue } });
+  }
+  await prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "READY", continuityGraph: { ...graph, agentReviews: nextReviews, replanRequestedAt: new Date().toISOString(), replanNote: parsed.data.note ?? null } as Prisma.InputJsonValue } });
+  return { success: true as const, queued: true as const };
+}
+
+export async function createAiFilmEpisodeVideoEditHandoffAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ episodeId: z.string().cuid() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid episode." };
+  const episode = await prisma.aiFilmEpisode.findFirst({
+    where: { id: parsed.data.episodeId, project: { createdById: user.id } },
+    select: {
+      id: true, episodeNumber: true, title: true,
+      deliveryOutputKey: true, deliveryStorageProvider: true, outputKey: true, outputStorageProvider: true,
+      project: { select: { id: true, title: true } },
+    },
+  });
+  if (!episode) return { success: false as const, error: "Episode not found." };
+  const sourceKey = episode.deliveryOutputKey ?? episode.outputKey;
+  const sourceProvider = episode.deliveryOutputKey ? episode.deliveryStorageProvider : episode.outputStorageProvider;
+  if (!sourceKey || !sourceProvider) return { success: false as const, error: "Generate an episode video before opening it in the Video Editor." };
+
+  const internalSlug = "ai-film-studio-internal";
+  let gallery = await prisma.gallery.findFirst({ where: { slug: internalSlug }, select: { id: true, bookingId: true } });
+  if (!gallery) {
+    const booking = await prisma.booking.create({
+      data: {
+        clientId: user.id,
+        title: "AI Film Studio (internal)",
+        serviceType: "AI Film Production",
+        scheduledAt: new Date(),
+        status: "CONFIRMED",
+        statusV2: "CONFIRMED",
+        internalNotes: "Internal booking used only to hold AI Film Studio edit handoff sources. Safe to ignore.",
+      },
+      select: { id: true },
+    });
+    gallery = await prisma.gallery.create({
+      data: { bookingId: booking.id, title: "AI Film Studio deliverables", slug: internalSlug },
+      select: { id: true, bookingId: true },
+    });
+  }
+
+  const existingAsset = await prisma.mediaAsset.findFirst({
+    where: { galleryId: gallery.id, originalKey: sourceKey, storageProvider: sourceProvider, kind: "VIDEO" },
+    select: { id: true },
+  });
+  const asset = existingAsset ?? await prisma.mediaAsset.create({
+    data: {
+      galleryId: gallery.id,
+      kind: "VIDEO",
+      storageProvider: sourceProvider,
+      originalKey: sourceKey,
+      filename: `ai-film-${episode.project.id}-ep-${String(episode.episodeNumber).padStart(2, "0")}.mp4`,
+      mimeType: "video/mp4",
+      releaseStatus: "DRAFT",
+      uploadedByStaffId: user.id,
+    },
+    select: { id: true },
+  });
+
+  const job = await prisma.videoEditJob.create({
+    data: {
+      galleryId: gallery.id,
+      createdById: user.id,
+      sourceAssetIds: [asset.id],
+      prompt: `Manual fixes for ${episode.project.title} — Episode ${episode.episodeNumber}: ${episode.title}`.slice(0, 4000),
+      planningMode: "MANUAL",
+      outputStorageProvider: getVideoEditStorageProvider(),
+      status: "QUEUED",
+      revisionContext: { source: "AI_FILM_HANDOFF", aiFilmEpisodeId: episode.id },
+    },
+    select: { id: true },
+  });
+  await prisma.auditLog.create({ data: { actorId: user.id, action: "VIDEO_EDIT_REQUESTED", entity: "AiFilmEpisode", entityId: episode.id, metadata: { videoEditJobId: job.id, mediaAssetId: asset.id } } });
+  return { success: true as const, jobId: job.id };
 }

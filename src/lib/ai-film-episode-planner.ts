@@ -200,6 +200,7 @@ export async function generateAiFilmEpisodeBreakdown(input: {
   storyBible: AiFilmStoryBible;
   episode: AiFilmStoryBible["episodes"][number];
   targetRuntimeSeconds: number;
+  revisionNote?: string;
 }) {
   const prompt = buildAiFilmEpisodePrompt(input);
   const raw = await generatePlannerTextWithFallback(

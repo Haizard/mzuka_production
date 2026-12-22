@@ -370,6 +370,7 @@ model User {
   aiFilmVoiceRecords        AiFilmVoiceRecord[]       @relation("AiFilmVoiceRecordCreator")
   aiImageJobs               AiImageJob[]              @relation("AiImageJobCreator")
   aiImageAssets             AiImageAsset[]            @relation("AiImageAssetCreator")
+  aiFilmWatchlists          AiFilmWatchlist[]         @relation("AiFilmWatchlistUser")
   aiStudioJobs              AiStudioJob[]             @relation("AiStudioJobCreator")
   longFormEditProjects      LongFormEditProject[]     @relation("LongFormEditProjectCreator")
   longFormUploads           LongFormUpload[]
@@ -1178,9 +1179,22 @@ model AiFilmProject {
   voiceRecords               AiFilmVoiceRecord[]
   deliveryPackages           AiFilmDeliveryPackage[]
   aiImageJobs                AiImageJob[]
+  watchlists                 AiFilmWatchlist[]
 
   @@index([createdById, createdAt])
   @@index([status, updatedAt])
+}
+
+model AiFilmWatchlist {
+  id        String        @id @default(cuid())
+  userId    String
+  projectId String
+  createdAt DateTime      @default(now())
+  user      User          @relation("AiFilmWatchlistUser", fields: [userId], references: [id], onDelete: Cascade)
+  project   AiFilmProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, projectId])
+  @@index([projectId])
 }
 
 model AiFilmEpisode {

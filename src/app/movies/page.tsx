@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { prisma } from "@/lib/db";
+import { releaseDueAiFilmEpisodes } from "@/lib/ai-film-release";
 import { SiteNav } from "@/components/site-nav";
 
 export const dynamic = "force-dynamic";

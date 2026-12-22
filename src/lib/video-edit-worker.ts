@@ -116,7 +116,7 @@ import {
 } from "@/lib/ai-film-postproduction";
 import { AiFilmStoryBibleSchema } from "@/lib/ai-film-studio";
 import { generateAiFilmEpisodeBreakdown, generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
-import { buildShotContinuityPrompt } from "@/lib/ai-film-quality";
+import { buildAiFilmEpisodeStateSnapshots, buildShotContinuityPrompt, getAiFilmEpisodeLedgerDigest, validateAiFilmEpisodeLedgerCoverage } from "@/lib/ai-film-quality";
 import { buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmShotKeyframeJobs } from "@/lib/ai-film-refs";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
@@ -287,6 +287,15 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { provider, modelId: aiFilmProviderModel(provider) } });
   }
   if (provider === "GEMINI" && geminiVideoProviderDisabled) throw new Error("Gemini video generation is disabled for this worker because its API key was rejected. Configure a valid key or use another video provider.");
+  const keyframeAssetId = (shot as { keyframeAssetId?: string | null }).keyframeAssetId;
+  if (!keyframeAssetId) {
+    const activeKeyframe = await prisma.aiImageJob.findFirst({ where: { shotId: shot.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+    if (activeKeyframe) {
+      await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: "PROCESSING" }, data: { status: "QUEUED", error: "Waiting for shot keyframe image before video generation.", finishedAt: null } });
+      await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "GENERATING" }, data: { status: "QUEUED" } });
+      return;
+    }
+  }
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   const effectiveDurationSeconds = (provider === "FAL" || provider === "BYTEPLUS")
@@ -560,8 +569,27 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
   const story = AiFilmStoryBibleSchema.parse(job.project.storyBible);
   const outline = story.episodes.find((item) => item.episodeNumber === job.episode!.episodeNumber);
   if (!outline) throw new Error("The episode is missing from the approved story bible.");
-  const { breakdown, sceneTotals } = await generateAiFilmEpisodeBreakdown({ title: job.project.title, storyBible: story, episode: outline, targetRuntimeSeconds: job.episode.targetRuntimeSeconds });
+  const revisionNote = typeof (job.request as { revisionNote?: unknown } | null)?.revisionNote === "string" ? (job.request as { revisionNote: string }).revisionNote : undefined;
+  const { breakdown, sceneTotals } = await generateAiFilmEpisodeBreakdown({ title: job.project.title, storyBible: story, episode: outline, targetRuntimeSeconds: job.episode.targetRuntimeSeconds, revisionNote });
   await assertAiFilmJobProcessing(job.id);
+  const ledgerDigest = getAiFilmEpisodeLedgerDigest(job.project.continuityLedger, job.episode.episodeNumber);
+  const planText = breakdown.scenes.map((scene) => [scene.heading, scene.summary, scene.screenplay, scene.beat, scene.continuityIn, scene.continuityOut].join(" ")).join("\n");
+  const ledgerCoverage = validateAiFilmEpisodeLedgerCoverage({ continuityLedger: job.project.continuityLedger, episodeNumber: job.episode.episodeNumber, planText });
+  const previousEpisode = await prisma.aiFilmEpisode.findFirst({ where: { projectId: job.projectId, episodeNumber: job.episode.episodeNumber - 1 }, select: { continuityGraph: true } });
+  const previousGraph = previousEpisode?.continuityGraph && typeof previousEpisode.continuityGraph === "object" && !Array.isArray(previousEpisode.continuityGraph) ? previousEpisode.continuityGraph as Record<string, unknown> : null;
+  const stateSnapshots = buildAiFilmEpisodeStateSnapshots({
+    characters: story.characters.map((character) => ({ name: character.name, role: character.role ?? null, visualDescription: character.visualDescription, continuityState: character.continuityState })),
+    locations: story.locations.map((location) => ({ name: location.name, visualDescription: location.visualDescription, continuityState: location.continuityState })),
+    episodeNumber: job.episode.episodeNumber,
+    previousSnapshot: previousGraph?.stateSnapshots ?? null,
+  });
+  const agentReviews = {
+    PRODUCER: { status: "PENDING", note: null, reviewedAt: null },
+    STORY: { status: "PENDING", note: null, reviewedAt: null },
+    DIRECTOR: { status: "PENDING", note: null, reviewedAt: null },
+    CINEMATOGRAPHY: { status: "PENDING", note: null, reviewedAt: null },
+    CONTINUITY: { status: ledgerCoverage.pass ? "PENDING" : "REVISION_REQUESTED", note: ledgerCoverage.pass ? null : "Ledger coverage needs review.", reviewedAt: null },
+  };
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmProductionJob.updateMany({ where: { episodeId: job.episode!.id, task: "STORYBOARD_FRAME", status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Replaced by a fresh episode breakdown.", finishedAt: new Date() } });
     await tx.aiFilmScene.deleteMany({ where: { episodeId: job.episode!.id } });
@@ -590,10 +618,15 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
           directorPlan: (breakdown as unknown as { directorPlan?: unknown }).directorPlan ?? null,
           cinematographyPlan: (breakdown as unknown as { cinematographyPlan?: unknown }).cinematographyPlan ?? null,
           continuityChecks: (breakdown as unknown as { continuityChecks?: unknown }).continuityChecks ?? [],
+          ledgerDue: ledgerDigest.dueEvents,
+          ledgerCallbacks: ledgerDigest.callbacks,
+          ledgerWarnings: ledgerCoverage.warnings,
+          stateSnapshots,
+          agentReviews,
         } as Prisma.InputJsonValue,
       },
     });
-    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, producerPlan: (breakdown as any).producerPlan ?? null, storyBeats: (breakdown as any).storyBeats ?? [], directorPlan: (breakdown as any).directorPlan ?? null, cinematographyPlan: (breakdown as any).cinematographyPlan ?? null, continuityChecks: (breakdown as any).continuityChecks ?? [], scenes: breakdown.scenes }, finishedAt: new Date() } });
+    await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, producerPlan: (breakdown as any).producerPlan ?? null, storyBeats: (breakdown as any).storyBeats ?? [], directorPlan: (breakdown as any).directorPlan ?? null, cinematographyPlan: (breakdown as any).cinematographyPlan ?? null, continuityChecks: (breakdown as any).continuityChecks ?? [], ledgerDue: ledgerDigest.dueEvents, ledgerWarnings: ledgerCoverage.warnings, stateSnapshots, agentReviews, scenes: breakdown.scenes }, finishedAt: new Date() } });
   });
 
   try {

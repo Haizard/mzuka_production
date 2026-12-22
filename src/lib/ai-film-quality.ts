@@ -90,6 +90,134 @@ export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
   return { warnings, pass: !warnings.some((warning) => warning.severity === "HIGH") };
 }
 
+export type AiFilmLedgerEvent = {
+  id: string;
+  type: "PLANT" | "REMIND" | "PAYOFF" | "STATE_CHANGE" | "REVEAL" | "PROMISE";
+  title: string;
+  description?: string;
+  episodeNumber: number;
+  paysOffEventId?: string;
+  characterNames?: string[];
+  locationNames?: string[];
+};
+
+export type AiFilmEpisodeLedgerDigest = {
+  episodeNumber: number;
+  dueEvents: AiFilmLedgerEvent[];
+  callbacks: AiFilmLedgerEvent[];
+  plants: AiFilmLedgerEvent[];
+  reminders: AiFilmLedgerEvent[];
+  payoffs: AiFilmLedgerEvent[];
+  reveals: AiFilmLedgerEvent[];
+  promises: AiFilmLedgerEvent[];
+  stateChanges: AiFilmLedgerEvent[];
+};
+
+export function normalizeAiFilmLedgerEvents(continuityLedger: unknown): AiFilmLedgerEvent[] {
+  const root = continuityLedger && typeof continuityLedger === "object" && !Array.isArray(continuityLedger)
+    ? continuityLedger as Record<string, unknown>
+    : null;
+  const rawEvents = Array.isArray(root?.events) ? root!.events as unknown[] : Array.isArray(continuityLedger) ? continuityLedger as unknown[] : [];
+  const events: AiFilmLedgerEvent[] = [];
+  for (const raw of rawEvents) {
+    if (!raw || typeof raw !== "object") continue;
+    const event = raw as Record<string, unknown>;
+    const type = typeof event.type === "string" ? event.type : "";
+    if (!["PLANT", "REMIND", "PAYOFF", "STATE_CHANGE", "REVEAL", "PROMISE"].includes(type)) continue;
+    const episodeNumber = typeof event.episodeNumber === "number" && Number.isInteger(event.episodeNumber) ? event.episodeNumber : null;
+    if (!episodeNumber || episodeNumber < 1) continue;
+    events.push({
+      id: typeof event.id === "string" ? event.id : `evt-${events.length + 1}`,
+      type: type as AiFilmLedgerEvent["type"],
+      title: typeof event.title === "string" ? event.title : "Untitled event",
+      description: typeof event.description === "string" ? event.description : undefined,
+      episodeNumber,
+      paysOffEventId: typeof event.paysOffEventId === "string" ? event.paysOffEventId : undefined,
+      characterNames: Array.isArray(event.characterNames) ? event.characterNames.filter((name): name is string => typeof name === "string") : [],
+      locationNames: Array.isArray(event.locationNames) ? event.locationNames.filter((name): name is string => typeof name === "string") : [],
+    });
+  }
+  return events;
+}
+
+export function getAiFilmEpisodeLedgerDigest(continuityLedger: unknown, episodeNumber: number): AiFilmEpisodeLedgerDigest {
+  const events = normalizeAiFilmLedgerEvents(continuityLedger);
+  const dueEvents = events.filter((event) => event.episodeNumber === episodeNumber);
+  const callbacks = events.filter((event) => event.episodeNumber <= episodeNumber && ["PAYOFF", "REVEAL", "REMIND", "PROMISE"].includes(event.type));
+  return {
+    episodeNumber,
+    dueEvents,
+    callbacks,
+    plants: dueEvents.filter((event) => event.type === "PLANT"),
+    reminders: dueEvents.filter((event) => event.type === "REMIND"),
+    payoffs: dueEvents.filter((event) => event.type === "PAYOFF"),
+    reveals: dueEvents.filter((event) => event.type === "REVEAL"),
+    promises: dueEvents.filter((event) => event.type === "PROMISE"),
+    stateChanges: dueEvents.filter((event) => event.type === "STATE_CHANGE"),
+  };
+}
+
+export function validateAiFilmEpisodeLedgerCoverage(input: { continuityLedger: unknown; episodeNumber: number; planText: string }) {
+  const warnings: Array<{ severity: "HIGH" | "MEDIUM"; location: string; message: string }> = [];
+  const digest = getAiFilmEpisodeLedgerDigest(input.continuityLedger, input.episodeNumber);
+  const haystack = input.planText.toLowerCase();
+  for (const event of digest.dueEvents) {
+    const needles = [event.id, event.title].filter((value): value is string => Boolean(value && value.trim().length >= 3)).map((value) => value.toLowerCase());
+    if (needles.length === 0) continue;
+    if (!needles.some((needle) => haystack.includes(needle))) {
+      warnings.push({ severity: event.type === "PAYOFF" || event.type === "REVEAL" ? "HIGH" : "MEDIUM", location: `Episode ${input.episodeNumber} ledger`, message: `Planned ${event.type.toLowerCase()} "${event.title}" (${event.id}) is not referenced in the episode plan.` });
+    }
+  }
+  const allEvents = normalizeAiFilmLedgerEvents(input.continuityLedger);
+  const eventIds = new Set(allEvents.map((event) => event.id));
+  for (const event of digest.callbacks) {
+    if (event.paysOffEventId && !eventIds.has(event.paysOffEventId)) {
+      warnings.push({ severity: "HIGH", location: `Episode ${input.episodeNumber} ledger`, message: `Callback "${event.title}" pays off missing event ${event.paysOffEventId}.` });
+    }
+  }
+  return { warnings, digest, pass: !warnings.some((warning) => warning.severity === "HIGH") };
+}
+
+export function buildAiFilmEpisodeStateSnapshots(input: {
+  characters: Array<{ name: string; role?: string | null; visualDescription: string; continuityState: unknown }>;
+  locations: Array<{ name: string; visualDescription: string; continuityState: unknown }>;
+  episodeNumber: number;
+  previousSnapshot?: unknown;
+}) {
+  const previous = input.previousSnapshot && typeof input.previousSnapshot === "object" && !Array.isArray(input.previousSnapshot)
+    ? input.previousSnapshot as Record<string, unknown>
+    : null;
+  const previousCharacters = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(previous?.characters)) {
+    for (const entry of previous!.characters as unknown[]) {
+      if (entry && typeof entry === "object" && typeof (entry as any).name === "string") previousCharacters.set((entry as any).name, entry as Record<string, unknown>);
+    }
+  }
+  const previousLocations = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(previous?.locations)) {
+    for (const entry of previous!.locations as unknown[]) {
+      if (entry && typeof entry === "object" && typeof (entry as any).name === "string") previousLocations.set((entry as any).name, entry as Record<string, unknown>);
+    }
+  }
+  return {
+    episodeNumber: input.episodeNumber,
+    capturedAt: new Date().toISOString(),
+    characters: input.characters.map((character) => ({
+      name: character.name,
+      role: character.role ?? null,
+      visualDescription: character.visualDescription,
+      continuityState: character.continuityState ?? null,
+      previousState: previousCharacters.get(character.name)?.continuityState ?? null,
+    })),
+    locations: input.locations.map((location) => ({
+      name: location.name,
+      visualDescription: location.visualDescription,
+      continuityState: location.continuityState ?? null,
+      previousState: previousLocations.get(location.name)?.continuityState ?? null,
+    })),
+  };
+}
+
 export function buildShotContinuityPrompt(input: { basePrompt: string; characterStates: string[]; locationState?: string; continuityIn?: unknown; continuityOut?: unknown; cameraDirection?: string | null }) {
   return [input.basePrompt, `CANONICAL CHARACTER STATES: ${input.characterStates.join(" | ") || "none"}`, `LOCATION STATE: ${input.locationState ?? "preserve the established location"}`, `CONTINUITY IN: ${JSON.stringify(input.continuityIn)}`, `CONTINUITY OUT: ${JSON.stringify(input.continuityOut)}`, `CAMERA/BLOCKING: ${input.cameraDirection ?? "preserve screen direction and eyelines"}`, "Do not change face, age, wardrobe, props, location geography, lighting direction, or screen direction unless explicitly stated."] .join("\n");
 }

@@ -276,35 +276,37 @@ ai-films/{projectId}/episodes/ep-{nn}/
 - [ ] Add artifact table/model for agent outputs.
 - [ ] Add migration(s) for new schema.
 
-### Phase A — Consistency (highest priority)
+### Phase A - Consistency (highest priority)
 - [x] Auto-generate character refs in film workflow (Image Studio) after story bible generation; manual queue-missing action added.
 - [x] Require refs before shot generation (shot queue blocks missing character refs and auto-queues them).
 - [x] Auto-generate location refs (queued after story generation; attached to shots by location name match).
-- [ ] Add character/location state snapshots per episode.
-- [~] Compile shot prompt from canon + state + camera preset (stronger identity/role/voice/state lock + location visual/continuity context added; camera preset/ledger/prev-shot-state still pending).
+- [x] Per-episode character/location state snapshots stored in episode continuity graph (with previous-episode state diff).
+- [~] Compile shot prompt from canon + state + camera preset (identity/role/voice/state lock + location context added; camera preset/prev-shot-state still pending).
 
-### Phase B — Expert agent room
-- [ ] Producer agent artifact.
-- [ ] Story architect + beat sheet + callback ledger.
-- [ ] Screenwriter + script doctor artifacts.
-- [ ] Director + cinematography artifacts.
-- [ ] Continuity QA gate.
+### Phase B - Expert agent room
+- [x] Producer agent artifact (stored per episode; review gate in Studio).
+- [x] Story architect + beat sheet + callback ledger (continuity ledger + per-episode digest + coverage warnings).
+- [~] Screenwriter + script doctor artifacts (scene screenplays generated; dedicated script-doctor pass pending).
+- [x] Director + cinematography artifacts (stored per episode; review gates in Studio).
+- [x] Continuity QA gate (ledger payoff links, due-event coverage, agent review statuses).
+- [x] Per-role approve / request-revision gates + re-plan with reviewer notes.
 
-### Phase C — Keyframe-first video
-- [ ] Keyframe generation task.
-- [ ] Keyframe review UI.
-- [ ] Image-conditioned FAL video generation.
-- [ ] Take versioning and comparison.
+### Phase C - Keyframe-first video
+- [x] Keyframe generation task (storyboard queues per-shot keyframe image jobs; manual queue action exists).
+- [x] Keyframe review UI (admin can preview keyframe per shot and regenerate it; no explicit keyframe-approval state yet).
+- [x] Image-conditioned FAL video generation (shot generation passes keyframe/reference image URL to FAL when available).
+- [x] Video waits for pending keyframe (worker defers SHOT_VIDEO while a shot keyframe job is queued/processing; proceeds with reference fallback if no keyframe job exists).
+- [~] Take versioning and comparison (revision comparison helper exists; per-shot take history UI pending).
 
-### Phase D — Video editor handoff + QC
-- [ ] Open in Video Editor action.
-- [ ] Shared FFmpeg/QC helpers.
-- [ ] Manual fix versions.
+### Phase D - Video editor handoff + QC
+- [x] Open in Video Editor action (creates an internal gallery/MediaAsset + VideoEditJob and opens it).
+- [x] Shared FFmpeg/QC helpers (episode delivery manifest/QC already used by assembly and delivery).
+- [~] Manual fix versions (manual edits happen in Video Editor; round-trip back into AI film episode pending).
 
-### Phase E — Audience growth
-- [ ] Watchlist/notify button.
-- [ ] New episode notifications.
-- [ ] Release schedule UX.
+### Phase E - Audience growth
+- [x] Watchlist/notify button (public movie page; requires signed-in user).
+- [x] New episode notifications (watchlist users notified on publish; approved-client fallback).
+- [x] Release schedule UX (admin datetime-local schedule + auto-release due episodes on Movies page load).
 
 ---
 
@@ -341,6 +343,11 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-21 | Structured AI film inventory storage keys for new takes/assembly/audio/subtitles/delivery outputs. | `src/lib/video-edit-worker.ts`, `src/lib/ai-film-refs.ts` | done (new outputs only) |
 | 2026-12-21 | Added location reference generation (schema `AiImageJob.locationId` + migration), auto-queue after story generation, worker attaches location refs, and shot prompt includes matched location canon/refs. | `prisma/schema.prisma`, `prisma/migrations/20261221190000_ai_image_job_location_ref/*`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done (migration needs deploy) |
 | 2026-12-21 | Story/episode planner quality v1: added storyArc + continuityLedger (plant/remind/payoff/callback IDs), episode hook/cliffhanger fields, stronger writer/director/cinematography prompt rules, and stored rich ledger/episode plan context. | `src/lib/ai-film-studio.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts` | done (v1) |
+| 2026-12-21 | Keyframe v1 pipeline: shot keyframe schema/migration, storyboard queues keyframe image jobs, worker attaches keyframe and prefers it for FAL image conditioning. | `prisma/schema.prisma`, `prisma/migrations/20261221203000_ai_film_shot_keyframes/*`, `src/lib/ai-film-refs.ts`, `src/lib/video-edit-worker.ts` | done (migration needs deploy) |
+| 2026-12-21 | Keyframe review/regenerate UI + admin keyframe media route; keyframe action supports regeneration; shot video worker defers while keyframe job is pending. | `src/app/admin/ai-film/studio-client.tsx`, `src/app/admin/ai-film/actions.ts`, `src/app/api/admin/ai-film/keyframes/[assetId]/media/route.ts`, `src/lib/video-edit-worker.ts` | done |
+| 2026-12-21 | New-episode publish notification v1 (approved clients notified when episode is published). | `src/lib/notify.ts`, `src/app/admin/ai-film/actions.ts` | done |
+| 2026-12-21 | Continuity ledger shown in Studio UI and QC validates ledger payoff links/missing planted-event references. | `src/app/admin/ai-film/studio-client.tsx`, `src/lib/ai-film-quality.ts`, `src/app/admin/ai-film/actions.ts` | done (v1) |
+| 2026-12-22 | Batch gap closure: per-episode state snapshots + ledger digest/coverage warnings; agent review gates + re-plan with reviewer notes; Open in Video Editor handoff; watchlist + scheduled release auto-publish. | `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/lib/ai-film-release.ts`, `src/app/movies/*`, `prisma/schema.prisma`, `prisma/migrations/20261222120000_ai_film_watchlist/*` | done (migration needs deploy) |
 
 ---
 
