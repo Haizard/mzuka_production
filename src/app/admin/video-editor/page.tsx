@@ -6681,6 +6681,24 @@ export default function AdminVideoEditorPage() {
                         onAddBus={addBus}
                         onRemoveBus={removeBus}
                       />
+                      <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-900/40 p-3">
+                        <h4 className="text-xs font-medium text-zinc-300">Audio output</h4>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <label className="space-y-1 text-[10px] text-zinc-500">
+                            <span>Channel layout</span>
+                            <select value={(editedPlan as any).audioOutputLayout ?? "stereo"} onChange={(e) => updatePlanDraft({ ...(editedPlan as any), audioOutputLayout: e.target.value as "mono" | "stereo" | "5.1" })} className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white">
+                              <option value="mono">Mono</option>
+                              <option value="stereo">Stereo</option>
+                              <option value="5.1">5.1 surround</option>
+                            </select>
+                          </label>
+                          <label className="space-y-1 text-[10px] text-zinc-500">
+                            <span>Stereo width ({Number((editedPlan as any).audioSpatialWidth ?? 1).toFixed(2)})</span>
+                            <input type="range" min={0} max={2} step={0.05} value={Number((editedPlan as any).audioSpatialWidth ?? 1)} onChange={(e) => updatePlanDraft({ ...(editedPlan as any), audioSpatialWidth: Number(e.target.value) })} className="w-full" />
+                          </label>
+                        </div>
+                        <p className="text-[10px] text-zinc-500">AI can also set these via plan/commands (audioOutputLayout, audioSpatialWidth).</p>
+                      </div>
                       <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
