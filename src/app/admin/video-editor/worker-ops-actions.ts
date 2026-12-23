@@ -3,6 +3,7 @@
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { buildQueueHealth } from "@/lib/video-worker-ops";
+import { loadUnifiedWorkerHealth } from "@/lib/worker-health-server";
 import { recoverStuckVideoEditJobs } from "@/lib/video-edit-worker";
 import { revalidatePath } from "next/cache";
 
@@ -20,8 +21,13 @@ export async function getVideoQueueHealthAction() {
   });
 }
 
+export async function getVideoEditorWorkerHealthAction() {
+  await requireAdminAccess("/admin/video-editor");
+  return loadUnifiedWorkerHealth();
+}
+
 export async function recoverStuckJobsAction() {
-  const user = await requireAdminAccess("/admin/video-editor");
+  await requireAdminAccess("/admin/video-editor");
   const count = await recoverStuckVideoEditJobs();
   revalidatePath("/admin/video-editor");
   return { count };

@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
+import { loadUnifiedWorkerHealth } from "@/lib/worker-health-server";
 
 const BudgetSchema = z.object({
   scopeType: z.enum(["USER", "BOOKING", "PROJECT", "STUDIO"]),
@@ -16,31 +17,52 @@ const BudgetSchema = z.object({
 
 export async function getAiOperationsDashboardAction() {
   await requireAdminAccess("/admin/operations");
-  const [workers, jobs, budgets, audits] = await Promise.all([
+  const [workers, jobs, budgets, audits, health] = await Promise.all([
     prisma.aiWorkerHeartbeat.findMany({ orderBy: { lastSeenAt: "desc" }, take: 50 }),
     prisma.aiStudioJob.findMany({ orderBy: { createdAt: "desc" }, take: 100 }),
     prisma.aiUsageBudget.findMany({ orderBy: { updatedAt: "desc" }, take: 50 }),
     prisma.auditLog.findMany({ orderBy: { createdAt: "desc" }, take: 100, include: { actor: { select: { name: true, email: true } } } }),
+    loadUnifiedWorkerHealth(),
   ]);
   const queueCounts = jobs.reduce<Record<string, number>>((counts, job) => {
     const key = `${job.studio}:${job.status}`;
     counts[key] = (counts[key] ?? 0) + 1;
     return counts;
   }, {});
-  return JSON.parse(JSON.stringify({ workers, jobs, budgets, audits, queueCounts }));
+  return JSON.parse(JSON.stringify({ workers, jobs, budgets, audits, queueCounts, health }));
 }
 
 export async function recoverStaleAiJobsAction() {
   const admin = await requireAdminAccess("/admin/operations");
   const cutoff = new Date(Date.now() - 15 * 60_000);
-  const result = await prisma.aiStudioJob.updateMany({
-    where: { status: { in: ["PROCESSING", "RUNNING"] }, heartbeatAt: { lt: cutoff } },
-    data: { status: "STALE", error: "Worker heartbeat expired.", attempts: { increment: 1 } },
-  });
-  if (result.count) {
-    await prisma.auditLog.create({ data: { actorId: admin.id, action: "AI_STUDIO_JOB_RECOVERED", entity: "AiStudioJob", category: "OPERATIONS", severity: "WARNING", metadata: { count: result.count, cutoff: cutoff.toISOString() } } });
+  const [studioResult, filmResult, imageResult] = await Promise.all([
+    prisma.aiStudioJob.updateMany({
+      where: { status: { in: ["PROCESSING", "RUNNING"] }, heartbeatAt: { lt: cutoff } },
+      data: { status: "STALE", error: "Worker heartbeat expired.", attempts: { increment: 1 } },
+    }),
+    prisma.aiFilmProductionJob.updateMany({
+      where: { status: "PROCESSING", startedAt: { lt: cutoff } },
+      data: { status: "QUEUED", startedAt: null, finishedAt: null, error: "Recovered from /admin/operations after the worker stopped reporting progress." },
+    }),
+    prisma.aiImageJob.updateMany({
+      where: { status: "PROCESSING", startedAt: { lt: cutoff } },
+      data: { status: "QUEUED", startedAt: null, error: "Recovered from /admin/operations after the worker stopped reporting progress." },
+    }),
+  ]);
+  const count = studioResult.count + filmResult.count + imageResult.count;
+  if (count) {
+    await prisma.auditLog.create({
+      data: {
+        actorId: admin.id,
+        action: "AI_STUDIO_JOB_RECOVERED",
+        entity: "AiStudioJob",
+        category: "OPERATIONS",
+        severity: "WARNING",
+        metadata: { count, studioCount: studioResult.count, filmCount: filmResult.count, imageCount: imageResult.count, cutoff: cutoff.toISOString() },
+      },
+    });
   }
-  return { count: result.count };
+  return { count, studioCount: studioResult.count, filmCount: filmResult.count, imageCount: imageResult.count };
 }
 
 export async function createAiUsageBudgetAction(input: z.input<typeof BudgetSchema>) {

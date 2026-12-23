@@ -20,7 +20,7 @@ describe("AI Film Studio planning contracts", () => {
     });
     expect(prompt).toContain("Episode outline count: 12");
     expect(prompt).toContain("continuityStart and continuityEnd");
-    expect(prompt).toContain("balanced by the production planner");
+    expect(prompt).toContain("Episode count must match ceil(total runtime / target episode minutes)");
   });
 
   it("rejects incomplete continuity bibles and shot plans", () => {

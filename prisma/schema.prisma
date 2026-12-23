@@ -1155,6 +1155,12 @@ model AiFilmProject {
   episodeTargetMinutes       Int                   @default(10)
   stylePreset                String                @default("cinematic")
   cameraGrammarPreset        String                @default("stable-cinematic")
+  budgetUsd                  Decimal?              @db.Decimal(10, 4)
+  episodeBudgetUsd           Decimal?              @db.Decimal(10, 4)
+  maxTakesPerShot            Int?
+  maxJobAttempts             Int?
+  allowedVideoProviders      String[]              @default([])
+  budgetAlertPct             Int                   @default(80)
   status                     AiFilmProjectStatus   @default(DEVELOPMENT)
   storyBible                 Json?
   episodeOutline             Json?
@@ -1208,6 +1214,11 @@ model AiFilmEpisode {
   title                    String
   synopsis                 String                    @db.Text
   targetRuntimeSeconds     Int                       @default(600)
+  budgetUsd                Decimal?                  @db.Decimal(10, 4)
+  maxTakesPerShot          Int?
+  maxJobAttempts           Int?
+  allowedVideoProviders    String[]                  @default([])
+  budgetAlertPct           Int?
   screenplay               String?                   @db.Text
   continuityStart          Json?
   continuityEnd            Json?

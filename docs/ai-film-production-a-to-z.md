@@ -2,20 +2,21 @@
 
 ### E2E runbook (deploy validation)
 
-1. Deploy web (Vercel) and ensure migrations applied (including `20261222193000_ai_film_shot_state_snapshots`, `20261222194500_ai_film_episode_variants`).
+1. Deploy web (Vercel) and ensure migrations applied (including `20261222193000_ai_film_shot_state_snapshots`, `20261222194500_ai_film_episode_variants`, `20261223120000_ai_film_budget_controls`).
 2. Rebuild/redeploy Contabo worker with latest `main` and `FAL_KEY` set.
-3. Create a fresh AI film project (do not reuse failed test jobs).
-4. Develop story bible, edit if needed, approve story.
-5. Confirm character/location/prop refs are queued/generated and lock canon refs.
-6. Create Episode 1 only; verify keyframes queue, shot QA gate blocks bad shots, FAL takes generate, take selection works.
-7. Approve shots/episode, confirm ordered next-episode flow (no parallel jump).
-8. Publish episode, confirm public movie page/watch/download and watchlist notification.
-9. Open an episode in Video Editor handoff and confirm version round-trip.
+3. Run `node scripts/deploy-env-check.mjs` against web + worker envs (presence only, no secret values printed) and confirm required groups pass. Rotate any leaked `OPENROUTER_API_KEY` in OpenRouter, then update Vercel and Contabo worker envs.
+4. Create a fresh AI film project (do not reuse failed test jobs).
+5. Develop story bible, edit if needed, approve story.
+6. Confirm character/location/prop refs are queued/generated and lock canon refs.
+7. Create Episode 1 only; verify keyframes queue, shot QA gate blocks bad shots, FAL takes generate, take selection works.
+8. Approve shots/episode, confirm ordered next-episode flow (no parallel jump).
+9. Publish episode, confirm public movie page/watch/download and watchlist notification.
+10. Open an episode in Video Editor handoff and confirm version round-trip.
 
 > Living document. Update this file whenever a gap is closed, a decision changes, or a new gap is found.
 >
 > **Owner:** AI Film Studio / Video Worker / Admin
-> **Last updated:** 2026-12-22
+> **Last updated:** 2026-12-23
 > **Status legend:** `[x]` done · `[~]` partial · `[ ]` not started
 
 ---
@@ -364,6 +365,11 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-22 | Canon/artifacts/presets batch: style + camera grammar presets; `AiFilmProp` + prop refs/gating; locked reference assets; compiled shot canon prompt (presets, props, previous-shot end state, ledger digest); script-doctor pass; `AiFilmArtifact` inventory; take history + select-take; `AiFilmEpisodeVersion` assembly + Video Editor round-trip + apply-version; artifact/take media routes; production metrics action/panel; Studio refs/locks/inventory UI. | `prisma/schema.prisma`, `prisma/migrations/20261222180000_ai_film_canon_artifacts_presets/*`, `src/lib/ai-film-presets.ts`, `src/lib/ai-film-studio.ts`, `src/lib/ai-film-episode-planner.ts`, `src/lib/ai-film-refs.ts`, `src/lib/ai-film-story.ts`, `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `src/app/api/admin/ai-film/takes/*`, `src/app/api/admin/ai-film/artifacts/*` | done (migration needs deploy) |
 | 2026-12-22 | Story bible edit/re-approval action with continuity validation + QA report; StoryBible UI shows hook/cliffhanger/callback/plant IDs and ledger warnings; hard shot-approval QA gate (keyframe/ref/camera/continuity/script) records QA artifacts; per-shot `stateSnapshot` persisted (migration); final-QC/story/episode QA reports aggregated in production metrics; golden pure-logic check script added. | `prisma/schema.prisma`, `prisma/migrations/20261222193000_ai_film_shot_state_snapshots/*`, `src/lib/ai-film-quality.ts`, `src/lib/ai-film-artifacts.ts`, `src/lib/ai-film-story.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `scripts/ai-film-golden-check.ts`, `package.json`, `docs/ai-film-production-a-to-z.md` | done (migration needs deploy; golden runtime blocked on local esbuild mismatch, tsc passes) |
 | 2026-12-22 | Episode variant overlay support: `episodeVariants` on characters/locations/props (migration), resolved into canon prompt + per-shot snapshots by episode number. Added shot QA preview action/button and kept artifact inventory open links/metrics QA aggregation. | `prisma/schema.prisma`, `prisma/migrations/20261222194500_ai_film_episode_variants/*`, `src/lib/ai-film-quality.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, `docs/ai-film-production-a-to-z.md` | done (migration needs deploy) |
+| 2026-12-23 | Budget controls: per-project and per-episode spend caps, alert threshold, max takes per shot, max job attempts, and video-provider allowlist (schema + migration `20261223120000_ai_film_budget_controls`); pure evaluation helper; queue + worker enforcement with non-fallback `VALIDATION` failures; Decimal-safe Studio summary; budget controls panel in Studio advanced view. | `prisma/schema.prisma`, `prisma/migrations/20261223120000_ai_film_budget_controls/*`, `src/lib/ai-film-budget.ts`, `src/lib/job-failure-codes.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/budget-controls-panel.tsx`, `src/app/admin/ai-film/studio-client.tsx` | done (migration needs deploy; unit tests added) |
+| 2026-12-23 | One-click "Fix for publish" preset: pure publish-readiness checklist (`location`/prop/character refs, keyframes, shots, voice consent, assembly, audio, subtitles, delivery QC, episode approval) plus safe fix actions that queue references/keyframes/shots/assembly/audio/subtitles/delivery without bypassing shot QA, voice consent, subtitle validity, delivery QC, or human episode approval; readiness checklist + button wired into active Studio episode cards. | `src/lib/ai-film-readiness.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx` | done (unit tests added) |
+| 2026-12-23 | Unified worker health + queue dashboard alerts across video editor, AI film, and AI image queues with worker heartbeat staleness, failure-code breakdown, alert severity, recovery links; wired into Studio, Video Editor queue banner, and `/admin/operations`; stale-job recovery now covers AI film and AI image jobs too. | `src/lib/unified-worker-health.ts`, `src/lib/worker-health-server.ts`, `src/app/admin/ai-film/worker-health-actions.ts`, `src/app/admin/ai-film/worker-health-panel.tsx`, `src/app/admin/video-editor/queue-health-banner.tsx`, `src/app/admin/video-editor/worker-ops-actions.ts`, `src/app/admin/operations/actions.ts`, `src/app/admin/operations/operations-client.tsx` | done (unit tests added) |
+| 2026-12-23 | FFmpeg render smoke actually executed and passed using `ffmpeg-static` (test clip generation + stereo, stereo-width, and 5.1 renders); added `video:smoke` script entry. | `scripts/video-editor-render-smoke.mjs`, `package.json` | done (verified locally) |
+| 2026-12-23 | Deploy env presence checker (`node scripts/deploy-env-check.mjs` / `ops:env-check`, no secret values printed), local presence check run, deploy checklist expanded; OpenRouter key rotation remains manual in OpenRouter dashboard and deploy envs. | `scripts/deploy-env-check.mjs`, `package.json`, `docs/ai-film-production-a-to-z.md` | done (local check run; deploy env run blocked without credentials) |
 
 ---
 

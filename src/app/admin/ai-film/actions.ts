@@ -24,6 +24,16 @@ import { notifyAiFilmAudienceForEpisode } from "@/lib/ai-film-release";
 import { deleteS3Object } from "@/lib/s3";
 import { deleteR2Object } from "@/lib/r2";
 import { getVideoEditStorageProvider, removeLocalMediaFile } from "@/lib/video-editor-storage";
+import {
+  AI_FILM_VIDEO_PROVIDER_OPTIONS,
+  aiFilmProviderPolicyError,
+  estimateAiFilmShotCostUsd,
+  evaluateAiFilmBudget,
+  normalizeAiFilmProviderList,
+  optionalUsd,
+  resolveAiFilmBudgetControls,
+} from "@/lib/ai-film-budget";
+import { computeAiFilmEpisodePublishReadiness } from "@/lib/ai-film-readiness";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -80,7 +90,7 @@ async function isFilmPlannerConfigured() {
 
 export async function listAiFilmProjectsAction() {
   const user = await requireAdminAccess("/admin/ai-film");
-  return prisma.aiFilmProject.findMany({
+  const projects = await prisma.aiFilmProject.findMany({
     where: { createdById: user.id },
     orderBy: { updatedAt: "desc" },
     take: 50,
@@ -88,6 +98,7 @@ export async function listAiFilmProjectsAction() {
       id: true, title: true, premise: true, genre: true,
       targetRuntimeMinutes: true, episodeTargetMinutes: true, sourceScript: true,
       stylePreset: true, cameraGrammarPreset: true,
+      budgetUsd: true, episodeBudgetUsd: true, maxTakesPerShot: true, maxJobAttempts: true, allowedVideoProviders: true, budgetAlertPct: true,
       status: true, storyBible: true, continuityLedger: true, approvedStoryAt: true, updatedAt: true, finalOutputKey: true, scriptImportReport: true, finalQc: true, finalQcAt: true,
       publicSlug: true, publicStatus: true, publicSynopsis: true,
       productionJobs: { where: { task: "STORY_BIBLE" }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, attempts: true, maxAttempts: true, provider: true, modelId: true, providerJobId: true, result: true } },
@@ -97,6 +108,7 @@ export async function listAiFilmProjectsAction() {
         select: {
           id: true, episodeNumber: true, title: true, synopsis: true,
           targetRuntimeSeconds: true, status: true, outputKey: true, rawOutputKey: true, audioFinishedAt: true,
+          budgetUsd: true, maxTakesPerShot: true, maxJobAttempts: true, allowedVideoProviders: true, budgetAlertPct: true,
           audioMixReport: true, audioSettings: true, subtitleSrtKey: true, subtitleVttKey: true,
           subtitleLanguage: true, subtitleCues: true, subtitlesReviewedAt: true, deliveryOutputKey: true,
           deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true, continuityGraph: true,
@@ -116,7 +128,55 @@ export async function listAiFilmProjectsAction() {
       characters: { orderBy: { name: "asc" }, select: { id: true, name: true, role: true, storyDescription: true, visualDescription: true, voiceDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
       locations: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
       props: { orderBy: { name: "asc" }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+      voiceRecords: { select: { shotId: true, episodeId: true, consentStatus: true, lipSyncStatus: true } },
     },
+  });
+  const projectIds = projects.map((project) => project.id);
+  const budgetJobs = projectIds.length
+    ? await prisma.aiFilmProductionJob.findMany({
+        where: { projectId: { in: projectIds } },
+        select: { id: true, projectId: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
+      })
+    : [];
+  const jobsByProject = new Map<string, typeof budgetJobs>();
+  for (const job of budgetJobs) {
+    const bucket = jobsByProject.get(job.projectId) ?? [];
+    bucket.push(job);
+    jobsByProject.set(job.projectId, bucket);
+  }
+  return projects.map((project) => {
+    const jobs = jobsByProject.get(project.id) ?? [];
+    const projectBudgetInput = {
+      budgetUsd: project.budgetUsd,
+      episodeBudgetUsd: project.episodeBudgetUsd,
+      maxTakesPerShot: project.maxTakesPerShot,
+      maxJobAttempts: project.maxJobAttempts,
+      allowedVideoProviders: project.allowedVideoProviders,
+      budgetAlertPct: project.budgetAlertPct,
+    };
+    return {
+      ...project,
+      budgetUsd: optionalUsd(project.budgetUsd),
+      episodeBudgetUsd: optionalUsd(project.episodeBudgetUsd),
+      budget: evaluateAiFilmBudget({ project: projectBudgetInput, jobs }),
+      episodes: project.episodes.map((episode) => {
+        const episodeBudgetInput = {
+          id: episode.id,
+          episodeNumber: episode.episodeNumber,
+          budgetUsd: episode.budgetUsd,
+          maxTakesPerShot: episode.maxTakesPerShot,
+          maxJobAttempts: episode.maxJobAttempts,
+          allowedVideoProviders: episode.allowedVideoProviders,
+          budgetAlertPct: episode.budgetAlertPct,
+        };
+        const budget = evaluateAiFilmBudget({ project: projectBudgetInput, episode: episodeBudgetInput, jobs });
+        return {
+          ...episode,
+          budgetUsd: optionalUsd(episode.budgetUsd),
+          budget,
+        };
+      }),
+    };
   });
 }
 
@@ -921,6 +981,25 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
   const providerRoute = platformBrain.providerRoute;
   const blockers = platformBrainBlockers(platformBrain);
   if (!providerRoute || blockers.length > 0) return { success: false as const, error: blockers[0] ?? "The platform brain could not select an executable film provider." };
+  const budgetControls = resolveAiFilmBudgetControls({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+  });
+  const providerPolicyError = aiFilmProviderPolicyError(budgetControls, providerRoute.provider);
+  if (providerPolicyError) return { success: false as const, error: providerPolicyError };
+  const estimatedDurationSeconds = Math.max(5, Math.min(10, shot.durationSeconds || 5));
+  const estimatedCostUsd = estimateAiFilmShotCostUsd(providerRoute.provider, estimatedDurationSeconds);
+  const budgetJobs = await prisma.aiFilmProductionJob.findMany({
+    where: { projectId: shot.scene.episode.projectId },
+    select: { id: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
+  });
+  const budget = evaluateAiFilmBudget({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+    jobs: budgetJobs,
+    additionalEstimatedUsd: estimatedCostUsd,
+  });
+  if (!budget.allowed) return { success: false as const, error: budget.blockers[0] ?? "Insufficient AI film budget for this shot." };
   if (shot.status !== "PLANNED" && shot.status !== "FAILED") return { success: false as const, error: "This shot is already queued or waiting for review." };
   const projectId = shot.scene.episode.projectId;
   const project = shot.scene.episode.project;
@@ -1007,9 +1086,10 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
         task: "SHOT_VIDEO",
         status: "QUEUED",
         provider: providerRoute.provider,
-        modelId: providerRoute.provider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
+        modelId: providerRoute.provider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : providerRoute.provider === "FAL" ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/veo3.1/fast" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
+        maxAttempts: budget.controls.maxJobAttempts,
         request: { prompt, durationSeconds: shot.durationSeconds, resolution: parsed.data.resolution, aspectRatio: "16:9", referenceAssetIds, providerRoute, platformBrain },
-        estimatedCostUsd: null,
+        estimatedCostUsd,
       },
       select: { id: true },
     });
@@ -1744,4 +1824,247 @@ export async function getAiFilmProductionMetricsAction(projectIdInput: unknown) 
       generatedAt: new Date().toISOString(),
     },
   };
+}
+
+const NullableBudgetUsdSchema = z.number().finite().min(0).max(1_000_000).nullable().optional();
+const BudgetProviderListSchema = z
+  .array(z.string().trim().min(1).max(40))
+  .max(10)
+  .transform((list) => normalizeAiFilmProviderList(list))
+  .refine(
+    (list) => list.every((provider) => (AI_FILM_VIDEO_PROVIDER_OPTIONS as readonly string[]).includes(provider)),
+    "Choose valid video providers.",
+  );
+
+const BudgetControlsSchema = z.object({
+  projectId: z.string().cuid(),
+  budgetUsd: NullableBudgetUsdSchema,
+  episodeBudgetUsd: NullableBudgetUsdSchema,
+  maxTakesPerShot: z.number().int().min(1).max(20).nullable().optional(),
+  maxJobAttempts: z.number().int().min(1).max(10).nullable().optional(),
+  allowedVideoProviders: BudgetProviderListSchema.optional(),
+  budgetAlertPct: z.number().int().min(1).max(100).optional(),
+  episodeOverrides: z
+    .array(
+      z.object({
+        episodeId: z.string().cuid(),
+        budgetUsd: NullableBudgetUsdSchema,
+        maxTakesPerShot: z.number().int().min(1).max(20).nullable().optional(),
+        maxJobAttempts: z.number().int().min(1).max(10).nullable().optional(),
+        allowedVideoProviders: BudgetProviderListSchema.optional(),
+        budgetAlertPct: z.number().int().min(1).max(100).nullable().optional(),
+      }),
+    )
+    .max(100)
+    .optional(),
+});
+
+export async function updateAiFilmBudgetControlsAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = BudgetControlsSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the AI film budget controls." };
+  }
+  const data = parsed.data;
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: data.projectId, createdById: user.id }, select: { id: true, title: true } });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  const overrideIds = [...new Set((data.episodeOverrides ?? []).map((override) => override.episodeId))];
+  if (overrideIds.length > 0) {
+    const matching = await prisma.aiFilmEpisode.count({ where: { projectId: project.id, id: { in: overrideIds } } });
+    if (matching !== overrideIds.length) return { success: false as const, error: "One or more episode budget overrides do not belong to this film project." };
+  }
+  const projectData: Prisma.AiFilmProjectUpdateInput = {};
+  if (data.budgetUsd !== undefined) projectData.budgetUsd = data.budgetUsd;
+  if (data.episodeBudgetUsd !== undefined) projectData.episodeBudgetUsd = data.episodeBudgetUsd;
+  if (data.maxTakesPerShot !== undefined) projectData.maxTakesPerShot = data.maxTakesPerShot;
+  if (data.maxJobAttempts !== undefined) projectData.maxJobAttempts = data.maxJobAttempts;
+  if (data.allowedVideoProviders !== undefined) projectData.allowedVideoProviders = data.allowedVideoProviders;
+  if (data.budgetAlertPct !== undefined) projectData.budgetAlertPct = data.budgetAlertPct;
+  await prisma.$transaction(async (tx) => {
+    await tx.aiFilmProject.update({ where: { id: project.id }, data: projectData });
+    for (const override of data.episodeOverrides ?? []) {
+      const episodeData: Prisma.AiFilmEpisodeUpdateInput = {};
+      if (override.budgetUsd !== undefined) episodeData.budgetUsd = override.budgetUsd;
+      if (override.maxTakesPerShot !== undefined) episodeData.maxTakesPerShot = override.maxTakesPerShot;
+      if (override.maxJobAttempts !== undefined) episodeData.maxJobAttempts = override.maxJobAttempts;
+      if (override.allowedVideoProviders !== undefined) episodeData.allowedVideoProviders = override.allowedVideoProviders;
+      if (override.budgetAlertPct !== undefined) episodeData.budgetAlertPct = override.budgetAlertPct;
+      await tx.aiFilmEpisode.update({ where: { id: override.episodeId }, data: episodeData });
+    }
+    await tx.auditLog.create({
+      data: {
+        actorId: user.id,
+        action: "AI_STUDIO_BUDGET_UPDATED",
+        entity: "AiFilmProject",
+        entityId: project.id,
+        category: "COST_CONTROL",
+        severity: "INFO",
+        metadata: {
+          budgetUsd: data.budgetUsd ?? null,
+          episodeBudgetUsd: data.episodeBudgetUsd ?? null,
+          maxTakesPerShot: data.maxTakesPerShot ?? null,
+          maxJobAttempts: data.maxJobAttempts ?? null,
+          allowedVideoProviders: data.allowedVideoProviders ?? null,
+          budgetAlertPct: data.budgetAlertPct ?? null,
+          episodeOverrideCount: data.episodeOverrides?.length ?? 0,
+        },
+      },
+    });
+  });
+  return { success: true as const };
+}
+
+async function loadAiFilmEpisodePublishReadiness(userId: string, episodeId: string) {
+  const episode = await prisma.aiFilmEpisode.findFirst({
+    where: { id: episodeId, project: { createdById: userId } },
+    select: {
+      id: true,
+      episodeNumber: true,
+      title: true,
+      status: true,
+      targetRuntimeSeconds: true,
+      rawOutputKey: true,
+      outputKey: true,
+      audioFinishedAt: true,
+      audioMixReport: true,
+      subtitleCues: true,
+      subtitlesReviewedAt: true,
+      deliveryOutputKey: true,
+      deliveryReadyAt: true,
+      deliveryManifest: true,
+      publicStatus: true,
+      project: {
+        select: {
+          id: true,
+          approvedStoryAt: true,
+          characters: { orderBy: { name: "asc" }, select: { name: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+          locations: { orderBy: { name: "asc" }, select: { name: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+          props: { orderBy: { name: "asc" }, select: { name: true, referenceAssetIds: true, lockedReferenceAssetId: true } },
+        },
+      },
+      scenes: {
+        orderBy: { sceneNumber: "asc" },
+        select: {
+          id: true,
+          sceneNumber: true,
+          shots: {
+            orderBy: { shotNumber: "asc" },
+            select: { id: true, shotNumber: true, status: true, keyframeAssetId: true, selectedOutputKey: true, durationSeconds: true },
+          },
+        },
+      },
+      productionJobs: { where: { status: { in: ["QUEUED", "PROCESSING"] } }, select: { task: true } },
+    },
+  });
+  if (!episode) return null;
+  const shotIds = episode.scenes.flatMap((scene) => scene.shots.map((shot) => shot.id));
+  const voiceRecords = shotIds.length > 0
+    ? await prisma.aiFilmVoiceRecord.findMany({
+        where: { projectId: episode.project.id, shotId: { in: shotIds } },
+        select: { shotId: true, episodeId: true, consentStatus: true, lipSyncStatus: true },
+      })
+    : [];
+  const readiness = computeAiFilmEpisodePublishReadiness({
+    project: episode.project,
+    episode,
+    voiceRecords,
+    activeTasks: episode.productionJobs.map((job) => job.task),
+  });
+  return { episode, readiness };
+}
+
+export async function getAiFilmEpisodePublishReadinessAction(episodeIdInput: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const episodeId = z.string().cuid().safeParse(episodeIdInput);
+  if (!episodeId.success) return { success: false as const, error: "Choose a valid episode." };
+  const loaded = await loadAiFilmEpisodePublishReadiness(user.id, episodeId.data);
+  if (!loaded) return { success: false as const, error: "Episode not found." };
+  return { success: true as const, readiness: loaded.readiness };
+}
+
+export async function fixAiFilmEpisodeForPublishAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({ episodeId: z.string().cuid() }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid episode." };
+  const loaded = await loadAiFilmEpisodePublishReadiness(user.id, parsed.data.episodeId);
+  if (!loaded) return { success: false as const, error: "Episode not found." };
+  const { episode, readiness } = loaded;
+  const fixable = new Set(readiness.fixableActions);
+  const actionsRun: string[] = [];
+  const actionErrors: string[] = [];
+
+  if (fixable.has("queue_references")) {
+    const [characterRefs, locationRefs, propRefs] = await Promise.all([
+      queueMissingAiFilmCharacterReferenceJobs({ projectId: episode.project.id, createdById: user.id }),
+      queueMissingAiFilmLocationReferenceJobs({ projectId: episode.project.id, createdById: user.id }),
+      queueMissingAiFilmPropReferenceJobs({ projectId: episode.project.id, createdById: user.id }),
+    ]);
+    actionsRun.push(`queue_references:${characterRefs.queued + locationRefs.queued + propRefs.queued}`);
+  }
+  if (fixable.has("queue_keyframes")) {
+    let queued = 0;
+    for (const scene of episode.scenes) {
+      const result = await queueMissingAiFilmShotKeyframeJobs({ projectId: episode.project.id, createdById: user.id, sceneId: scene.id });
+      queued += result.queued;
+    }
+    actionsRun.push(`queue_keyframes:${queued}`);
+  }
+  if (fixable.has("queue_shots")) {
+    const plannedShots = episode.scenes.flatMap((scene) => scene.shots).filter((shot) => shot.status === "PLANNED" || shot.status === "FAILED");
+    let queued = 0;
+    for (const shot of plannedShots) {
+      const result = await queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: "720p" });
+      if (result.success) queued += 1;
+      else actionErrors.push(`Shot ${shot.shotNumber}: ${result.error}`);
+    }
+    actionsRun.push(`queue_shots:${queued}`);
+  }
+  if (fixable.has("queue_assembly")) {
+    const result = await queueAiFilmEpisodeAssemblyAction({ episodeId: episode.id, resolution: "1080p" });
+    if (result.success) actionsRun.push("queue_assembly:1");
+    else actionErrors.push(result.error);
+  }
+  if (fixable.has("queue_audio")) {
+    const result = await finishAiFilmEpisodeAudioAction({ episodeId: episode.id, targetLufs: "-16", enhanceDialogue: true, musicVolume: 0.18 });
+    if (result.success) actionsRun.push("queue_audio:1");
+    else actionErrors.push(result.error);
+  }
+  if (fixable.has("queue_subtitles")) {
+    const result = await generateAiFilmEpisodeSubtitlesAction({ episodeId: episode.id, language: "en" });
+    if (result.success) actionsRun.push("queue_subtitles:1");
+    else actionErrors.push(result.error);
+  }
+  if (fixable.has("approve_subtitles")) {
+    const result = await approveAiFilmSubtitlesAction(episode.id);
+    if (result.success) actionsRun.push("approve_subtitles:1");
+    else actionErrors.push(result.error);
+  }
+  if (fixable.has("queue_delivery")) {
+    const result = await queueAiFilmEpisodeDeliveryAction(episode.id);
+    if (result.success) actionsRun.push("queue_delivery:1");
+    else actionErrors.push(result.error);
+  }
+
+  await prisma.auditLog.create({
+    data: {
+      actorId: user.id,
+      action: "AI_FILM_QC_UPDATED",
+      entity: "AiFilmEpisode",
+      entityId: episode.id,
+      metadata: { section: "fixForPublish", actionsRun, actionErrors, remainingBlockers: readiness.blockers.length },
+    },
+  });
+  if (actionErrors.length > 0) {
+    return { success: false as const, error: actionErrors[0] ?? "Some publish fixes could not be queued.", actionsRun, actionErrors, readiness };
+  }
+  if (actionsRun.length === 0) {
+    return {
+      success: readiness.fixableActions.length === 0,
+      error: readiness.fixableActions.length === 0 ? "No safe automatic fix is available. Resolve the blockers shown in the checklist." : "No fix was queued.",
+      actionsRun,
+      actionErrors,
+      readiness,
+    };
+  }
+  return { success: true as const, actionsRun, actionErrors, readiness };
 }

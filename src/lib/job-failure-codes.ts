@@ -16,6 +16,7 @@ export function classifyJobFailureReason(error: unknown): JobFailureReasonCode {
   const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
   if (!message) return "UNKNOWN";
   if (message.includes("cancelled") || message.includes("canceled")) return "CANCELLED";
+  if (/budget guard|ai budget|budget cap|max takes per shot|not allowed for this film project|not an allowed video provider/.test(message)) return "VALIDATION";
   if (message.includes("unauthorized") || message.includes("forbidden") || message.includes("api key") || message.includes("invalid key") || message.includes("401") || message.includes("403")) return "AUTH";
   if (message.includes("billing") || message.includes("quota") || message.includes("insufficient") || message.includes("payment") || message.includes("credits")) return "BILLING";
   if (message.includes("rate limit") || message.includes("429") || message.includes("too many requests")) return "RATE_LIMIT";
