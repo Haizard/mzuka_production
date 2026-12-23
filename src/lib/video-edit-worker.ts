@@ -230,6 +230,13 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
       return;
     }
   }
+  const maxTakesPerShot = Math.max(1, Number(process.env.AI_FILM_MAX_TAKES_PER_SHOT ?? process.env.AI_FILM_MAX_SHOT_RETRIES ?? 5));
+  const completedTakes = await prisma.aiFilmProductionJob.count({ where: { shotId: shot.id, task: "SHOT_VIDEO", status: "COMPLETED" } });
+  if (completedTakes >= maxTakesPerShot) {
+    await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: "PROCESSING" }, data: { status: "FAILED", error: formatClassifiedFailure(`Budget guard: max takes per shot reached (${maxTakesPerShot}).`), finishedAt: new Date() } });
+    await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "REVIEW" } });
+    return;
+  }
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   const requestReferenceIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
