@@ -132,6 +132,7 @@ import { buildAiFilmEpisodeStateSnapshots, buildAiFilmShotStateSnapshot, compile
 import { buildAiFilmShotKeyframePrompt, buildAiFilmStorageKey, hasAiFilmReference, normalizeAiFilmReferenceIds, preferredAiFilmReferenceIds, queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs, queueMissingAiFilmShotKeyframeJobs } from "@/lib/ai-film-refs";
 import { buildSocialCaptionCues, normalizeSocialBrandColor } from "@/lib/social-video-workflow";
 import { generateGeminiImage } from "@/lib/ai-image-provider";
+import { generateMinimaxFilmImage } from "@/lib/minimax-film-image";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
@@ -1034,7 +1035,9 @@ async function processAiImageJob(jobId: string, workspace: string) {
     await downloadR2ObjectToFile(job.sourceStorageKey, sourcePath, 20_000_000);
     source = { bytes: await readFile(sourcePath), mimeType: job.sourceMimeType };
   }
-  const generated = await generateGeminiImage(job.prompt, source);
+  const generated = job.filmProjectId
+    ? await generateMinimaxFilmImage(job.prompt, source)
+    : await generateGeminiImage(job.prompt, source);
   const generatedMetadata = await sharp(generated.bytes).metadata();
   if (!generatedMetadata.width || !generatedMetadata.height
     || generatedMetadata.width > 16_000 || generatedMetadata.height > 16_000

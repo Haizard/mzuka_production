@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getMinimaxM4BaseUrl,
   getMinimaxM4Model,
+  getMinimaxFilmTextModel,
   ProceduralSceneBundleSchema,
 } from "@/lib/minimax-m4";
 
@@ -23,6 +24,16 @@ describe("MiniMax M4 procedural provider", () => {
   it("removes quotes preserved by Docker env files from the model ID", () => {
     vi.stubEnv("MINIMAX_M4_MODEL_ID", '"MiniMax-M4"');
     expect(getMinimaxM4Model()).toBe("MiniMax-M4");
+  });
+
+  it("uses M3.1 Flash for episode work and allows task-specific model overrides", () => {
+    vi.stubEnv("MINIMAX_FILM_EPISODE_MODEL_ID", "");
+    vi.stubEnv("MINIMAX_FILM_STORY_MODEL_ID", "");
+    vi.stubEnv("MINIMAX_FILM_PROCEDURAL_MODEL_ID", "");
+    expect(getMinimaxFilmTextModel("episode")).toBe("MiniMax-M3.1-Flash");
+    expect(getMinimaxFilmTextModel("story")).toBe("MiniMax-M4");
+    vi.stubEnv("MINIMAX_FILM_EPISODE_MODEL_ID", '"MiniMax-M4"');
+    expect(getMinimaxFilmTextModel("episode")).toBe("MiniMax-M4");
   });
 
   it("accepts a bounded Three.js scene bundle", () => {

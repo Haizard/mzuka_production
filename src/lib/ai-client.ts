@@ -256,14 +256,32 @@ export async function generateGeminiText(
 }
 
 /**
- * MiniMax M4 is the primary text planner. Configured OpenRouter, Gemini, and
- * OpenAI providers remain fallbacks; media generation stays modality-specific.
+ * General planning prefers MiniMax and can fall back to other configured text
+ * providers. AI Film opts into MiniMax-only routing at its call sites.
  */
 export async function generatePlannerTextWithFallback(
   systemPrompt: string,
   userPrompt: string,
-  options?: { maxTokens?: number; temperature?: number; responseMimeType?: string; preferPaid?: boolean },
+  options?: { maxTokens?: number; temperature?: number; responseMimeType?: string; preferPaid?: boolean; model?: string; effort?: "low" | "medium" | "high" | "xhigh" | "max"; minimaxOnly?: boolean },
 ) {
+  if (options?.minimaxOnly) {
+    if (!(await isMinimaxM4Configured())) {
+      throw new Error("MiniMax is required for this AI Film task, but no MiniMax API key is configured.");
+    }
+    const minimaxSystemPrompt = options.responseMimeType === "application/json"
+      ? `${systemPrompt}\n\nReturn only valid JSON. Do not include markdown fences or any text outside the JSON object.`
+      : systemPrompt;
+    const result = await generateMinimaxM4Text({
+      system: minimaxSystemPrompt,
+      prompt: userPrompt,
+      maxTokens: options.maxTokens,
+      effort: options.effort ?? "medium",
+      model: options.model,
+    });
+    console.info(`[ai-film] Completed text planning with MiniMax ${result.model}.`);
+    return result.text;
+  }
+
   if (await isMinimaxM4Configured()) {
     try {
       const minimaxSystemPrompt = options?.responseMimeType === "application/json"
@@ -273,9 +291,10 @@ export async function generatePlannerTextWithFallback(
         system: minimaxSystemPrompt,
         prompt: userPrompt,
         maxTokens: options?.maxTokens,
-        effort: "medium",
+        effort: options?.effort ?? "medium",
+        model: options?.model,
       });
-      console.info("[ai] Completed text planning with MiniMax M4.");
+      console.info(`[ai] Completed text planning with MiniMax ${result.model}.`);
       return result.text;
     } catch (minimaxError) {
       console.warn("[ai] MiniMax M4 planner failed; trying configured text fallbacks:", minimaxError);

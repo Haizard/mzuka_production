@@ -88,6 +88,33 @@ describe("MiniMax-first text generation", () => {
     expect(generateOpenRouterText).toHaveBeenCalledOnce();
   });
 
+  it("does not switch providers for MiniMax-only AI Film planning", async () => {
+    const result = await generatePlannerTextWithFallback("Episode planner.", "Episode details.", {
+      maxTokens: 10000,
+      responseMimeType: "application/json",
+      model: "MiniMax-M3.1-Flash",
+      effort: "low",
+      minimaxOnly: true,
+    });
+
+    expect(result).toBe("MiniMax response");
+    expect(generateMinimaxM4Text).toHaveBeenCalledWith(expect.objectContaining({
+      model: "MiniMax-M3.1-Flash",
+      effort: "low",
+    }));
+    expect(generateOpenRouterText).not.toHaveBeenCalled();
+  });
+
+  it("surfaces MiniMax errors without using external text fallbacks for AI Film", async () => {
+    vi.mocked(generateMinimaxM4Text).mockRejectedValueOnce(new Error("MiniMax unavailable"));
+    vi.mocked(isOpenRouterConfigured).mockReturnValue(true);
+
+    await expect(generatePlannerTextWithFallback("Episode planner.", "Episode details.", {
+      minimaxOnly: true,
+    })).rejects.toThrow("MiniMax unavailable");
+    expect(generateOpenRouterText).not.toHaveBeenCalled();
+  });
+
   it("counts an available MiniMax key as a configured text planner", async () => {
     await expect(isTextPlannerConfigured()).resolves.toBe(true);
   });

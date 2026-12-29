@@ -13,6 +13,7 @@ import {
 import { queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs } from "@/lib/ai-film-refs";
 import { validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
 import { buildAiFilmImportedScenes, hasAiFilmScreenplaySceneHeadings } from "@/lib/ai-film-script-import";
+import { getMinimaxFilmTextModel } from "@/lib/minimax-m4";
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
   const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
@@ -55,7 +56,7 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     raw = await generatePlannerTextWithFallback(
       "You are a disciplined screenwriter and production planner. Follow the requested JSON schema exactly. Preserve cause and effect, character motivation, and continuity.",
       prompt,
-      { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json", preferPaid: true },
+      { maxTokens: 12_000, temperature: 0.45, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("story") },
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "The text planner failed.";
@@ -70,7 +71,7 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     const repaired = await generatePlannerTextWithFallback(
       "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly the story-bible contract requested by the user prompt. Do not wrap it in storyBible, story, plan, film, title, or project keys.",
       `${prompt}\n\nYour previous response was invalid. Convert it into the exact story-bible contract requested above.\n\nINVALID RESPONSE:\n${raw}`,
-      { maxTokens: 12_000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
+      { maxTokens: 12_000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("story") },
     );
     try {
       story = parseStoryBible(extractAiFilmJson(repaired));
@@ -116,7 +117,7 @@ export async function generateAiFilmStoryForProject(projectId: string) {
       const repairedReferences = await generatePlannerTextWithFallback(
         "You are a strict continuity editor. Correct only invalid name references; preserve all other story content exactly.",
         repairPrompt,
-        { maxTokens: 12_000, temperature: 0, responseMimeType: "application/json", preferPaid: true },
+        { maxTokens: 12_000, temperature: 0, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("story") },
       );
       story = parseStoryBible(extractAiFilmJson(repairedReferences));
       referenceErrors = storyReferenceErrors();

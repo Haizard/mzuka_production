@@ -1,4 +1,4 @@
-import { generateMinimaxM4Text } from "@/lib/minimax-m4";
+import { generateMinimaxM4Text, getMinimaxFilmTextModel } from "@/lib/minimax-m4";
 
 export type ProceduralCodeAgentInput = {
   system: string;
@@ -23,7 +23,7 @@ export interface ProceduralCodeAgent {
 
 const minimaxM4CodeAgent: ProceduralCodeAgent = {
   async generate(input) {
-    const response = await generateMinimaxM4Text(input);
+    const response = await generateMinimaxM4Text({ ...input, model: getMinimaxFilmTextModel("procedural") });
     return {
       text: response.text,
       provider: "MINIMAX_M4",

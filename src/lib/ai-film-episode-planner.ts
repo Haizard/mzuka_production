@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { generatePlannerTextWithFallback } from "@/lib/ai-client";
+import { getMinimaxFilmTextModel } from "@/lib/minimax-m4";
 import {
   AiFilmEpisodeBreakdownSchema,
   AiFilmSceneShotListSchema,
@@ -213,7 +214,7 @@ export async function generateAiFilmEpisodeBreakdown(input: {
   const raw = await generatePlannerTextWithFallback(
     "You are a film director and first assistant director creating a continuity-accurate scene breakdown. Follow the JSON schema and use only canonical story elements.",
     prompt,
-    { maxTokens: 10_000, temperature: 0.35, responseMimeType: "application/json", preferPaid: true },
+    { maxTokens: 10_000, temperature: 0.35, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
   );
   let breakdown: z.infer<typeof AiFilmEpisodeBreakdownSchema>;
   try {
@@ -223,7 +224,7 @@ export async function generateAiFilmEpisodeBreakdown(input: {
     const repaired = await generatePlannerTextWithFallback(
       "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. The JSON must have a scenes array; every scene must contain only sceneNumber, heading, summary, screenplay, targetDurationSeconds, continuityIn, and continuityOut. Do not return episode-outline fields such as title, synopsis, continuityStart, continuityEnd, characterNames, or locationNames.",
       `${prompt}\n\nYour previous response was invalid. Convert the response below into the required scene-breakdown contract. Do not copy its episode-outline field names.\n\nINVALID RESPONSE:\n${raw}`,
-      { maxTokens: 10_000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
+      { maxTokens: 10_000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
     );
     breakdown = AiFilmEpisodeBreakdownSchema.parse(normalizeAiFilmEpisodeBreakdownCandidate(extractAiFilmJson(repaired), input.targetRuntimeSeconds));
   }
@@ -263,7 +264,7 @@ export async function runAiFilmScriptDoctor(input: {
   const raw = await generatePlannerTextWithFallback(
     "You are a script doctor. Return only strict JSON matching the requested contract. Preserve canonical character, location, and prop names exactly.",
     prompt,
-    { maxTokens: 10_000, temperature: 0.25, responseMimeType: "application/json", preferPaid: true },
+    { maxTokens: 10_000, temperature: 0.25, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
   );
 
   try {
@@ -295,7 +296,7 @@ export async function generateAiFilmSceneCoverage(input: {
   const raw = await generatePlannerTextWithFallback(
     "You are a cinematographer and script supervisor designing cuttable, production-ready shot coverage. Follow the schema exactly.",
     prompt,
-    { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json", preferPaid: true },
+    { maxTokens: 7000, temperature: 0.3, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
   );
   const continuityIn = typeof input.scene.continuityIn === "string" ? input.scene.continuityIn : JSON.stringify(input.scene.continuityIn ?? "Continue from the prior scene");
   const continuityOut = typeof input.scene.continuityOut === "string" ? input.scene.continuityOut : JSON.stringify(input.scene.continuityOut ?? "Carry continuity into the next scene");
@@ -335,7 +336,7 @@ export async function generateAiFilmSceneCoverage(input: {
     const repaired = await generatePlannerTextWithFallback(
       "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, propNames, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings. propNames must contain only exact prop names from the story bible or an empty array.",
       `${prompt}\n\nYour previous response was invalid: ${message}\nUse between ${minShots} and ${maxShots} shots, each 3-15 seconds, whose durations sum to approximately ${input.scene.targetRuntimeSeconds} seconds.\nConvert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
-      { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
+      { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
     );
     result = parseCoverage(repaired);
   }

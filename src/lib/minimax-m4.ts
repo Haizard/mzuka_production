@@ -4,6 +4,9 @@ import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 
 export const MINIMAX_M4_PROVIDER = "MINIMAX_M4";
 export const DEFAULT_MINIMAX_M4_MODEL = "MiniMax-M4";
+export const DEFAULT_MINIMAX_FILM_EPISODE_MODEL = "MiniMax-M3.1-Flash";
+
+export type MiniMaxFilmTextTask = "story" | "episode" | "procedural";
 
 export type MiniMaxM4Message = {
   role: "user" | "assistant";
@@ -23,6 +26,18 @@ export function getMinimaxM4Model() {
   return unquoteEnvValue(process.env.MINIMAX_M4_MODEL_ID) || DEFAULT_MINIMAX_M4_MODEL;
 }
 
+export function getMinimaxFilmTextModel(task: MiniMaxFilmTextTask) {
+  const envName = {
+    story: "MINIMAX_FILM_STORY_MODEL_ID",
+    episode: "MINIMAX_FILM_EPISODE_MODEL_ID",
+    procedural: "MINIMAX_FILM_PROCEDURAL_MODEL_ID",
+  }[task];
+  const configured = unquoteEnvValue(process.env[envName]);
+  if (configured) return configured;
+  if (task === "episode") return DEFAULT_MINIMAX_FILM_EPISODE_MODEL;
+  return getMinimaxM4Model();
+}
+
 export async function isMinimaxM4Configured() {
   return Boolean(await getMinimaxApiKey());
 }
@@ -33,11 +48,13 @@ export async function generateMinimaxM4Text(input: {
   messages?: MiniMaxM4Message[];
   maxTokens?: number;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  model?: string;
 }) {
   const apiKey = await getMinimaxApiKey();
-  if (!apiKey) throw new Error("MiniMax M4 is not configured. Set MINIMAX_API_KEY or save a key in Admin > AI providers.");
+  if (!apiKey) throw new Error("MiniMax text generation is not configured. Set MINIMAX_API_KEY or save a key in Admin > AI providers.");
   const messages = input.messages ?? (input.prompt ? [{ role: "user" as const, content: input.prompt }] : []);
-  if (messages.length === 0) throw new Error("MiniMax M4 requires at least one message.");
+  if (messages.length === 0) throw new Error("MiniMax text generation requires at least one message.");
+  const model = input.model?.trim() || getMinimaxM4Model();
 
   const client = new Anthropic({
     apiKey,
@@ -46,7 +63,7 @@ export async function generateMinimaxM4Text(input: {
     maxRetries: 1,
   });
   const response = await client.messages.create({
-    model: getMinimaxM4Model(),
+    model,
     max_tokens: input.maxTokens ?? 4096,
     ...(input.system?.trim() ? { system: input.system } : {}),
     output_config: { effort: input.effort ?? "high" },
@@ -56,10 +73,16 @@ export async function generateMinimaxM4Text(input: {
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("");
-  if (!text.trim()) throw new Error("MiniMax M4 returned no text.");
+  if (!text.trim()) {
+    const details = [
+      response.stop_reason ? `stop reason: ${response.stop_reason}` : null,
+      `output tokens: ${response.usage.output_tokens}`,
+    ].filter(Boolean).join(", ");
+    throw new Error(`MiniMax ${model} returned no text${details ? ` (${details})` : ""}.`);
+  }
   return {
     text,
-    model: getMinimaxM4Model(),
+    model,
     usage: response.usage,
   };
 }
