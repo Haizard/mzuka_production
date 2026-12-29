@@ -6,6 +6,10 @@ export function ffmpegExecutable() {
   return executable;
 }
 
+export function ffprobeExecutable() {
+  return process.env.FFPROBE_PATH?.trim() || "ffprobe";
+}
+
 export function videoEditFfmpegTimeoutMs(durationSeconds: number, minimumMinutes = 60) {
   const configuredMinutes = Number(process.env.VIDEO_EDITOR_FFMPEG_TIMEOUT_MINUTES);
   const minimumMs = (Number.isFinite(configuredMinutes) && configuredMinutes >= 30 ? configuredMinutes : minimumMinutes) * 60_000;

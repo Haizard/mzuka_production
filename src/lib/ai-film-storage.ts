@@ -2,9 +2,9 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { buildAiFilmStorageKey } from "@/lib/ai-film-refs";
-import { copyFileToLocalMedia, copyLocalMediaToFile, createLocalMediaKey, getVideoEditStorageProvider } from "@/lib/video-editor-storage";
-import { buildS3Key, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
-import { downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
+import { copyFileToLocalMedia, copyLocalMediaToFile, createLocalMediaKey, getVideoEditStorageProvider, removeLocalMediaFile } from "@/lib/video-editor-storage";
+import { buildS3Key, deleteS3Object, downloadS3ObjectToFile, uploadFileToS3 } from "@/lib/s3";
+import { deleteR2Object, downloadR2ObjectToFile, uploadFileToR2 } from "@/lib/r2";
 
 export const MAX_OUTPUT_BYTES = 500 * 1024 * 1024;
 
@@ -62,6 +62,12 @@ export async function downloadAiFilmOutput(provider: "S3" | "R2" | "LOCAL", key:
   if (provider === "LOCAL") return copyLocalMediaToFile(key, path, MAX_OUTPUT_BYTES);
   if (provider === "R2") return downloadR2ObjectToFile(key, path, MAX_OUTPUT_BYTES);
   return downloadS3ObjectToFile(key, path, MAX_OUTPUT_BYTES);
+}
+
+export async function deleteAiFilmOutput(provider: "S3" | "R2" | "LOCAL", key: string) {
+  if (provider === "LOCAL") return removeLocalMediaFile(key);
+  if (provider === "R2") return deleteR2Object(key);
+  return deleteS3Object(key);
 }
 
 export async function storeAiFilmSidecar(asset: AiFilmStoredAsset) {

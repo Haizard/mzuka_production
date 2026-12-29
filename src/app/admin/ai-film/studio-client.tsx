@@ -16,6 +16,9 @@ import {
   queueAiFilmAssemblyAction,
   queueAiFilmEpisodeAssemblyAction,
   queueAiFilmShotGenerationAction,
+  queueAiFilmProceduralSceneAction,
+  queueAiFilmProceduralPilotAction,
+  queueAiFilmProceduralRangeRerenderAction,
   queueAiFilmShotKeyframeAction,
   previewAiFilmShotQaAction,
   reviewAiFilmShotAction,
@@ -374,9 +377,20 @@ export default function AiFilmStudioClient() {
                     {scene.shots.length === 0 && selectedProject!.approvedStoryAt && <span className="rounded border border-sky-900 px-3 py-1.5 text-xs text-sky-200">Shot agent queued</span>}
                   </div>
                   {typeof scene.screenplay === "string" && <details className="rounded border border-zinc-800 px-3 py-2"><summary className="cursor-pointer text-[11px] text-zinc-400">Scene screenplay and continuity notes</summary><pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-zinc-300">{scene.screenplay}</pre><div className="mt-3 grid gap-2 text-[11px] text-zinc-500 sm:grid-cols-2"><p><span className="text-zinc-400">Continuity in: </span>{JSON.stringify(scene.continuityIn)}</p><p><span className="text-zinc-400">Continuity out: </span>{JSON.stringify(scene.continuityOut)}</p></div></details>}
-                                    {scene.shots.length > 0 && <ol className="space-y-2 border-l border-zinc-800 pl-3">{scene.shots.map((shot) => <li key={shot.id} className="space-y-2 text-xs text-zinc-400">
+                                    {scene.shots.length > 0 && <ol className="space-y-2 border-l border-zinc-800 pl-3">{scene.shots.map((shot) => {
+                    const proceduralJob = episode.productionJobs.find((job) =>
+                      job.task === "PROCEDURAL_SCENE"
+                      && job.shotId === shot.id
+                      && (job.status === "QUEUED" || job.status === "PROCESSING")
+                    );
+                    const renderTasks = proceduralJob?.proceduralRenderTasks ?? [];
+                    const renderProgress = renderTasks.length > 0
+                      ? Math.round(renderTasks.reduce((total, task) => total + task.progress, 0) / renderTasks.length)
+                      : 0;
+                    const completedSegments = renderTasks.filter((task) => task.status === "COMPLETED").length;
+                    return <li key={shot.id} className="space-y-2 text-xs text-zinc-400">
                     <div className="flex flex-wrap items-start justify-between gap-2"><p><span className="mr-2 text-zinc-600">{shot.shotNumber} ? {shot.durationSeconds}s ? {shot.status.toLowerCase()}</span>{shot.prompt}</p>
-                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <span className="shrink-0 rounded border border-sky-900 px-2 py-1 text-[10px] text-sky-200">Generation agent queued</span>}
+                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <div className="flex shrink-0 flex-wrap gap-1.5"><button type="button" disabled={busy !== null} onClick={() => void run(`procedural:${shot.id}`, () => queueAiFilmProceduralSceneAction({ shotId: shot.id, resolution: generationResolution }), `Shot ${shot.shotNumber} procedural scene planning queued with MiniMax M4.`)} className="rounded border border-violet-800 px-2 py-1 text-[10px] text-violet-200 disabled:opacity-40">Build with MiniMax M4</button><button type="button" disabled={busy !== null} onClick={() => void run(`procedural-pilot:${shot.id}`, () => queueAiFilmProceduralPilotAction({ shotId: shot.id, resolution: generationResolution === "4k" ? "1080p" : generationResolution, durationSeconds: 5 }), `Shot ${shot.shotNumber} deterministic Three.js preview queued.`)} className="rounded border border-emerald-800 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Render sample preview</button></div>}
                     </div>
                     <div className="flex flex-wrap items-start gap-3">
                       <div className="w-40 shrink-0 space-y-1">
@@ -386,8 +400,18 @@ export default function AiFilmStudioClient() {
                       </div>
                       {(shot.status === "REVIEW" || shot.status === "APPROVED") && <div className="min-w-0 max-w-2xl flex-1 space-y-1"><video controls preload="metadata" className="max-h-64 w-full rounded bg-black" src={`/api/admin/ai-film/shots/${shot.id}/media`} />{shot.status === "REVIEW" && <div className="flex flex-wrap gap-2"><button type="button" disabled={busy !== null} onClick={async () => { const r = await previewAiFilmShotQaAction(shot.id); if (!r.success) { window.alert(r.error); return; } const issues = r.qa.issues ?? []; window.alert(r.qa.pass ? "Shot QA passed." : issues.map((i: { severity: string; category?: string; message: string }) => `[${i.severity}${i.category ? " " + i.category : ""}] ${i.message}`).join("\n")); }} className="rounded border border-sky-800 px-2 py-1 text-[10px] text-sky-200 disabled:opacity-40">QA check</button><button type="button" disabled={busy !== null} onClick={() => void run(`approve-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "APPROVE" }), `Shot ${shot.shotNumber} approved.`)} className="rounded border border-emerald-800 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Approve take</button><button type="button" disabled={busy !== null} onClick={() => void run(`reject-shot:${shot.id}`, () => reviewAiFilmShotAction({ shotId: shot.id, decision: "REJECT" }), `Shot ${shot.shotNumber} returned to the generation queue.`)} className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 disabled:opacity-40">Reject take</button></div>}</div>}
                     </div>
-                    {shot.status === "QUEUED" || shot.status === "GENERATING" ? <p className="text-[10px] text-sky-300">The background worker is generating this shot. Refresh the studio to check for a take.</p> : null}
-                  </li>)}</ol>}
+                    {proceduralJob && <p className="text-[10px] text-sky-300">
+                      {proceduralJob.status === "QUEUED"
+                        ? "Procedural scene queued for the worker."
+                        : renderTasks.length > 0
+                          ? `Procedural render: ${completedSegments}/${renderTasks.length} segments complete · ${renderProgress}%`
+                          : proceduralJob.provider === "MINIMAX_M4"
+                            ? "MiniMax M4 is preparing the validated scene."
+                            : "The procedural pilot is preparing its render tasks."}
+                    </p>}
+                    {!proceduralJob && (shot.status === "QUEUED" || shot.status === "GENERATING") ? <p className="text-[10px] text-sky-300">The background worker is generating this shot. Refresh the studio to check for a take.</p> : null}
+                  </li>;
+                  })}</ol>}
                 </div>)}
               </article>)}
               {selectedProject!.episodes.length > 0 && selectedProject!.episodes.every((episode) => episode.status === "APPROVED" && episode.outputKey) && !selectedProject!.finalOutputKey && <section className="rounded-xl border border-amber-800/60 bg-amber-950/15 p-4"><p className="text-sm font-medium text-amber-100">All episodes are approved</p><p className="mt-1 text-xs text-zinc-400">The feature assembly agent starts automatically after the final episode approval.</p></section>}
@@ -652,9 +676,15 @@ function ContinuityReferencesPanel({ project, photos, busy, run }: { project: Pr
 
 function ShotTakesPanel({ shot, episode, busy, run }: { shot: Episode["scenes"][number]["shots"][number]; episode: Episode; busy: string | null; run: (key: string, operation: () => Promise<StudioActionResult>, successNotice: string) => Promise<StudioActionResult | undefined> }) {
   const takes = episode.productionJobs.filter((job) => job.task === "SHOT_VIDEO" && job.shotId === shot.id && job.status === "COMPLETED" && job.outputKey);
-  if (takes.length === 0) return null;
+  const proceduralVersions = episode.productionJobs.flatMap((job) => {
+    if (job.task !== "PROCEDURAL_SCENE" || job.shotId !== shot.id || job.status !== "COMPLETED" || !job.outputKey) return [];
+    const version = job.proceduralSceneVersions[0];
+    const segments = job.proceduralRenderTasks.filter((segment) => segment.status === "COMPLETED" && segment.outputKey);
+    return version ? [{ job, version, segments }] : [];
+  });
+  if (takes.length === 0 && proceduralVersions.length === 0) return null;
   return <details className="rounded border border-zinc-800 bg-black/20 p-2 text-xs">
-    <summary className="cursor-pointer text-zinc-400">Take history ({takes.length})</summary>
+    <summary className="cursor-pointer text-zinc-400">Take history ({takes.length + proceduralVersions.length})</summary>
     <div className="mt-2 grid gap-2 sm:grid-cols-2">
       {takes.map((job, index) => {
         const takeNumber = (job.result as { takeNumber?: number } | null)?.takeNumber ?? takes.length - index;
@@ -665,6 +695,20 @@ function ShotTakesPanel({ shot, episode, busy, run }: { shot: Episode["scenes"][
             <span className="text-[11px] text-zinc-400">Take {takeNumber}{selected ? " · selected" : ""}</span>
             {!selected && <button type="button" disabled={busy !== null} onClick={() => void run(`select-take:${job.id}`, () => selectAiFilmShotTakeAction({ shotId: shot.id, jobId: job.id }), `Take ${takeNumber} selected for shot ${shot.shotNumber}.`)} className="rounded border border-emerald-700 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Use this take</button>}
           </div>
+        </div>;
+      })}
+      {proceduralVersions.map(({ job, version, segments }) => {
+        const selected = Boolean(job.outputKey && shot.selectedOutputKey === job.outputKey);
+        return <div key={job.id} className={`space-y-1 rounded border p-2 ${selected ? "border-emerald-700 bg-emerald-950/20" : "border-zinc-800"}`}>
+          <video controls preload="metadata" className="aspect-video w-full rounded bg-black" src={`/api/admin/ai-film/takes/${job.id}/media`} />
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-400">Procedural scene v{version.version}{selected ? " · selected" : ""}</span>
+            {!selected && <button type="button" disabled={busy !== null} onClick={() => void run(`select-scene-version:${job.id}`, () => selectAiFilmShotTakeAction({ shotId: shot.id, jobId: job.id }), `Procedural scene version ${version.version} selected for shot ${shot.shotNumber}.`)} className="rounded border border-emerald-700 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Use this version</button>}
+          </div>
+          <p className="text-[10px] text-zinc-500">{version.modelName ?? version.modelProvider ?? "Procedural renderer"} · {new Date(version.createdAt).toLocaleString()}</p>
+          {segments.length > 0 && <div className="flex flex-wrap gap-1 border-t border-zinc-800 pt-1">
+            {segments.map((segment) => <button key={segment.id} type="button" disabled={busy !== null} onClick={() => void run(`rerender:${segment.id}`, () => queueAiFilmProceduralRangeRerenderAction({ shotId: shot.id, sceneVersionId: version.id, frameStart: segment.frameStart, frameEnd: segment.frameEnd }), `Frames ${segment.frameStart}–${segment.frameEnd} queued for procedural rerender.`)} className="rounded border border-violet-900 px-2 py-1 text-[10px] text-violet-200 disabled:opacity-40">Rerender {segment.frameStart}–{segment.frameEnd}</button>)}
+          </div>}
         </div>;
       })}
     </div>

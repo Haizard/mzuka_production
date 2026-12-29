@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { availableParallelism, freemem, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import ffmpegPath from "ffmpeg-static";
@@ -16,8 +16,9 @@ import { processNextSocialPublishingJob } from "@/lib/social-publishing-worker";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import { processAiFilmStoryJob } from "@/lib/ai-film-story";
 import { recordAiFilmArtifact, recordAiFilmEpisodeVersion, recordAiFilmQaReport } from "@/lib/ai-film-artifacts";
-import { downloadAiFilmOutput, hashFileSha256, storeAiFilmOutput, storeAiFilmSidecar, storeDeliverySidecar } from "@/lib/ai-film-storage";
+import { deleteAiFilmOutput, downloadAiFilmOutput, hashFileSha256, storeAiFilmOutput, storeAiFilmSidecar, storeDeliverySidecar } from "@/lib/ai-film-storage";
 import { ffmpegExecutable, videoEditFfmpegTimeoutMs } from "@/lib/ffmpeg-runtime";
+import { probeProceduralVideo } from "@/lib/procedural-media-qc";
 import { recordRenderFailure } from "@/lib/video-edit-telemetry";
 import { formatClassifiedFailure } from "@/lib/job-failure-codes";
 import {
@@ -134,12 +135,27 @@ import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
+import { ProceduralSceneBundleSchema } from "@/lib/minimax-m4";
+import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
+import { generateProceduralCodeDraft } from "@/lib/procedural-code-agent";
+import {
+  buildProceduralPilotSceneSource,
+  calculateFrameRanges,
+  concatenateProceduralSegments,
+  encodeProceduralSegment,
+  orderCompletedProceduralSegments,
+  ProceduralPilotManifestSchema,
+  renderProceduralFrameRange,
+  validateProceduralSceneSource,
+} from "@/lib/procedural-render";
 import { isFalConfigured } from "@/lib/fal-ai";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
 let geminiVideoProviderDisabled = false;
+const MAX_PROCEDURAL_RENDER_ATTEMPTS = 3;
+let nextProceduralSegmentCleanupAt = 0;
 
 async function queueAutonomousFilmJob(input: {
   projectId: string;
@@ -753,7 +769,7 @@ async function processAiFilmEpisodeBreakdownJob(jobId: string) {
           stateSnapshots,
           scriptDoctor,
           agentReviews,
-        } as Prisma.InputJsonValue,
+        } as unknown as Prisma.InputJsonValue,
       },
     });
     await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { sceneCount: breakdown.scenes.length, totalSeconds: sceneTotals, producerPlan: (breakdown as any).producerPlan ?? null, storyBeats: (breakdown as any).storyBeats ?? [], directorPlan: (breakdown as any).directorPlan ?? null, cinematographyPlan: (breakdown as any).cinematographyPlan ?? null, continuityChecks: (breakdown as any).continuityChecks ?? [], ledgerDue: ledgerDigest.dueEvents, ledgerWarnings: ledgerCoverage.warnings, stateSnapshots, scriptDoctor, agentReviews, scenes: breakdown.scenes }, finishedAt: new Date() } });
@@ -1294,6 +1310,788 @@ async function processAiFilmDeliveryJob(jobId: string, workspace: string) {
   });
 }
 
+async function processAiFilmProceduralSceneJob(jobId: string, workspace: string) {
+  const job = await prisma.aiFilmProductionJob.findUnique({
+    where: { id: jobId },
+    include: { project: true, shot: { include: { scene: { include: { episode: true } } } } },
+  });
+  if (!job?.project || !job.shot) throw new Error("Procedural scene job has no linked project or shot.");
+  const request = z.object({
+    prompt: z.string().min(20).max(4000),
+    durationSeconds: z.number().finite().min(1).max(60),
+    resolution: z.enum(["720p", "1080p", "4k"]),
+    width: z.number().int().min(320).max(3840),
+    height: z.number().int().min(320).max(2160),
+    fps: z.literal(24),
+    pilot: z.boolean().optional(),
+    rerenderBaseSceneVersionId: z.string().cuid().optional(),
+    rerenderFrameStart: z.number().int().min(0).optional(),
+    rerenderFrameEnd: z.number().int().min(0).optional(),
+  }).parse(job.request);
+
+  if (request.pilot) {
+    const durationFrames = request.durationSeconds * request.fps;
+    const manifestRaw = {
+      schemaVersion: "1",
+      runtimeVersion: "1",
+      sceneId: `ai-film-shot-${job.shotId ?? job.id}`,
+      title: `Procedural pilot - ${job.shot?.prompt?.slice(0, 80) || job.project.title}`,
+      fps: 24,
+      durationFrames,
+      resolution: { width: request.width, height: request.height },
+      entry: "scene.js",
+      deterministicSeed: 481516,
+      assets: [{
+        name: "Procedural pilot materials",
+        kind: "data",
+        provenance: "Mzuka generated primitive geometry; no external assets",
+      }],
+    };
+    const manifest = ProceduralPilotManifestSchema.parse(manifestRaw);
+    const sceneSource = buildProceduralPilotSceneSource();
+    const sourceValidation = await validateProceduralSceneSource(sceneSource);
+    if (!sourceValidation.valid) {
+      throw new Error(`Procedural pilot scene failed source validation: ${sourceValidation.errors.join(" ")}`);
+    }
+    const sourceBundle = {
+      files: { "scene.js": sceneSource },
+      manifest,
+    };
+    await mkdir(join(workspace, "procedural"), { recursive: true });
+    await mkdir(join(workspace, "procedural", "frames"), { recursive: true });
+    await writeFile(join(workspace, "procedural", "scene.js"), sceneSource, { flag: "w" });
+    await writeFile(join(workspace, "procedural", "manifest.json"), JSON.stringify(manifest, null, 2), { flag: "w" });
+    const contentHash = createHash("sha256").update(JSON.stringify(sourceBundle)).digest("hex");
+
+    await prisma.$transaction(async (tx) => {
+      const existingCount = await tx.proceduralSceneProjectVersion.count({
+        where: { projectId: job.projectId, shotId: job.shotId },
+      });
+      const version = await tx.proceduralSceneProjectVersion.create({
+        data: {
+          projectId: job.projectId,
+          episodeId: job.episodeId,
+          sceneId: job.shot?.sceneId,
+          shotId: job.shotId,
+          productionJobId: job.id,
+          createdById: job.createdById,
+          version: existingCount + 1,
+          sourceBundle: sourceBundle as unknown as Prisma.InputJsonValue,
+          manifest: manifest as unknown as Prisma.InputJsonValue,
+          contentHash,
+          promptVersion: "mzuka-procedural-pilot-v1",
+          modelProvider: "PROCEDURAL_RENDERER",
+          modelName: "hand-authored-pilot",
+          validationStatus: "VALID",
+          validationReport: { pass: true, checkedAt: new Date().toISOString(), checks: ["manifest", "frame-profile", "asset-bounds"] },
+        },
+      });
+      const ranges = calculateFrameRanges(durationFrames, 24);
+      await Promise.all(ranges.map((range) => tx.proceduralRenderTask.create({
+        data: {
+          productionJobId: job.id,
+          sceneVersionId: version.id,
+          frameStart: range.frameStart,
+          frameEnd: range.frameEnd,
+          fps: 24,
+          width: request.width,
+          height: request.height,
+        },
+      })));
+      await tx.aiFilmProductionJob.update({
+        where: { id: job.id },
+        data: {
+          status: "PROCESSING",
+          startedAt: job.startedAt ?? new Date(),
+          result: {
+            stage: "RENDER_QUEUED",
+            generationMode: "procedural_three",
+            sceneVersionId: version.id,
+            contentHash,
+            renderTaskCount: ranges.length,
+          } as unknown as Prisma.InputJsonValue,
+          error: null,
+        },
+      });
+    });
+    return;
+  }
+
+  if (request.rerenderBaseSceneVersionId) {
+    if (request.rerenderFrameStart === undefined || request.rerenderFrameEnd === undefined) {
+      throw new Error("Procedural range rerender is missing its frame range.");
+    }
+    const baseVersion = await prisma.proceduralSceneProjectVersion.findFirst({
+      where: {
+        id: request.rerenderBaseSceneVersionId,
+        projectId: job.projectId,
+        shotId: job.shotId,
+        validationStatus: "VALID",
+        productionJob: { is: { status: "COMPLETED", task: "PROCEDURAL_SCENE" } },
+      },
+      include: { renderTasks: { orderBy: { frameStart: "asc" } } },
+    });
+    if (!baseVersion) throw new Error("The source procedural scene version is no longer available.");
+    const manifest = ProceduralPilotManifestSchema.parse(baseVersion.manifest);
+    const selectedSegments = selectProceduralRerenderSegments(
+      baseVersion.renderTasks,
+      request.rerenderFrameStart,
+      request.rerenderFrameEnd,
+      manifest.durationFrames,
+    );
+    if (!selectedSegments?.length) throw new Error("The requested rerender range no longer matches complete source segments.");
+
+    await prisma.$transaction(async (tx) => {
+      const existingCount = await tx.proceduralSceneProjectVersion.count({
+        where: { projectId: job.projectId, shotId: job.shotId },
+      });
+      const version = await tx.proceduralSceneProjectVersion.create({
+        data: {
+          projectId: baseVersion.projectId,
+          episodeId: baseVersion.episodeId,
+          sceneId: baseVersion.sceneId,
+          shotId: baseVersion.shotId,
+          productionJobId: job.id,
+          createdById: job.createdById,
+          version: existingCount + 1,
+          sourceBundle: baseVersion.sourceBundle as Prisma.InputJsonValue,
+          manifest: baseVersion.manifest as Prisma.InputJsonValue,
+          contentHash: baseVersion.contentHash,
+          promptVersion: baseVersion.promptVersion,
+          modelProvider: baseVersion.modelProvider,
+          modelName: baseVersion.modelName,
+          validationStatus: "VALID",
+          validationReport: {
+            pass: true,
+            sourceSceneVersionId: baseVersion.id,
+            rerenderFrameRange: {
+              frameStart: request.rerenderFrameStart,
+              frameEnd: request.rerenderFrameEnd,
+            },
+          },
+        },
+      });
+      await Promise.all(baseVersion.renderTasks.map((sourceTask) => {
+        const rerender = selectedSegments.some((segment) => segment.id === sourceTask.id);
+        return tx.proceduralRenderTask.create({
+          data: {
+            productionJobId: job.id,
+            sceneVersionId: version.id,
+            frameStart: sourceTask.frameStart,
+            frameEnd: sourceTask.frameEnd,
+            fps: sourceTask.fps,
+            width: sourceTask.width,
+            height: sourceTask.height,
+            status: rerender ? "QUEUED" : "COMPLETED",
+            progress: rerender ? 0 : 100,
+            outputKey: rerender ? null : sourceTask.outputKey,
+            outputProvider: rerender ? null : sourceTask.outputProvider,
+            checksum: rerender ? null : sourceTask.checksum,
+            frameCount: rerender ? null : sourceTask.frameCount,
+            metadata: rerender ? undefined : { sharedSegmentFromSceneVersionId: baseVersion.id },
+            completedAt: rerender ? null : new Date(),
+          },
+        });
+      }));
+      await tx.aiFilmProductionJob.update({
+        where: { id: job.id },
+        data: {
+          status: "PROCESSING",
+          startedAt: job.startedAt ?? new Date(),
+          result: {
+            stage: "RENDER_QUEUED",
+            generationMode: "procedural_range_rerender",
+            sceneVersionId: version.id,
+            sourceSceneVersionId: baseVersion.id,
+            contentHash: baseVersion.contentHash,
+            renderTaskCount: baseVersion.renderTasks.length,
+            rerenderFrameRange: {
+              frameStart: request.rerenderFrameStart,
+              frameEnd: request.rerenderFrameEnd,
+            },
+          } as unknown as Prisma.InputJsonValue,
+          error: null,
+        },
+      });
+    });
+    return;
+  }
+
+  await prisma.aiFilmProductionJob.update({
+    where: { id: job.id },
+    data: { provider: "MINIMAX_M4", modelId: job.modelId || process.env.MINIMAX_M4_MODEL_ID?.trim() || "MiniMax-M4" },
+  });
+  const generationSystem = [
+      "You create bounded Three.js procedural scene specifications.",
+      "Return one safe scene module; no shell commands, package instructions, Node APIs, filesystem APIs, network requests, timers, or arbitrary host access.",
+      "Return exactly one JSON object and no markdown.",
+      "The JSON must match: {name,durationSeconds,fps,width,height,entrypoint,files,assets,manifest}.",
+      "entrypoint must be scene.js.",
+      "files must contain only scene.js. Do not include external assets; construct visuals from Three.js primitives.",
+      "scene.js must export only createProceduralScene({THREE,canvas,width,height,fps,seed}) and return {renderFrame(frame),dispose?()}.",
+      "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
+      "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
+      "assets must be an empty array.",
+      "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.",
+    ].join("\n");
+  const generationPrompt = [
+      `Project: ${job.project.title}`,
+      `Brief: ${job.project.creativeBrief}`,
+      `Scene: ${job.shot.scene.heading}`,
+      `Shot: ${job.shot.prompt}`,
+      `Duration: ${request.durationSeconds}s`,
+      `Output: ${request.width}x${request.height} at ${request.fps}fps`,
+      `Production direction:\n${request.prompt}`,
+      "Return a deterministic 24fps Three.js scene bundle. Use a fixed seed and keep all motion inside the requested duration.",
+    ].join("\n");
+  const generationResponses: Array<Awaited<ReturnType<typeof generateProceduralCodeDraft>>> = [];
+  let response: Awaited<ReturnType<typeof generateProceduralCodeDraft>> | undefined;
+  let bundle: z.infer<typeof ProceduralSceneBundleSchema> | undefined;
+  let sceneSource = "";
+  let repairFeedback = "";
+  const maxGenerationAttempts = 3;
+  for (let attempt = 1; attempt <= maxGenerationAttempts; attempt += 1) {
+    response = await generateProceduralCodeDraft({
+      system: generationSystem,
+      prompt: [
+        generationPrompt,
+        ...(repairFeedback
+          ? [`The previous bundle failed validation. Repair this specific issue and return a complete corrected JSON bundle: ${repairFeedback}`]
+          : []),
+      ].join("\n\n"),
+      maxTokens: 8192,
+      effort: "high",
+    });
+    generationResponses.push(response);
+
+    try {
+      const jsonText = response.text
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const rawBundle: unknown = JSON.parse(jsonText);
+      const parsed = ProceduralSceneBundleSchema.safeParse(rawBundle);
+      if (!parsed.success) {
+        throw new Error(`Bundle schema: ${parsed.error.issues[0]?.message ?? "invalid bundle"}`);
+      }
+      const candidateBundle = parsed.data;
+      if (
+        candidateBundle.durationSeconds !== request.durationSeconds
+        || candidateBundle.width !== request.width
+        || candidateBundle.height !== request.height
+        || candidateBundle.fps !== 24
+      ) {
+        throw new Error("Bundle dimensions, frame rate or duration do not match the requested render profile.");
+      }
+      const candidateSource = candidateBundle.files["scene.js"];
+      const sourceValidation = await validateProceduralSceneSource(candidateSource);
+      if (!sourceValidation.valid) {
+        throw new Error(`Scene source: ${sourceValidation.errors.join(" ")}`);
+      }
+      bundle = candidateBundle;
+      sceneSource = candidateSource;
+      break;
+    } catch (error) {
+      repairFeedback = error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000);
+      console.warn(`[procedural-scene] MiniMax draft ${attempt}/${maxGenerationAttempts} failed validation: ${repairFeedback}`);
+      if (attempt === maxGenerationAttempts) {
+        throw new Error(`MiniMax M4 scene generation failed validation after ${maxGenerationAttempts} attempts: ${repairFeedback}`);
+      }
+    }
+  }
+  if (!bundle || !response) throw new Error("MiniMax M4 did not produce a validated procedural scene.");
+  const usage = generationResponses.reduce((total, item) => ({
+    input_tokens: total.input_tokens + item.usage.input_tokens,
+    output_tokens: total.output_tokens + item.usage.output_tokens,
+  }), { input_tokens: 0, output_tokens: 0 });
+  const durationFrames = Math.round(bundle.durationSeconds * bundle.fps);
+  const manifest = ProceduralPilotManifestSchema.parse({
+    schemaVersion: "1",
+    runtimeVersion: "1",
+    sceneId: `ai-film-shot-${job.shot.id}`,
+    title: bundle.name,
+    fps: bundle.fps,
+    durationFrames,
+    resolution: { width: bundle.width, height: bundle.height },
+    entry: "scene.js",
+    deterministicSeed: bundle.manifest.deterministicSeed,
+    assets: [],
+  });
+  const sourceBundle = { files: { "scene.js": sceneSource }, manifest };
+  const contentHash = createHash("sha256").update(JSON.stringify(sourceBundle)).digest("hex");
+
+  await prisma.$transaction(async (tx) => {
+    const existingCount = await tx.proceduralSceneProjectVersion.count({
+      where: { projectId: job.projectId, shotId: job.shotId },
+    });
+    const version = await tx.proceduralSceneProjectVersion.create({
+      data: {
+        projectId: job.projectId,
+        episodeId: job.episodeId,
+        sceneId: job.shot?.sceneId,
+        shotId: job.shotId,
+        productionJobId: job.id,
+        createdById: job.createdById,
+        version: existingCount + 1,
+        sourceBundle: sourceBundle as unknown as Prisma.InputJsonValue,
+        manifest: manifest as unknown as Prisma.InputJsonValue,
+        contentHash,
+        promptVersion: "minimax-procedural-scene-v1",
+        modelProvider: "MINIMAX_M4",
+        modelName: response.model,
+        validationStatus: "VALID",
+        validationReport: {
+          pass: true,
+          checkedAt: new Date().toISOString(),
+          checks: ["bounded-bundle", "source-ast", "runtime-contract", "browser-network-policy"],
+          modelUsage: usage,
+          generationAttempts: generationResponses.length,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
+    const ranges = calculateFrameRanges(durationFrames, 24);
+    await Promise.all(ranges.map((range) => tx.proceduralRenderTask.create({
+      data: {
+        productionJobId: job.id,
+        sceneVersionId: version.id,
+        frameStart: range.frameStart,
+        frameEnd: range.frameEnd,
+        fps: 24,
+        width: bundle.width,
+        height: bundle.height,
+      },
+    })));
+    await tx.aiFilmProductionJob.update({
+      where: { id: job.id },
+      data: {
+        status: "PROCESSING",
+        startedAt: job.startedAt ?? new Date(),
+        result: {
+          stage: "RENDER_QUEUED",
+          generationMode: "procedural_three",
+          sceneVersionId: version.id,
+          contentHash,
+          renderTaskCount: ranges.length,
+          usage,
+          model: response.model,
+        } as unknown as Prisma.InputJsonValue,
+        error: null,
+      },
+    });
+  });
+}
+
+export async function processNextProceduralRenderTask(): Promise<boolean> {
+  const staleBefore = new Date(Date.now() - 10 * 60_000);
+  const candidate = await prisma.proceduralRenderTask.findFirst({
+    where: {
+      productionJob: { status: "PROCESSING" },
+      OR: [
+        { status: "QUEUED" },
+        { status: "PROCESSING", heartbeatAt: { lt: staleBefore } },
+      ],
+    },
+    orderBy: { createdAt: "asc" },
+    include: { productionJob: { select: { shotId: true } } },
+  });
+  if (!candidate) return false;
+  if (candidate.attempt >= MAX_PROCEDURAL_RENDER_ATTEMPTS) {
+    const exhausted = await prisma.proceduralRenderTask.updateMany({
+      where: {
+        id: candidate.id,
+        productionJob: { status: "PROCESSING" },
+        OR: [
+          { status: "QUEUED" },
+          { status: "PROCESSING", heartbeatAt: { lt: staleBefore } },
+        ],
+      },
+      data: {
+        status: "FAILED",
+        error: `Render task exceeded ${MAX_PROCEDURAL_RENDER_ATTEMPTS} worker attempts.`,
+        completedAt: new Date(),
+      },
+    });
+    if (exhausted.count === 1) {
+      await prisma.aiFilmProductionJob.updateMany({
+        where: { id: candidate.productionJobId, status: "PROCESSING" },
+        data: {
+          status: "FAILED",
+          error: `Procedural render task ${candidate.id} exceeded ${MAX_PROCEDURAL_RENDER_ATTEMPTS} worker attempts.`,
+          finishedAt: new Date(),
+        },
+      });
+      if (candidate.productionJob.shotId) {
+        await prisma.aiFilmShot.updateMany({
+          where: { id: candidate.productionJob.shotId, status: { in: ["QUEUED", "GENERATING"] } },
+          data: { status: "FAILED" },
+        });
+      }
+    }
+    return exhausted.count === 1;
+  }
+  const workerId = process.env.AI_WORKER_ID?.trim() || process.env.HOSTNAME || `worker-${process.pid}`;
+  const claim = await prisma.proceduralRenderTask.updateMany({
+    where: {
+      id: candidate.id,
+      productionJob: { status: "PROCESSING" },
+      OR: [
+        { status: "QUEUED" },
+        { status: "PROCESSING", heartbeatAt: { lt: staleBefore } },
+      ],
+    },
+    data: {
+      status: "PROCESSING",
+      workerId,
+      attempt: { increment: 1 },
+      heartbeatAt: new Date(),
+      startedAt: new Date(),
+      error: null,
+    },
+  });
+  if (claim.count !== 1) return false;
+
+  let activeTaskId = candidate.id;
+  let heartbeatTaskId = candidate.id;
+  let heartbeatProgress = 5;
+  const heartbeatTimer = setInterval(() => {
+    prisma.proceduralRenderTask.updateMany({
+      where: { id: heartbeatTaskId, status: "PROCESSING" },
+      data: { heartbeatAt: new Date(), progress: heartbeatProgress },
+    }).catch(() => undefined);
+  }, 30_000);
+  heartbeatTimer.unref();
+
+  const workspace = await mkdtemp(join(tmpdir(), "mzuka-procedural-render-"));
+  try {
+    const task = await prisma.proceduralRenderTask.findUnique({
+      where: { id: candidate.id },
+      include: {
+        sceneVersion: true,
+        productionJob: {
+          include: {
+            shot: { include: { scene: { include: { episode: true } } } },
+            project: true,
+          },
+        },
+      },
+    });
+    if (!task || task.status !== "PROCESSING") throw new Error("Procedural render task changed state.");
+    if (!task.productionJob.shot) throw new Error("Procedural render task has no linked shot.");
+
+    const manifestRaw = task.sceneVersion.manifest;
+    const manifest = ProceduralPilotManifestSchema.parse(manifestRaw);
+    const sourceBundle = task.sceneVersion.sourceBundle as { files?: Record<string, unknown> };
+    const sceneSource = sourceBundle.files?.["scene.js"];
+    if (typeof sceneSource !== "string" || !sceneSource.trim()) {
+      throw new Error("Procedural scene version has no validated scene.js file.");
+    }
+    const renderStartedAt = Date.now();
+    const cpuUsageStart = process.cpuUsage();
+    await writeFile(join(workspace, "scene.js"), sceneSource, { flag: "wx" });
+    await writeFile(join(workspace, "manifest.json"), JSON.stringify(manifest, null, 2), { flag: "wx" });
+
+    const rendered = await renderProceduralFrameRange({
+      workspace,
+      manifest,
+      frameStart: task.frameStart,
+      frameEnd: task.frameEnd,
+    });
+    const renderDurationMs = Date.now() - renderStartedAt;
+    await prisma.proceduralRenderTask.update({
+      where: { id: task.id },
+      data: { progress: 75, heartbeatAt: new Date(), frameCount: rendered.frameCount, checksum: rendered.checksum, metadata: { browserVersion: rendered.browserVersion } as unknown as Prisma.InputJsonValue },
+    });
+
+    const segmentPath = join(workspace, "segment.mp4");
+    const encodeStartedAt = Date.now();
+    await encodeProceduralSegment({
+      workspace,
+      frameStart: task.frameStart,
+      frameEnd: task.frameEnd,
+      fps: task.fps,
+      outputPath: segmentPath,
+    });
+    const encodeDurationMs = Date.now() - encodeStartedAt;
+    const segmentStats = await stat(segmentPath);
+    if (segmentStats.size <= 0 || segmentStats.size > MAX_OUTPUT_BYTES) {
+      throw new Error("Procedural segment is empty or exceeds the configured output limit.");
+    }
+    const segmentMediaQc = await probeProceduralVideo(segmentPath, {
+      width: task.width,
+      height: task.height,
+      fps: task.fps,
+      frameCount: task.frameEnd - task.frameStart + 1,
+    });
+    const taskCpuUsage = process.cpuUsage(cpuUsageStart);
+    const resourceTelemetry = {
+      cpuUserMs: Math.round(taskCpuUsage.user / 1000),
+      cpuSystemMs: Math.round(taskCpuUsage.system / 1000),
+      processMaxRssKb: process.resourceUsage().maxRSS,
+      workerTotalMemoryBytes: totalmem(),
+      workerAvailableMemoryBytes: freemem(),
+      workerCpuParallelism: availableParallelism(),
+    };
+    await prisma.proceduralRenderTask.update({
+      where: { id: task.id },
+      data: {
+        progress: 85,
+        heartbeatAt: new Date(),
+        metadata: {
+          browserVersion: rendered.browserVersion,
+          renderDurationMs,
+          encodeDurationMs,
+          outputBytes: segmentStats.size,
+          mediaQc: segmentMediaQc,
+          resources: resourceTelemetry,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
+    const episodeNumber = task.productionJob.shot.scene.episode.episodeNumber;
+    const sceneNumber = task.productionJob.shot.scene.sceneNumber;
+    const shotNumber = task.productionJob.shot.shotNumber;
+    const stored = await storeAiFilmOutput({
+      projectId: task.productionJob.projectId,
+      episodeNumber,
+      sceneNumber,
+      shotNumber,
+      kind: "shot",
+      area: "procedural-preview",
+      filename: `procedural-pilot-${task.id}.mp4`,
+      path: segmentPath,
+      contentType: "video/mp4",
+    });
+    await assertAiFilmJobProcessing(task.productionJobId);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.proceduralRenderTask.update({
+        where: { id: task.id },
+        data: {
+          status: "COMPLETED",
+          progress: 100,
+          heartbeatAt: new Date(),
+          outputKey: stored.key,
+          outputProvider: stored.provider,
+          completedAt: new Date(),
+          checksum: rendered.checksum,
+          frameCount: rendered.frameCount,
+        },
+      });
+    });
+
+    const allTasks = await prisma.proceduralRenderTask.findMany({
+      where: { sceneVersionId: task.sceneVersionId },
+      orderBy: { frameStart: "asc" },
+    });
+    const completedSegments = orderCompletedProceduralSegments(allTasks, manifest.durationFrames);
+    if (completedSegments) {
+      const previousResult = task.productionJob.result
+        && typeof task.productionJob.result === "object"
+        && !Array.isArray(task.productionJob.result)
+        ? task.productionJob.result as Prisma.JsonObject
+        : {};
+      const finalizer = completedSegments[0]!;
+      const finalizerClaim = await prisma.proceduralRenderTask.updateMany({
+        where: { id: finalizer.id, status: "COMPLETED" },
+        data: {
+          status: "PROCESSING",
+          workerId,
+          progress: 95,
+          heartbeatAt: new Date(),
+          startedAt: new Date(),
+        },
+      });
+      if (finalizerClaim.count === 1) {
+        activeTaskId = finalizer.id;
+        heartbeatTaskId = finalizer.id;
+        heartbeatProgress = 95;
+
+        const segmentPaths: string[] = [];
+        let segmentBytes = 0;
+        for (let index = 0; index < completedSegments.length; index += 1) {
+          const segment = completedSegments[index]!;
+          if (!segment.outputKey || !segment.outputProvider) {
+            throw new Error(`Procedural render segment ${segment.id} has no stored output.`);
+          }
+          const segmentPath = join(workspace, `part-${String(index).padStart(5, "0")}.mp4`);
+          await downloadAiFilmOutput(segment.outputProvider, segment.outputKey, segmentPath);
+          segmentBytes += (await stat(segmentPath)).size;
+          if (segmentBytes > MAX_OUTPUT_BYTES) {
+            throw new Error("Procedural segments exceed the configured assembled-preview output limit.");
+          }
+          segmentPaths.push(segmentPath);
+        }
+
+        const previewPath = join(workspace, "procedural-preview.mp4");
+        await concatenateProceduralSegments({ segmentPaths, outputPath: previewPath });
+        const previewStats = await stat(previewPath);
+        if (previewStats.size <= 0 || previewStats.size > MAX_OUTPUT_BYTES) {
+          throw new Error("Assembled procedural preview is empty or exceeds the configured output limit.");
+        }
+        const previewMediaQc = await probeProceduralVideo(previewPath, {
+          width: manifest.resolution.width,
+          height: manifest.resolution.height,
+          fps: manifest.fps,
+          frameCount: manifest.durationFrames,
+        });
+        const previewChecksum = await hashFileSha256(previewPath);
+        const storedPreview = await storeAiFilmOutput({
+          projectId: task.productionJob.projectId,
+          episodeNumber,
+          sceneNumber,
+          shotNumber,
+          kind: "shot",
+          area: "procedural-preview",
+          filename: `procedural-preview-${task.sceneVersionId}.mp4`,
+          path: previewPath,
+          contentType: "video/mp4",
+        });
+        await assertAiFilmJobProcessing(task.productionJobId);
+
+        await prisma.$transaction(async (tx) => {
+          const completedFinalizer = await tx.proceduralRenderTask.updateMany({
+            where: { id: finalizer.id, status: "PROCESSING", workerId },
+            data: { status: "COMPLETED", progress: 100, heartbeatAt: new Date(), completedAt: new Date() },
+          });
+          if (completedFinalizer.count !== 1) {
+            throw new Error("Procedural preview finalizer task changed state.");
+          }
+          const completedJob = await tx.aiFilmProductionJob.updateMany({
+            where: { id: task.productionJobId, status: "PROCESSING" },
+            data: {
+              status: "COMPLETED",
+              finishedAt: new Date(),
+              outputKey: storedPreview.key,
+              outputStorageProvider: storedPreview.provider,
+              result: {
+                ...previousResult,
+                stage: "AWAITING_REVIEW",
+                generationMode: "procedural_three",
+                sceneVersionId: task.sceneVersionId,
+                previewOutputKey: storedPreview.key,
+                previewOutputProvider: storedPreview.provider,
+                frameCount: completedSegments.reduce((total, segment) => total + (segment.frameCount ?? 0), 0),
+                checksum: previewChecksum,
+                browserVersion: rendered.browserVersion,
+                mediaQc: previewMediaQc,
+                finalizerTaskResources: resourceTelemetry,
+              } as unknown as Prisma.InputJsonValue,
+            },
+          });
+          if (completedJob.count !== 1) {
+            throw new Error("Procedural production job changed state before preview finalization.");
+          }
+          await tx.aiFilmShot.update({
+            where: { id: task.productionJob.shot!.id },
+            data: {
+              status: "REVIEW",
+              selectedOutputKey: storedPreview.key,
+              selectedOutputStorageProvider: storedPreview.provider,
+            },
+          });
+        });
+      }
+    }
+    workerActivity = "polling queues";
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Procedural browser render failed.";
+    await prisma.proceduralRenderTask.updateMany({
+      where: { id: activeTaskId, status: "PROCESSING" },
+      data: { status: "FAILED", error: message.slice(0, 5000), completedAt: new Date() },
+    });
+    await prisma.aiFilmProductionJob.updateMany({
+      where: { id: candidate.productionJobId, status: "PROCESSING" },
+      data: { status: "FAILED", error: message.slice(0, 5000), finishedAt: new Date() },
+    });
+    const failedJob = await prisma.aiFilmProductionJob.findUnique({
+      where: { id: candidate.productionJobId },
+      select: { shotId: true },
+    });
+    if (failedJob?.shotId) {
+      await prisma.aiFilmShot.updateMany({
+        where: { id: failedJob.shotId, status: { in: ["QUEUED", "GENERATING"] } },
+        data: { status: "FAILED" },
+      });
+    }
+    console.error(`[procedural-render] Task ${activeTaskId} failed: ${message}`);
+    return true;
+  } finally {
+    clearInterval(heartbeatTimer);
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
+export async function processNextProceduralSegmentCleanup(): Promise<boolean> {
+  const now = Date.now();
+  if (now < nextProceduralSegmentCleanupAt) return false;
+  const retentionDays = Number(process.env.PROCEDURAL_SEGMENT_RETENTION_DAYS?.trim() || "7");
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+    throw new Error("PROCEDURAL_SEGMENT_RETENTION_DAYS must be an integer from 1 to 3650.");
+  }
+  nextProceduralSegmentCleanupAt = now + 15 * 60_000;
+  const staleBefore = new Date(now - retentionDays * 24 * 60 * 60_000);
+  const candidates = await prisma.proceduralRenderTask.findMany({
+    where: {
+      status: "COMPLETED",
+      outputKey: { not: null },
+      outputProvider: { not: null },
+      completedAt: { lt: staleBefore },
+      productionJob: {
+        status: "COMPLETED",
+        finishedAt: { lt: staleBefore },
+      },
+    },
+    orderBy: { completedAt: "asc" },
+    take: 25,
+    select: { id: true, outputKey: true, outputProvider: true },
+  });
+  let cleaned = 0;
+  const processedOutputs = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate.outputKey || !candidate.outputProvider) continue;
+    const outputIdentity = `${candidate.outputProvider}:${candidate.outputKey}`;
+    if (processedOutputs.has(outputIdentity)) continue;
+    processedOutputs.add(outputIdentity);
+    try {
+      const references = await prisma.proceduralRenderTask.findMany({
+        where: {
+          status: "COMPLETED",
+          outputKey: candidate.outputKey,
+          outputProvider: candidate.outputProvider,
+        },
+        select: {
+          completedAt: true,
+          productionJob: { select: { status: true, finishedAt: true } },
+        },
+      });
+      if (references.length === 0 || references.some((reference) =>
+        !reference.completedAt
+        || reference.completedAt >= staleBefore
+        || reference.productionJob.status !== "COMPLETED"
+        || !reference.productionJob.finishedAt
+        || reference.productionJob.finishedAt >= staleBefore
+      )) continue;
+
+      await deleteAiFilmOutput(candidate.outputProvider, candidate.outputKey);
+      const result = await prisma.proceduralRenderTask.updateMany({
+        where: {
+          status: "COMPLETED",
+          outputKey: candidate.outputKey,
+          outputProvider: candidate.outputProvider,
+        },
+        data: { outputKey: null, outputProvider: null },
+      });
+      cleaned += result.count;
+    } catch (error) {
+      console.error(`[procedural-cleanup] Could not remove stale segment ${candidate.id}:`, error);
+    }
+  }
+  if (cleaned > 0) {
+    console.info(`[procedural-cleanup] Removed ${cleaned} stored render segment(s) older than ${retentionDays} days.`);
+  }
+  return cleaned > 0;
+}
+
 async function processClaimedAiFilmProductionJob(jobId: string) {
   const workspace = await mkdtemp(join(tmpdir(), "mg-ai-film-"));
   try {
@@ -1306,6 +2104,7 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     else if (job.task === "EPISODE_BREAKDOWN") await processAiFilmEpisodeBreakdownJob(job.id);
     else if (job.task === "STORYBOARD_FRAME") await processAiFilmStoryboardJob(job.id);
     else if (job.task === "SHOT_VIDEO") await processAiFilmShotJob(job.id, workspace);
+    else if (job.task === "PROCEDURAL_SCENE") await processAiFilmProceduralSceneJob(job.id, workspace);
     else if (job.task === "ASSEMBLE_EPISODE" || job.task === "ASSEMBLE_FILM") await processAiFilmAssemblyJob(job.id, workspace);
     else if (job.task === "FINISH_EPISODE_AUDIO") await processAiFilmAudioFinishJob(job.id, workspace);
     else if (job.task === "GENERATE_EPISODE_SUBTITLES") await processAiFilmSubtitleJob(job.id, workspace);
@@ -1321,7 +2120,7 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
     const policyFailure = isAiFilmBudgetErrorMessage(message);
     let fallbackProvider: string | null = null;
-    if (job?.shotId && !policyFailure && job.attempts < job.maxAttempts && isFalConfigured() && !providerAttempts.has("FAL")) {
+    if (job?.task === "SHOT_VIDEO" && job.shotId && !policyFailure && job.attempts < job.maxAttempts && isFalConfigured() && !providerAttempts.has("FAL")) {
       const [project, episode] = await Promise.all([
         prisma.aiFilmProject.findUnique({ where: { id: job.projectId }, select: { allowedVideoProviders: true, maxTakesPerShot: true, maxJobAttempts: true, budgetAlertPct: true } }),
         job.episodeId
@@ -1376,9 +2175,10 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     where: {
       status: "PROCESSING",
       OR: [
-        { attempts: { gte: 3 } },
+        { attempts: { gte: 3 }, task: { not: "PROCEDURAL_SCENE" } },
         { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
-        { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
+        { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "PROCEDURAL_SCENE"] }, startedAt: { lt: staleBefore } },
+        { task: "PROCEDURAL_SCENE", startedAt: { lt: plannerStaleBefore }, proceduralRenderTasks: { none: {} } },
       ],
     },
     select: { id: true, task: true, episodeId: true, shotId: true, attempts: true, maxAttempts: true },
@@ -1393,7 +2193,8 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
         ...(exhausted ? {} : {
           OR: [
             { task: { in: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: plannerStaleBefore } },
-            { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME"] }, startedAt: { lt: staleBefore } },
+            { task: { notIn: ["EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "PROCEDURAL_SCENE"] }, startedAt: { lt: staleBefore } },
+            { task: "PROCEDURAL_SCENE", startedAt: { lt: plannerStaleBefore }, proceduralRenderTasks: { none: {} } },
           ],
         }),
       },
@@ -1409,7 +2210,7 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
     console.warn(`[ai-film] Recovered stale ${stale.task} job ${stale.id} as ${exhausted ? "failed" : "queued"}.`);
   }
   const candidate = await prisma.aiFilmProductionJob.findFirst({
-    where: { status: "QUEUED", task: { in: ["STORY_BIBLE", "EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } },
+    where: { status: "QUEUED", task: { in: ["STORY_BIBLE", "EPISODE_BREAKDOWN", "STORYBOARD_FRAME", "SHOT_VIDEO", "PROCEDURAL_SCENE", "ASSEMBLE_EPISODE", "ASSEMBLE_FILM", "FINISH_EPISODE_AUDIO", "GENERATE_EPISODE_SUBTITLES", "PREPARE_EPISODE_DELIVERY"] } },
     orderBy: [{ priority: "desc" }, { episode: { episodeNumber: "asc" } }, { createdAt: "asc" }],
     select: { id: true, task: true, attempts: true, maxAttempts: true, shotId: true, episodeId: true },
   });
@@ -3545,14 +4346,14 @@ export async function runVideoEditWorker() {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
-  console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film, image-studio, and social-publishing jobs every 5 seconds.");
+  console.info("[video-edit-worker] Started; polling video edits, generated videos, AI-film, render cleanup, image-studio, and social-publishing jobs every 5 seconds.");
   workerActivity = "polling queues";
   const publishHeartbeat = () => {
     console.info(`[video-edit-worker] Heartbeat: ${workerActivity}.`);
     void touchAiWorkerHeartbeat({
       workerType: "VIDEO",
       status: "ONLINE",
-      queues: ["VIDEO_EDIT", "VIDEO_GENERATION", "AI_FILM", "AI_IMAGE", "SOCIAL_PUBLISH"],
+      queues: ["VIDEO_EDIT", "VIDEO_GENERATION", "AI_FILM", "PROCEDURAL_RENDER", "PROCEDURAL_CLEANUP", "AI_IMAGE", "SOCIAL_PUBLISH"],
     }).catch((error) => console.warn("[video-edit-worker] Could not publish reliability heartbeat.", error));
   };
   publishHeartbeat();
@@ -3564,7 +4365,7 @@ export async function runVideoEditWorker() {
     while (!stopping) {
       try {
         workerActivity = "polling queues";
-        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextAiImageJob, processNextSocialPublishingJob, processNextMediaProxy];
+        const queues = [processNextVideoEditJob, processNextVideoGenerationJob, processNextAiFilmProductionJob, processNextProceduralRenderTask, processNextProceduralSegmentCleanup, processNextAiImageJob, processNextSocialPublishingJob, processNextMediaProxy];
         let processed = false;
         for (let offset = 0; offset < queues.length && !processed; offset += 1) {
           const index = (queueTurn + offset) % queues.length;

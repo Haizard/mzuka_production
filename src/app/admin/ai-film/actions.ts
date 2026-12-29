@@ -34,6 +34,8 @@ import {
   resolveAiFilmBudgetControls,
 } from "@/lib/ai-film-budget";
 import { computeAiFilmEpisodePublishReadiness } from "@/lib/ai-film-readiness";
+import { isMinimaxM4Configured, MINIMAX_M4_PROVIDER } from "@/lib/minimax-m4";
+import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -114,7 +116,7 @@ export async function listAiFilmProjectsAction() {
           deliveryManifest: true, deliveryReadyAt: true, deliveryMediaAssetId: true, continuityGraph: true,
           publicStatus: true, publicReleaseAt: true, publicDownloadEnabled: true,
           versions: { orderBy: { versionNumber: "desc" }, take: 20, select: { id: true, versionNumber: true, source: true, outputKey: true, outputStorageProvider: true, note: true, createdAt: true } },
-          productionJobs: { orderBy: { createdAt: "desc" }, take: 500, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, provider: true, modelId: true, providerJobId: true, attempts: true, maxAttempts: true, result: true, outputKey: true, shotId: true } },
+          productionJobs: { orderBy: { createdAt: "desc" }, take: 500, select: { id: true, task: true, status: true, error: true, createdAt: true, startedAt: true, finishedAt: true, updatedAt: true, provider: true, modelId: true, providerJobId: true, attempts: true, maxAttempts: true, result: true, outputKey: true, shotId: true, proceduralRenderTasks: { select: { id: true, status: true, progress: true, frameStart: true, frameEnd: true, outputKey: true } }, proceduralSceneVersions: { select: { id: true, version: true, modelProvider: true, modelName: true, createdAt: true } } } },
           scenes: { orderBy: { sceneNumber: "asc" }, select: {
             id: true, sceneNumber: true, targetDurationSeconds: true, heading: true, summary: true,
             screenplay: true, continuityIn: true, continuityOut: true, scriptLineStart: true, scriptLineEnd: true, continuityGraph: true,
@@ -636,6 +638,7 @@ export async function cancelAiFilmEpisodeAction(input: unknown) {
   if (activeJobs.length === 0) return { success: false as const, error: "This episode has no active agent job to stop." };
   await prisma.$transaction([
     prisma.aiFilmProductionJob.updateMany({ where: { episodeId: episode.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Stopped by staff. Start the episode again for a fresh attempt.", finishedAt: new Date() } }),
+    prisma.proceduralRenderTask.updateMany({ where: { productionJobId: { in: activeJobs.map((job) => job.id) }, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Stopped by staff.", completedAt: new Date() } }),
     prisma.aiFilmShot.updateMany({ where: { id: { in: activeJobs.flatMap((job) => job.shotId ? [job.shotId] : []) }, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "PLANNED" } }),
     prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { status: "FAILED" } }),
     prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_CANCELLED", entity: "AiFilmEpisode", entityId: episode.id, metadata: { cancelledJobIds: activeJobs.map((job) => job.id), episodeCancelled: true } } }),
@@ -653,6 +656,7 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
     if (!["QUEUED", "PROCESSING"].includes(job.status)) return { success: false as const, error: "Only queued or processing film jobs can be cancelled." };
     await prisma.$transaction([
       prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Cancelled by staff.", finishedAt: new Date() } }),
+      prisma.proceduralRenderTask.updateMany({ where: { productionJobId: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Cancelled by staff.", completedAt: new Date() } }),
       ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "PLANNED" } })] : []),
       prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_CANCELLED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status } } }),
     ]);
@@ -1093,6 +1097,273 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
       },
       select: { id: true },
     });
+  });
+  return { success: true as const, jobId: result.id };
+}
+
+export async function queueAiFilmProceduralSceneAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    shotId: z.string().cuid(),
+    resolution: z.enum(["720p", "1080p", "4k"]).default("720p"),
+    durationSeconds: z.number().int().min(1).max(60).optional(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid shot for procedural scene planning." };
+  if (!(await isMinimaxM4Configured())) {
+    return { success: false as const, error: "MiniMax M4 is not configured. Save a MiniMax API key in Admin > AI providers." };
+  }
+  const shot = await prisma.aiFilmShot.findFirst({
+    where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id, approvedStoryAt: { not: null } } } } },
+    include: { scene: { include: { episode: { include: { project: true } } } } },
+  });
+  if (!shot) return { success: false as const, error: "Shot not found in an approved film project." };
+  if (shot.status !== "PLANNED" && shot.status !== "FAILED") {
+    return { success: false as const, error: "This shot is already queued or waiting for review." };
+  }
+  const dimensions = parsed.data.resolution === "4k"
+    ? { width: 3840, height: 2160 }
+    : parsed.data.resolution === "1080p"
+      ? { width: 1920, height: 1080 }
+      : { width: 1280, height: 720 };
+  const durationSeconds = parsed.data.durationSeconds ?? Math.max(1, Math.min(60, shot.durationSeconds || 5));
+  const prompt = [
+    shot.prompt,
+    shot.directorNote ? `Director note: ${shot.directorNote}` : "",
+    shot.cameraDirection ? `Camera direction: ${JSON.stringify(shot.cameraDirection).slice(0, 1000)}` : "",
+  ].filter(Boolean).join("\n");
+  const budgetControls = resolveAiFilmBudgetControls({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+  });
+  const providerPolicyError = aiFilmProviderPolicyError(budgetControls, MINIMAX_M4_PROVIDER);
+  if (providerPolicyError) return { success: false as const, error: providerPolicyError };
+  const budgetJobs = await prisma.aiFilmProductionJob.findMany({
+    where: { projectId: shot.scene.episode.projectId },
+    select: { id: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
+  });
+  const estimatedCostUsd = estimateAiFilmShotCostUsd(MINIMAX_M4_PROVIDER, durationSeconds);
+  const budget = evaluateAiFilmBudget({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+    jobs: budgetJobs,
+    additionalEstimatedUsd: estimatedCostUsd,
+  });
+  if (!budget.allowed) return { success: false as const, error: budget.blockers[0] ?? "Insufficient AI film budget for this procedural scene." };
+  const modelId = process.env.MINIMAX_M4_MODEL_ID?.trim() || "MiniMax-M4";
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.aiFilmShot.updateMany({
+      where: { id: shot.id, status: shot.status },
+      data: { status: "QUEUED" },
+    });
+    if (current.count !== 1) throw new Error("This shot changed state. Refresh before queueing it again.");
+    return tx.aiFilmProductionJob.create({
+      data: {
+        projectId: shot.scene.episode.projectId,
+        episodeId: shot.scene.episodeId,
+        shotId: shot.id,
+        createdById: user.id,
+        task: "PROCEDURAL_SCENE",
+        status: "QUEUED",
+        provider: MINIMAX_M4_PROVIDER,
+        modelId,
+        maxAttempts: budget.controls.maxJobAttempts,
+        request: {
+          prompt,
+          durationSeconds,
+          resolution: parsed.data.resolution,
+          aspectRatio: "16:9",
+          width: dimensions.width,
+          height: dimensions.height,
+          fps: 24,
+          renderer: "three",
+          generationMode: "procedural_three",
+        },
+        estimatedCostUsd,
+      },
+      select: { id: true },
+    });
+  });
+  await createAiStudioJobContract({
+    createdById: user.id,
+    studio: "AI_FILM",
+    jobType: "PROCEDURAL_SCENE",
+    sourceJobId: result.id,
+    projectId: shot.scene.episode.projectId,
+    provider: MINIMAX_M4_PROVIDER,
+    modelId,
+  });
+  return { success: true as const, jobId: result.id };
+}
+
+export async function queueAiFilmProceduralPilotAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    shotId: z.string().cuid(),
+    resolution: z.enum(["720p", "1080p"]).default("720p"),
+    durationSeconds: z.number().int().min(1).max(60).default(5),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid procedural shot and preview profile." };
+  const shot = await prisma.aiFilmShot.findFirst({
+    where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id, approvedStoryAt: { not: null } } } } },
+    include: { scene: { include: { episode: { include: { project: true } } } } },
+  });
+  if (!shot) return { success: false as const, error: "Shot not found in an approved film project." };
+  if (shot.status !== "PLANNED" && shot.status !== "FAILED") {
+    return { success: false as const, error: "This shot is already queued or waiting for review." };
+  }
+  const dimensions = parsed.data.resolution === "1080p"
+    ? { width: 1920, height: 1080 }
+    : { width: 1280, height: 720 };
+  const job = await prisma.$transaction(async (tx) => {
+    const current = await tx.aiFilmShot.updateMany({
+      where: { id: shot.id, status: shot.status },
+      data: { status: "QUEUED" },
+    });
+    if (current.count !== 1) throw new Error("This shot changed state. Refresh before queueing it again.");
+    return tx.aiFilmProductionJob.create({
+      data: {
+        projectId: shot.scene.episode.projectId,
+        episodeId: shot.scene.episodeId,
+        shotId: shot.id,
+        createdById: user.id,
+        task: "PROCEDURAL_SCENE",
+        status: "QUEUED",
+        provider: "PROCEDURAL_RENDERER",
+        modelId: "hand-authored-pilot",
+        request: {
+          pilot: true,
+          prompt: shot.prompt,
+          durationSeconds: parsed.data.durationSeconds,
+          resolution: parsed.data.resolution,
+          width: dimensions.width,
+          height: dimensions.height,
+          fps: 24,
+        },
+      },
+      select: { id: true },
+    });
+  });
+  await createAiStudioJobContract({
+    createdById: user.id,
+    studio: "AI_FILM",
+    jobType: "PROCEDURAL_SCENE_PILOT",
+    sourceJobId: job.id,
+    projectId: shot.scene.episode.projectId,
+    provider: "PROCEDURAL_RENDERER",
+    modelId: "three-js-pilot",
+  });
+  return { success: true as const, jobId: job.id };
+}
+
+export async function queueAiFilmProceduralRangeRerenderAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    shotId: z.string().cuid(),
+    sceneVersionId: z.string().cuid(),
+    frameStart: z.number().int().min(0),
+    frameEnd: z.number().int().min(0),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Choose a valid procedural render range." };
+
+  const shot = await prisma.aiFilmShot.findFirst({
+    where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id } } } },
+    include: { scene: { include: { episode: { include: { project: true } } } } },
+  });
+  if (!shot || shot.status !== "REVIEW") {
+    return { success: false as const, error: "Only a shot awaiting review can queue a procedural range rerender." };
+  }
+  const activeJob = await prisma.aiFilmProductionJob.findFirst({
+    where: { shotId: shot.id, task: "PROCEDURAL_SCENE", status: { in: ["QUEUED", "PROCESSING"] } },
+    select: { id: true },
+  });
+  if (activeJob) return { success: false as const, error: "A procedural render is already active for this shot." };
+
+  const baseVersion = await prisma.proceduralSceneProjectVersion.findFirst({
+    where: {
+      id: parsed.data.sceneVersionId,
+      shotId: shot.id,
+      projectId: shot.scene.episode.projectId,
+      validationStatus: "VALID",
+      productionJob: { is: { status: "COMPLETED", task: "PROCEDURAL_SCENE" } },
+    },
+    include: { renderTasks: { orderBy: { frameStart: "asc" } } },
+  });
+  if (!baseVersion) return { success: false as const, error: "That procedural scene version is not available for this shot." };
+  const manifest = z.object({
+    fps: z.number().int().positive(),
+    durationFrames: z.number().int().positive(),
+    resolution: z.object({ width: z.number().int().positive(), height: z.number().int().positive() }),
+  }).safeParse(baseVersion.manifest);
+  if (!manifest.success) return { success: false as const, error: "The selected scene version has an invalid render profile." };
+  const selectedSegments = selectProceduralRerenderSegments(
+    baseVersion.renderTasks,
+    parsed.data.frameStart,
+    parsed.data.frameEnd,
+    manifest.data.durationFrames,
+  );
+  if (!selectedSegments?.length) {
+    return { success: false as const, error: "Choose one or more complete rendered segments. Partial segment ranges cannot be rerendered." };
+  }
+
+  const budgetControls = resolveAiFilmBudgetControls({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+  });
+  const budgetJobs = await prisma.aiFilmProductionJob.findMany({
+    where: { projectId: shot.scene.episode.projectId },
+    select: { id: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
+  });
+  const budget = evaluateAiFilmBudget({
+    project: shot.scene.episode.project,
+    episode: shot.scene.episode,
+    jobs: budgetJobs,
+    additionalEstimatedUsd: 0,
+  });
+  if (!budget.allowed) return { success: false as const, error: budget.blockers[0] ?? "The procedural render is blocked by this project's budget." };
+
+  const { width, height } = manifest.data.resolution;
+  const resolution = width >= 3840 ? "4k" : width >= 1920 ? "1080p" : "720p";
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.aiFilmShot.updateMany({
+      where: { id: shot.id, status: "REVIEW" },
+      data: { status: "QUEUED" },
+    });
+    if (current.count !== 1) throw new Error("This shot changed state. Refresh before queueing a rerender.");
+    return tx.aiFilmProductionJob.create({
+      data: {
+        projectId: shot.scene.episode.projectId,
+        episodeId: shot.scene.episodeId,
+        shotId: shot.id,
+        createdById: user.id,
+        task: "PROCEDURAL_SCENE",
+        status: "QUEUED",
+        provider: "PROCEDURAL_RENDERER",
+        modelId: baseVersion.modelName ?? "procedural-range-rerender",
+        maxAttempts: budgetControls.maxJobAttempts,
+        estimatedCostUsd: 0,
+        request: {
+          prompt: shot.prompt,
+          durationSeconds: manifest.data.durationFrames / manifest.data.fps,
+          resolution,
+          width,
+          height,
+          fps: manifest.data.fps,
+          rerenderBaseSceneVersionId: baseVersion.id,
+          rerenderFrameStart: parsed.data.frameStart,
+          rerenderFrameEnd: parsed.data.frameEnd,
+        },
+      },
+      select: { id: true },
+    });
+  });
+  await createAiStudioJobContract({
+    createdById: user.id,
+    studio: "AI_FILM",
+    jobType: "PROCEDURAL_SCENE",
+    sourceJobId: result.id,
+    projectId: shot.scene.episode.projectId,
+    provider: "PROCEDURAL_RENDERER",
+    modelId: baseVersion.modelName ?? "procedural-range-rerender",
   });
   return { success: true as const, jobId: result.id };
 }
@@ -1650,7 +1921,7 @@ export async function selectAiFilmShotTakeAction(input: unknown) {
   });
   if (!shot) return { success: false as const, error: "Shot not found." };
   const job = await prisma.aiFilmProductionJob.findFirst({
-    where: { id: parsed.data.jobId, shotId: shot.id, task: "SHOT_VIDEO", status: "COMPLETED", outputKey: { not: null } },
+    where: { id: parsed.data.jobId, shotId: shot.id, task: { in: ["SHOT_VIDEO", "PROCEDURAL_SCENE"] }, status: "COMPLETED", outputKey: { not: null } },
     select: { id: true, outputKey: true, outputStorageProvider: true, result: true },
   });
   if (!job || !job.outputKey || !job.outputStorageProvider) return { success: false as const, error: "That take is not available for this shot." };
@@ -1663,7 +1934,7 @@ export async function selectAiFilmShotTakeAction(input: unknown) {
         status: shot.status === "APPROVED" ? "REVIEW" : shot.status,
       },
     }),
-    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_QC_UPDATED", entity: "AiFilmShot", entityId: shot.id, metadata: { selectedTakeJobId: job.id, outputKey: job.outputKey } } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_QC_UPDATED", entity: "AiFilmShot", entityId: shot.id, metadata: { selectedTakeJobId: job.id, selectedSceneVersionId: job.result && typeof job.result === "object" && !Array.isArray(job.result) && "sceneVersionId" in job.result ? job.result.sceneVersionId : null, outputKey: job.outputKey } } }),
   ]);
   return { success: true as const, outputKey: job.outputKey };
 }

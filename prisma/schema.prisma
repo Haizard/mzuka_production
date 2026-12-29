@@ -198,6 +198,7 @@ enum AiFilmProductionTask {
   LOCATION_REFERENCE
   STORYBOARD_FRAME
   SHOT_VIDEO
+  PROCEDURAL_SCENE
   ASSEMBLE_EPISODE
   ASSEMBLE_FILM
   FINISH_EPISODE_AUDIO
@@ -206,6 +207,20 @@ enum AiFilmProductionTask {
 }
 
 enum AiFilmProductionJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum ProceduralSceneValidationStatus {
+  PENDING
+  VALID
+  INVALID
+}
+
+enum ProceduralRenderTaskStatus {
   QUEUED
   PROCESSING
   COMPLETED
@@ -372,6 +387,7 @@ model User {
   aiImageAssets             AiImageAsset[]            @relation("AiImageAssetCreator")
   aiFilmWatchlists          AiFilmWatchlist[]         @relation("AiFilmWatchlistUser")
   aiStudioJobs              AiStudioJob[]             @relation("AiStudioJobCreator")
+  proceduralSceneVersions   ProceduralSceneProjectVersion[] @relation("ProceduralSceneVersionCreator")
   longFormEditProjects      LongFormEditProject[]     @relation("LongFormEditProjectCreator")
   longFormUploads           LongFormUpload[]
   socialVideoCampaigns      SocialVideoCampaign[]     @relation("SocialVideoCampaignCreator")
@@ -1185,6 +1201,7 @@ model AiFilmProject {
   artifacts                  AiFilmArtifact[]
   soundtracks                AiFilmSoundtrack[]
   productionJobs             AiFilmProductionJob[]
+  proceduralSceneVersions    ProceduralSceneProjectVersion[]
   comments                   AiFilmComment[]
   voiceRecords               AiFilmVoiceRecord[]
   deliveryPackages           AiFilmDeliveryPackage[]
@@ -1251,6 +1268,7 @@ model AiFilmEpisode {
   project                  AiFilmProject             @relation(fields: [projectId], references: [id], onDelete: Cascade)
   scenes                   AiFilmScene[]
   productionJobs           AiFilmProductionJob[]
+  proceduralSceneVersions  ProceduralSceneProjectVersion[]
   comments                 AiFilmComment[]
   voiceRecords             AiFilmVoiceRecord[]
   deliveryPackages         AiFilmDeliveryPackage[]
@@ -1427,6 +1445,7 @@ model AiFilmScene {
   shots                 AiFilmShot[]
   comments              AiFilmComment[]
   artifacts             AiFilmArtifact[]
+  proceduralSceneVersions ProceduralSceneProjectVersion[]
 
   @@unique([episodeId, sceneNumber])
   @@index([episodeId])
@@ -1463,6 +1482,7 @@ model AiFilmShot {
   voiceRecords                  AiFilmVoiceRecord[]
   keyframeImageJobs             AiImageJob[]
   artifacts                     AiFilmArtifact[]
+  proceduralSceneVersions       ProceduralSceneProjectVersion[]
 
   @@unique([sceneId, shotNumber])
   @@index([sceneId, status])
@@ -1599,11 +1619,80 @@ model AiFilmProductionJob {
   episode               AiFilmEpisode?            @relation(fields: [episodeId], references: [id], onDelete: Cascade)
   shot                  AiFilmShot?               @relation(fields: [shotId], references: [id], onDelete: Cascade)
   createdBy             User                      @relation("AiFilmJobCreator", fields: [createdById], references: [id])
+  proceduralSceneVersions ProceduralSceneProjectVersion[]
+  proceduralRenderTasks   ProceduralRenderTask[]
 
   @@index([status, priority, createdAt])
   @@index([projectId, status])
   @@index([episodeId, status])
   @@index([shotId, status])
+}
+
+model ProceduralSceneProjectVersion {
+  id                    String                        @id @default(cuid())
+  projectId             String
+  episodeId             String?
+  sceneId               String?
+  shotId                String?
+  productionJobId       String?
+  createdById           String
+  version               Int                           @default(1)
+  sourceBundle          Json
+  manifest              Json
+  contentHash           String
+  promptVersion         String?
+  modelProvider         String?
+  modelName             String?
+  validationStatus      ProceduralSceneValidationStatus @default(PENDING)
+  validationReport      Json?
+  createdAt             DateTime                      @default(now())
+  updatedAt             DateTime                      @updatedAt
+  project               AiFilmProject                 @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  episode               AiFilmEpisode?                @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  scene                 AiFilmScene?                  @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  shot                  AiFilmShot?                   @relation(fields: [shotId], references: [id], onDelete: Cascade)
+  productionJob         AiFilmProductionJob?          @relation(fields: [productionJobId], references: [id], onDelete: SetNull)
+  createdBy             User                          @relation("ProceduralSceneVersionCreator", fields: [createdById], references: [id])
+  renderTasks           ProceduralRenderTask[]
+
+  @@unique([projectId, shotId, version])
+  @@index([projectId, createdAt])
+  @@index([shotId, createdAt])
+  @@index([productionJobId])
+}
+
+model ProceduralRenderTask {
+  id               String                       @id @default(cuid())
+  productionJobId  String
+  sceneVersionId   String
+  frameStart       Int
+  frameEnd         Int
+  fps              Int                          @default(24)
+  width            Int
+  height           Int
+  status           ProceduralRenderTaskStatus   @default(QUEUED)
+  workerId         String?
+  attempt          Int                          @default(0)
+  progress         Int                          @default(0)
+  heartbeatAt      DateTime?
+  outputKey        String?
+  outputProvider   MediaStorageProvider?
+  checksum         String?
+  frameCount       Int?
+  metadata         Json?
+  error            String?                      @db.Text
+  startedAt        DateTime?
+  completedAt      DateTime?
+  createdAt        DateTime                      @default(now())
+  updatedAt        DateTime                      @updatedAt
+  productionJob    AiFilmProductionJob          @relation(fields: [productionJobId], references: [id], onDelete: Cascade)
+  sceneVersion     ProceduralSceneProjectVersion @relation(fields: [sceneVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([sceneVersionId, frameStart, frameEnd])
+  @@index([status, createdAt])
+  @@index([productionJobId, status])
+  @@index([heartbeatAt])
+  @@index([status, completedAt, outputKey])
 }
 
 model AiAnalysis {

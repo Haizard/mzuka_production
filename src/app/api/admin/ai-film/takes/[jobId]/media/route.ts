@@ -11,7 +11,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ job
   const user = await requireAdminAccess("/admin/ai-film");
   const { jobId } = await context.params;
   const job = await prisma.aiFilmProductionJob.findFirst({
-    where: { id: jobId, task: "SHOT_VIDEO", project: { createdById: user.id } },
+    where: { id: jobId, task: { in: ["SHOT_VIDEO", "PROCEDURAL_SCENE"] }, project: { createdById: user.id }, status: "COMPLETED" },
     select: { outputKey: true, outputStorageProvider: true },
   });
   if (!job?.outputKey || !job.outputStorageProvider) return new Response("Shot take not found.", { status: 404 });

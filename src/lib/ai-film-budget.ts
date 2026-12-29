@@ -6,6 +6,7 @@ export const AI_FILM_VIDEO_PROVIDER_OPTIONS = [
   "LUMA",
   "BYTEPLUS",
   "COMFYUI",
+  "MINIMAX_M4",
 ] as const;
 
 export type AiFilmVideoProvider = (typeof AI_FILM_VIDEO_PROVIDER_OPTIONS)[number];
@@ -129,6 +130,7 @@ const PROVIDER_COST_PER_SECOND_USD: Record<string, number> = {
   LUMA: 0.1,
   BYTEPLUS: 0.05,
   COMFYUI: 0.01,
+  MINIMAX_M4: 0.02,
 };
 
 export function estimateAiFilmShotCostUsd(
