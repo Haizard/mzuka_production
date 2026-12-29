@@ -157,6 +157,120 @@ export function normalizeAiFilmStoryBibleReferences(story: AiFilmStoryBible): Ai
   };
 }
 
+export function repairAiFilmStoryBibleContinuity(
+  story: AiFilmStoryBible,
+  options: { allowNewEntity?: (name: string) => boolean } = {},
+) {
+  const normalized = normalizeAiFilmStoryBibleReferences(story);
+  const characters = [...normalized.characters];
+  const locations = [...normalized.locations];
+  const episodes = normalized.episodes.map((episode) => ({
+    ...episode,
+    callbackEventIds: [...episode.callbackEventIds],
+  }));
+  const continuityLedger = normalized.continuityLedger.map((event) => ({ ...event }));
+  const repairs: string[] = [];
+  const allowNewEntity = options.allowNewEntity ?? (() => false);
+  const canonicalCharacterNames = new Set(characters.map((character) => character.name.toLowerCase()));
+  const canonicalLocationNames = new Set(locations.map((location) => location.name.toLowerCase()));
+
+  const addMissingCharacter = (name: string) => {
+    const canonicalName = name.trim();
+    const key = canonicalName.toLowerCase();
+    if (!canonicalName || canonicalCharacterNames.has(key) || characters.length >= 12 || !allowNewEntity(canonicalName)) return;
+    const episode = episodes.find((candidate) => candidate.characterNames.some((candidateName) => candidateName.toLowerCase() === key));
+    const context = episode ? `Referenced in Episode ${episode.episodeNumber}: ${episode.synopsis}` : "Referenced as the owner of a recurring story prop.";
+    characters.push({
+      name: canonicalName,
+      role: "Supporting character",
+      storyDescription: context.slice(0, 1200),
+      visualDescription: `Visual details are not specified; follow the story's visual language: ${normalized.visualLanguage}`.slice(0, 1000),
+      voiceDescription: "Voice details are not specified in the story outline.",
+      arc: ["Preserve the role already established in the story outline."],
+      continuityState: {
+        wardrobe: "Not specified; maintain continuity with the supplied story context.",
+        physicalTraits: [],
+        relationships: [],
+        secrets: [],
+      },
+    });
+    canonicalCharacterNames.add(key);
+    repairs.push(`Added a conservative story-bible entry for referenced character "${canonicalName}".`);
+  };
+
+  const characterReferences = [
+    ...episodes.flatMap((episode) => episode.characterNames),
+    ...normalized.props.flatMap((prop) => prop.continuityState.ownerCharacterNames),
+  ];
+  for (const name of characterReferences) addMissingCharacter(name);
+
+  for (const episode of episodes) {
+    for (const name of episode.locationNames) {
+      const canonicalName = name.trim();
+      const key = canonicalName.toLowerCase();
+      if (!canonicalName || canonicalLocationNames.has(key) || locations.length >= 20 || !allowNewEntity(canonicalName)) continue;
+      locations.push({
+        name: canonicalName,
+        description: `Referenced in Episode ${episode.episodeNumber}: ${episode.synopsis}`.slice(0, 700),
+        visualDescription: `Visual details are not specified; follow the story's visual language: ${normalized.visualLanguage}`.slice(0, 700),
+        continuityState: {
+          geography: "Not specified; establish only from the story context.",
+          lighting: "Follow the scene's time and mood and the overall visual language.",
+          persistentDetails: [],
+        },
+      });
+      canonicalLocationNames.add(key);
+      repairs.push(`Added a conservative story-bible entry for referenced location "${canonicalName}".`);
+    }
+  }
+
+  const eventById = new Map(continuityLedger.map((event, index) => [event.id, { event, index }]));
+  const overlaps = (left: string[], right: string[]) => {
+    const rightNames = new Set(right.map((name) => name.toLowerCase()));
+    return left.filter((name) => rightNames.has(name.toLowerCase())).length;
+  };
+  for (let index = 0; index < continuityLedger.length; index += 1) {
+    const payoff = continuityLedger[index];
+    if (!payoff || payoff.type !== "PAYOFF") continue;
+    const currentTarget = payoff.paysOffEventId ? eventById.get(payoff.paysOffEventId)?.event : undefined;
+    if (currentTarget?.type === "PLANT" && currentTarget.episodeNumber <= payoff.episodeNumber) continue;
+
+    const plantedCandidates = continuityLedger
+      .map((event, eventIndex) => ({
+        event,
+        eventIndex,
+        relevance: overlaps(payoff.characterNames, event.characterNames) * 2 + overlaps(payoff.locationNames, event.locationNames),
+      }))
+      .filter(({ event, eventIndex }) => event.type === "PLANT" && event.episodeNumber <= payoff.episodeNumber && eventIndex !== index)
+      .sort((left, right) => right.relevance - left.relevance || right.event.episodeNumber - left.event.episodeNumber || right.eventIndex - left.eventIndex);
+    const plantedEvent = plantedCandidates[0]?.event;
+    if (plantedEvent) {
+      continuityLedger[index] = { ...payoff, paysOffEventId: plantedEvent.id };
+      const episode = episodes.find((candidate) => candidate.episodeNumber === payoff.episodeNumber);
+      if (episode && !episode.callbackEventIds.includes(plantedEvent.id) && episode.callbackEventIds.length < 12) {
+        episode.callbackEventIds.push(plantedEvent.id);
+      }
+      repairs.push(`Linked payoff "${payoff.title}" to earlier planted event "${plantedEvent.title}".`);
+    } else {
+      const reveal = { ...payoff, type: "REVEAL" as const };
+      delete reveal.paysOffEventId;
+      continuityLedger[index] = reveal;
+      repairs.push(`Reclassified "${payoff.title}" as a reveal because no earlier planted event exists.`);
+    }
+  }
+
+  return {
+    story: normalizeAiFilmStoryBibleReferences({
+      ...normalized,
+      characters,
+      locations,
+      episodes,
+      continuityLedger,
+    }),
+    repairs,
+  };
+}
+
 export function extractAiFilmJson(value: string): unknown {
   const cleaned = value.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   for (let start = cleaned.indexOf("{"); start >= 0; start = cleaned.indexOf("{", start + 1)) {

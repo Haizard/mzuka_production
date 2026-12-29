@@ -11,6 +11,33 @@ describe("OpenRouter adapters", () => {
     expect(calls).toBe(1);
   });
 
+  it("uses an available paid model by default instead of the retired Qwen model", async () => {
+    const envNames = [
+      "OPENROUTER_TEXT_MODEL_ID",
+      "OPENROUTER_TEXT_PAID_MODEL_IDS",
+      "OPENROUTER_TEXT_FREE_MODEL_IDS",
+      "OPENROUTER_TEXT_FREE_MODEL_ID",
+      "OPENROUTER_FREE_FIRST",
+    ] as const;
+    const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+    process.env.OPENROUTER_API_KEY = "test-key";
+    for (const name of envNames) delete process.env[name];
+    const models: string[] = [];
+    const fetcher = async (_url: string, init?: RequestInit) => {
+      models.push(String(JSON.parse(String(init?.body)).model));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "available" } }] }), { status: 200 });
+    };
+    try {
+      await expect(generateOpenRouterText("system", "user", { preferPaid: true }, fetcher as typeof fetch)).resolves.toBe("available");
+      expect(models).toEqual(["openai/gpt-4o-mini"]);
+    } finally {
+      for (const name of envNames) {
+        if (previous[name] === undefined) delete process.env[name];
+        else process.env[name] = previous[name];
+      }
+    }
+  });
+
   it("times out a hung text model and falls through to the next model", async () => {
     const envNames = ["OPENROUTER_TEXT_REQUEST_TIMEOUT_MS", "OPENROUTER_TEXT_TOTAL_TIMEOUT_MS", "OPENROUTER_TEXT_MODEL_ID", "OPENROUTER_FREE_FIRST"] as const;
     const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));

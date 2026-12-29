@@ -11,7 +11,8 @@ export type MiniMaxM4Message = {
 };
 
 export function getMinimaxM4BaseUrl() {
-  const configured = process.env.MINIMAX_API_BASE_URL?.trim();
+  const raw = process.env.MINIMAX_API_BASE_URL?.trim();
+  const configured = raw?.replace(/^(['"])(.*)\1$/, "$2").trim();
   return (configured || "https://api.minimax.io/anthropic").replace(/\/$/, "");
 }
 

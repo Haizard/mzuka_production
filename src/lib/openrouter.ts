@@ -50,7 +50,7 @@ export async function generateOpenRouterText(systemPrompt: string, userPrompt: s
   ];
   const paidModels = [
     ...csv(process.env.OPENROUTER_TEXT_PAID_MODEL_IDS),
-    process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "qwen/qwen3.8-flash-next",
+    process.env.OPENROUTER_TEXT_MODEL_ID?.trim() || "openai/gpt-4o-mini",
     "openai/gpt-4o-mini",
   ];
   const models = options?.preferPaid || process.env.OPENROUTER_FREE_FIRST?.trim().toLowerCase() === "false"

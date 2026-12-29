@@ -6,9 +6,11 @@ import {
   buildAiFilmSceneShotPrompt,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  repairAiFilmStoryBibleContinuity,
   normalizeAiFilmStoryBibleReferences,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
+import { validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
 import { buildAiFilmImportedScenes, hasAiFilmScreenplaySceneHeadings } from "@/lib/ai-film-script-import";
 
 describe("AI Film Studio planning contracts", () => {
@@ -90,6 +92,53 @@ describe("AI Film Studio planning contracts", () => {
     const normalized = normalizeAiFilmStoryBibleReferences(story);
     expect(normalized.episodes[0]?.characterNames).toEqual(["Maya"]);
     expect(normalized.episodes[0]?.locationNames).toEqual(["Coastal Radio Station"]);
+  });
+
+  it("repairs missing episode entities and links payoffs to earlier planted events", () => {
+    const story = AiFilmStoryBibleSchema.parse({
+      logline: "A careful engineer follows a hidden signal.",
+      themes: ["Trust"],
+      worldRules: ["The radio signal preserves old voices."],
+      visualLanguage: "Naturalistic coastal light and intimate framing.",
+      audioLanguage: "Quiet radio static and restrained dialogue.",
+      continuityLedger: [
+        { id: "evt-1", type: "PLANT", title: "A concealed recording", description: "Maya discovers an old recording hidden in the radio console.", episodeNumber: 1, characterNames: ["Maya"], locationNames: ["Radio Room"] },
+        { id: "evt-2", type: "PAYOFF", title: "The Truth Revealed", description: "The recording reveals who sent the signal.", episodeNumber: 2, characterNames: ["Maya"], locationNames: ["Eneo la Mikutano ya Kijiji"] },
+      ],
+      characters: [{ name: "Maya", storyDescription: "A careful engineer who follows a signal.", visualDescription: "Dark braided hair and navy rain jacket.", arc: ["She learns to trust the signal."], continuityState: { wardrobe: "Navy rain jacket", physicalTraits: [], relationships: [], secrets: [] } }],
+      locations: [{ name: "Radio Room", description: "A small coastal radio room.", visualDescription: "An old console beneath amber desk lights.", continuityState: { geography: "Above a rocky coast", lighting: "Amber lamps", persistentDetails: [] } }],
+      episodes: [
+        { episodeNumber: 1, title: "Night Signal", synopsis: "Maya discovers an old recording in the radio room.", beginning: "Maya checks the radio room.", middle: "A recording repeats a hidden phrase.", ending: "Maya keeps the recording secret.", continuityStart: "Night at the station.", continuityEnd: "Maya keeps the recording.", characterNames: ["Maya"], locationNames: ["Radio Room"], callbackEventIds: [], plantsEventIds: ["evt-1"] },
+        { episodeNumber: 2, title: "Village Meeting", synopsis: "Maya shares the recording at the village meeting place.", beginning: "Maya arrives at the meeting.", middle: "The recording reveals a hidden truth.", ending: "The villagers decide to investigate.", continuityStart: "The recording remains hidden.", continuityEnd: "The villagers begin an investigation.", characterNames: ["Maya", "Amina"], locationNames: ["Eneo la Mikutano ya Kijiji"], callbackEventIds: [], plantsEventIds: [] },
+      ],
+    });
+
+    const result = repairAiFilmStoryBibleContinuity(story, { allowNewEntity: () => true });
+
+    expect(result.story.locations.map((location) => location.name)).toContain("Eneo la Mikutano ya Kijiji");
+    expect(result.story.characters.map((character) => character.name)).toContain("Amina");
+    expect(result.story.continuityLedger[1]?.paysOffEventId).toBe("evt-1");
+    expect(result.story.episodes[1]?.callbackEventIds).toContain("evt-1");
+    expect(validateAiFilmStoryBibleReferences(result.story).errors).toEqual([]);
+  });
+
+  it("reclassifies an unplanted payoff as a reveal instead of creating story events", () => {
+    const story = AiFilmStoryBibleSchema.parse({
+      logline: "A careful engineer follows a hidden signal.",
+      themes: ["Trust"],
+      worldRules: ["The radio signal preserves old voices."],
+      visualLanguage: "Naturalistic coastal light and intimate framing.",
+      audioLanguage: "Quiet radio static and restrained dialogue.",
+      continuityLedger: [{ id: "evt-1", type: "PAYOFF", title: "The Truth Revealed", description: "The signal's sender is identified.", episodeNumber: 1, characterNames: ["Maya"], locationNames: ["Radio Room"] }],
+      characters: [{ name: "Maya", storyDescription: "A careful engineer who follows a signal.", visualDescription: "Dark braided hair and navy rain jacket.", arc: ["She learns to trust the signal."], continuityState: { wardrobe: "Navy rain jacket", physicalTraits: [], relationships: [], secrets: [] } }],
+      locations: [{ name: "Radio Room", description: "A small coastal radio room.", visualDescription: "An old console beneath amber desk lights.", continuityState: { geography: "Above a rocky coast", lighting: "Amber lamps", persistentDetails: [] } }],
+      episodes: [{ episodeNumber: 1, title: "Night Signal", synopsis: "Maya discovers who sent a hidden radio signal.", beginning: "Maya checks the radio room.", middle: "A hidden signal repeats her words.", ending: "Maya identifies the sender.", continuityStart: "Night at the station.", continuityEnd: "Maya knows who sent the signal.", characterNames: ["Maya"], locationNames: ["Radio Room"], callbackEventIds: [], plantsEventIds: [] }],
+    });
+
+    const result = repairAiFilmStoryBibleContinuity(story);
+
+    expect(result.story.continuityLedger[0]?.type).toBe("REVEAL");
+    expect(validateAiFilmStoryBibleReferences(result.story).errors).toEqual([]);
   });
 
   it("imports screenplay scenes verbatim and honors episode labels in filenames", () => {

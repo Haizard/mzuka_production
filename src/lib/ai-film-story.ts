@@ -6,6 +6,7 @@ import {
   AiFilmStoryBibleSchema,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  repairAiFilmStoryBibleContinuity,
   normalizeAiFilmStoryBibleReferences,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
@@ -97,12 +98,17 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     const validCharacters = story.characters.map((character) => character.name);
     const validLocations = story.locations.map((location) => location.name);
     const invalidStory = JSON.stringify(story);
+    const sourceMaterialText = `${project.sourceStory ?? ""}\n${project.sourceScript ?? ""}`.toLowerCase();
+    const allowNewEntity = (name: string) => project.sourceMaterialMode !== "EXISTING_MATERIAL"
+      || sourceMaterialText.includes(name.trim().toLowerCase());
     const repairPrompt = [
-      "Repair only the story-bible name references listed below.",
-      "Use only the exact canonical character and location names supplied in the valid-name lists. Do not add characters or locations, and do not change the story, episode order, events, dialogue, or other content.",
+      "Repair every validation error listed below, including missing episode references and continuity-ledger payoff links. Do not delete a reference merely to hide an error.",
+      "For a name that is an alias, spelling variant, or translation of a listed entity, use its exact canonical name. In idea mode, add a conservative bible entry for a genuinely new entity already referenced by an episode. In source-preservation mode, add an entity only when its exact name appears in the supplied source material; otherwise map it to a supported canonical entity.",
+      "Every PAYOFF must link via paysOffEventId to the exact id of a PLANT event in the same or an earlier episode. If no earlier plant exists, reclassify the event as REVEAL instead of inventing new source-story events.",
       `Valid character names: ${JSON.stringify(validCharacters)}`,
       `Valid location names: ${JSON.stringify(validLocations)}`,
       `Reference errors: ${JSON.stringify(referenceErrors)}`,
+      `Source mode: ${project.sourceMaterialMode === "EXISTING_MATERIAL" ? "EXISTING_MATERIAL" : "IDEA"}`,
       `Story bible to repair: ${invalidStory}`,
       "Return the complete corrected story-bible JSON object only.",
     ].join("\n\n");
@@ -117,8 +123,14 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     } catch (error) {
       console.warn(`[ai-film] Story reference repair failed for project ${project.id}:`, error);
     }
+    const continuityRepair = repairAiFilmStoryBibleContinuity(story, { allowNewEntity });
+    story = parseStoryBible(continuityRepair.story);
+    if (continuityRepair.repairs.length > 0) {
+      console.warn(`[ai-film] Applied automatic continuity repairs for project ${project.id}:`, continuityRepair.repairs);
+    }
+    referenceErrors = storyReferenceErrors();
     if (referenceErrors.length > 0) {
-      throw new Error(`The episode outline references names missing from the story bible after a continuity repair. ${referenceErrors.slice(0, 3).join(" ")} Retry the story plan.`);
+      throw new Error(`The story plan still has unresolved references after automatic continuity repair. ${referenceErrors.slice(0, 3).join(" ")} Retry the story plan.`);
     }
   }
 
