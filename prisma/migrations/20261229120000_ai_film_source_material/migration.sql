@@ -1,0 +1,3 @@
+ALTER TABLE "AiFilmProject"
+  ADD COLUMN IF NOT EXISTS "sourceStory" TEXT,
+  ADD COLUMN IF NOT EXISTS "sourceMaterialMode" TEXT NOT NULL DEFAULT 'IDEA';

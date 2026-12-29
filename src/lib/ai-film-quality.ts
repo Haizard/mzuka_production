@@ -139,6 +139,7 @@ export function validateAiFilmStoryBibleReferences(story: AiFilmStoryBibleLike) 
     if (typeof event.paysOffEventId === "string" && event.paysOffEventId && !rawEvents.some((candidate) => candidate && typeof candidate === "object" && (candidate as Record<string, unknown>).id === event.paysOffEventId)) {
       errors.push(`Event "${title}" pays off missing event ${event.paysOffEventId}.`);
     }
+
     if (episodeNumber && episodeNumbers.size > 0 && !episodeNumbers.has(episodeNumber)) warnings.push({ severity: "MEDIUM", location: `Ledger - ${title}`, message: `Event is scheduled for episode ${episodeNumber}, which is outside the episode outline.`, category: "LEDGER" });
     if (type === "PAYOFF" && typeof event.paysOffEventId === "string" && event.paysOffEventId) {
       const target = rawEvents.find((candidate) => candidate && typeof candidate === "object" && (candidate as Record<string, unknown>).id === event.paysOffEventId) as Record<string, unknown> | undefined;

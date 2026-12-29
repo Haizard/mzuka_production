@@ -3,10 +3,13 @@ import {
   AiFilmEpisodeBreakdownSchema,
   AiFilmSceneShotListSchema,
   AiFilmStoryBibleSchema,
+  buildAiFilmSceneShotPrompt,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  normalizeAiFilmStoryBibleReferences,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
+import { buildAiFilmImportedScenes, hasAiFilmScreenplaySceneHeadings } from "@/lib/ai-film-script-import";
 
 describe("AI Film Studio planning contracts", () => {
   it("requests a balanced episodic arc that covers the full feature runtime", () => {
@@ -21,6 +24,97 @@ describe("AI Film Studio planning contracts", () => {
     expect(prompt).toContain("Episode outline count: 12");
     expect(prompt).toContain("continuityStart and continuityEnd");
     expect(prompt).toContain("Episode count must match ceil(total runtime / target episode minutes)");
+  });
+
+  it("tells the planner to preserve imported source material and permits title-only ideas", () => {
+    const prompt = buildAiFilmStoryPrompt({
+      title: "The Last Signal",
+      premise: "",
+      genre: "Drama",
+      creativeBrief: "",
+      sourceMaterialMode: "EXISTING_MATERIAL",
+      sourceStory: "Maya discovers a hidden signal.",
+      sourceScript: "INT. RADIO ROOM - NIGHT\nMaya turns the dial.",
+      targetRuntimeMinutes: 30,
+      episodeTargetMinutes: 10,
+    });
+
+    expect(prompt).toContain("SOURCE-PRESERVATION MODE");
+    expect(prompt).toContain("Maya discovers a hidden signal.");
+    expect(buildAiFilmStoryPrompt({
+      title: "A title only",
+      premise: "",
+      genre: "Drama",
+      creativeBrief: "",
+      targetRuntimeMinutes: 30,
+      episodeTargetMinutes: 10,
+    })).toContain("A title alone is valid");
+  });
+
+  it("keeps screenplay wording authoritative when planning shot coverage", () => {
+    const story = AiFilmStoryBibleSchema.parse({
+      logline: "A careful engineer follows a hidden signal.",
+      themes: ["Trust"],
+      worldRules: ["The radio signal preserves old voices."],
+      visualLanguage: "Naturalistic coastal light and intimate framing.",
+      audioLanguage: "Quiet radio static and restrained dialogue.",
+      characters: [{ name: "Maya", storyDescription: "A careful engineer who follows a signal.", visualDescription: "Dark braided hair and navy rain jacket.", arc: ["She learns to trust the signal."], continuityState: { wardrobe: "Navy rain jacket", physicalTraits: [], relationships: [], secrets: [] } }],
+      locations: [{ name: "Radio Room", description: "A small coastal radio room.", visualDescription: "An old console beneath amber desk lights.", continuityState: { geography: "Above a rocky coast", lighting: "Amber lamps", persistentDetails: [] } }],
+      episodes: [{ episodeNumber: 1, title: "Night Signal", synopsis: "Maya finds a signal that appears to know what she will say next.", beginning: "Maya checks the radio room.", middle: "A hidden signal repeats her words.", ending: "Maya decides to follow it.", continuityStart: "Night at the station.", continuityEnd: "Maya leaves the station.", characterNames: ["Maya"], locationNames: ["Radio Room"] }],
+    });
+    const episode = story.episodes[0];
+    expect(episode).toBeDefined();
+    if (!episode) throw new Error("The fixture story must include an episode.");
+    const prompt = buildAiFilmSceneShotPrompt({
+      title: "The Last Signal",
+      storyBible: story,
+      episode,
+      scene: { heading: "INT. RADIO ROOM - NIGHT", summary: "Maya checks the old radio.", screenplay: "MAYA: I heard it again.", continuityIn: "Night", continuityOut: "Night" },
+      targetRuntimeSeconds: 60,
+    });
+    expect(prompt).toContain("do not rewrite, paraphrase, omit, or add story events or dialogue");
+    expect(prompt).toContain("MAYA: I heard it again.");
+  });
+
+  it("canonicalizes case-insensitive episode references without changing cast names", () => {
+    const story = AiFilmStoryBibleSchema.parse({
+      logline: "A careful engineer follows a hidden signal.",
+      themes: ["Trust"],
+      worldRules: ["The radio signal preserves old voices."],
+      visualLanguage: "Naturalistic coastal light and intimate framing.",
+      audioLanguage: "Quiet radio static and restrained dialogue.",
+      characters: [{ name: "Maya", storyDescription: "A careful engineer who follows a signal.", visualDescription: "Dark braided hair and navy rain jacket.", arc: ["She learns to trust the signal."], continuityState: { wardrobe: "Navy rain jacket", physicalTraits: [], relationships: [], secrets: [] } }],
+      locations: [{ name: "Coastal Radio Station", description: "A small coastal radio room.", visualDescription: "An old console beneath amber desk lights.", continuityState: { geography: "Above a rocky coast", lighting: "Amber lamps", persistentDetails: [] } }],
+      episodes: [{ episodeNumber: 1, title: "Night Signal", synopsis: "Maya finds a signal that appears to know what she will say next.", beginning: "Maya checks the radio room.", middle: "A hidden signal repeats her words.", ending: "Maya decides to follow it.", continuityStart: "Night at the station.", continuityEnd: "Maya leaves the station.", characterNames: ["maya"], locationNames: [" coastal radio station "] }],
+    });
+    const normalized = normalizeAiFilmStoryBibleReferences(story);
+    expect(normalized.episodes[0]?.characterNames).toEqual(["Maya"]);
+    expect(normalized.episodes[0]?.locationNames).toEqual(["Coastal Radio Station"]);
+  });
+
+  it("imports screenplay scenes verbatim and honors episode labels in filenames", () => {
+    const source = [
+      "===== SCREENPLAY DOCUMENT: Episode 2 - Final Script.docx =====",
+      "INT. RADIO ROOM - NIGHT",
+      "Maya turns the dial.",
+      "",
+      "EXT. COAST - DAWN",
+      "The signal fades.",
+    ].join("\n");
+    const scenes = buildAiFilmImportedScenes(source, [1, 2]);
+    expect(scenes).toHaveLength(2);
+    expect(scenes.map((scene) => scene.episodeNumber)).toEqual([2, 2]);
+    expect(scenes.map((scene) => scene.screenplay)).toEqual([
+      "INT. RADIO ROOM - NIGHT\nMaya turns the dial.",
+      "EXT. COAST - DAWN\nThe signal fades.",
+    ]);
+  });
+
+  it("recognizes a screenplay embedded in a combined story document", () => {
+    const source = "Maya's story begins at the coast.\n\nINT. RADIO ROOM - NIGHT\nMaya turns the dial.";
+    expect(hasAiFilmScreenplaySceneHeadings(source)).toBe(true);
+    expect(buildAiFilmImportedScenes(source, [1])[0]?.screenplay).toBe("INT. RADIO ROOM - NIGHT\nMaya turns the dial.");
+    expect(hasAiFilmScreenplaySceneHeadings("Maya's story begins at the coast.")).toBe(false);
   });
 
   it("rejects incomplete continuity bibles and shot plans", () => {

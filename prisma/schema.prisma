@@ -325,6 +325,7 @@ enum AuditAction {
   AI_STUDIO_WORKER_HEARTBEAT
   AI_FILM_JOB_CANCELLED
   AI_FILM_JOB_RETRY_REQUESTED
+  AI_FILM_VIDEO_GENERATION_MODE_UPDATED
 }
 
 enum ProjectStage {
@@ -1166,7 +1167,10 @@ model AiFilmProject {
   premise                    String                @db.Text
   genre                      String?
   creativeBrief              String                @db.Text
+  sourceStory                String?               @db.Text
   sourceScript               String?               @db.Text
+  sourceMaterialMode         String                @default("IDEA")
+  videoGenerationMode        String                @default("MINIMAX_M4")
   targetRuntimeMinutes       Int                   @default(120)
   episodeTargetMinutes       Int                   @default(10)
   stylePreset                String                @default("cinematic")

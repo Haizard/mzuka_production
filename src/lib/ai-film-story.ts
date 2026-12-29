@@ -6,10 +6,12 @@ import {
   AiFilmStoryBibleSchema,
   buildAiFilmStoryPrompt,
   extractAiFilmJson,
+  normalizeAiFilmStoryBibleReferences,
   normalizeAiFilmStoryBible,
 } from "@/lib/ai-film-studio";
 import { queueMissingAiFilmCharacterReferenceJobs, queueMissingAiFilmLocationReferenceJobs, queueMissingAiFilmPropReferenceJobs } from "@/lib/ai-film-refs";
 import { validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
+import { buildAiFilmImportedScenes, hasAiFilmScreenplaySceneHeadings } from "@/lib/ai-film-script-import";
 
 function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinutes: number, episodeNumber: number) {
   const episodeCount = Math.ceil(totalRuntimeMinutes / desiredEpisodeMinutes);
@@ -20,15 +22,27 @@ function balancedEpisodeMinutes(totalRuntimeMinutes: number, desiredEpisodeMinut
 
 export type AiFilmStoryBible = z.infer<typeof AiFilmStoryBibleSchema>;
 
+function parseStoryBible(value: unknown): AiFilmStoryBible {
+  const parsed = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(value));
+  return AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBibleReferences(parsed));
+}
+
 export async function generateAiFilmStoryForProject(projectId: string) {
   const project = await prisma.aiFilmProject.findUnique({ where: { id: projectId } });
   if (!project) throw new Error("Film project not found.");
+  const existingScenes = await prisma.aiFilmScene.count({ where: { episode: { projectId: project.id } } });
+  if (existingScenes > 0 && (project.sourceMaterialMode !== "EXISTING_MATERIAL" || project.approvedStoryAt)) {
+    throw new Error("This story plan already has production scenes. It cannot be regenerated without deleting those scenes first.");
+  }
 
   const prompt = buildAiFilmStoryPrompt({
     title: project.title,
     premise: project.premise,
     genre: project.genre ?? "Drama",
-    creativeBrief: `${project.creativeBrief}${project.sourceScript ? `\n\nSource script or treatment:\n${project.sourceScript}` : ""}`.slice(0, 24000),
+    creativeBrief: project.creativeBrief,
+    sourceMaterialMode: project.sourceMaterialMode === "EXISTING_MATERIAL" ? "EXISTING_MATERIAL" : "IDEA",
+    sourceStory: project.sourceStory,
+    sourceScript: project.sourceScript,
     targetRuntimeMinutes: project.targetRuntimeMinutes,
     episodeTargetMinutes: project.episodeTargetMinutes,
     stylePreset: project.stylePreset,
@@ -49,7 +63,7 @@ export async function generateAiFilmStoryForProject(projectId: string) {
 
   let story: AiFilmStoryBible;
   try {
-    story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(raw)));
+    story = parseStoryBible(extractAiFilmJson(raw));
   } catch (firstError) {
     console.warn("[ai-film] Story bible was invalid; requesting one strict JSON repair pass. Raw response:", raw.slice(0, 1500), firstError);
     const repaired = await generatePlannerTextWithFallback(
@@ -58,7 +72,7 @@ export async function generateAiFilmStoryForProject(projectId: string) {
       { maxTokens: 12_000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true },
     );
     try {
-      story = AiFilmStoryBibleSchema.parse(normalizeAiFilmStoryBible(extractAiFilmJson(repaired)));
+      story = parseStoryBible(extractAiFilmJson(repaired));
     } catch (secondError) {
       console.error("[ai-film] Story bible repair pass was still invalid. Raw response:", repaired.slice(0, 1500), secondError);
       throw new Error("The story agent returned an incomplete movie plan even after a repair pass. Retry the story plan; if it repeats, shorten the creative brief or source document and try again.");
@@ -70,18 +84,43 @@ export async function generateAiFilmStoryForProject(projectId: string) {
     throw new Error(`The story plan must contain exactly ${expectedEpisodes} episodes numbered from 1. The agent returned ${story.episodes.length}. Retry the story plan.`);
   }
 
-  const validCharacterNames = new Set(story.characters.map((character) => character.name));
-  const validLocationNames = new Set(story.locations.map((location) => location.name));
-  const validPropNames = new Set((story.props ?? []).map((prop) => prop.name));
-  if (story.episodes.some((episode) => episode.characterNames.some((name) => !validCharacterNames.has(name)) || episode.locationNames.some((name) => !validLocationNames.has(name)))) {
-    throw new Error("The episode outline references a character or location that is missing from the story bible. Retry the story plan.");
-  }
-  for (const prop of story.props ?? []) {
-    for (const owner of prop.continuityState?.ownerCharacterNames ?? []) {
-      if (!validCharacterNames.has(owner)) throw new Error(`Prop "${prop.name}" references owner "${owner}" who is missing from the story bible. Retry the story plan.`);
+  const storyReferenceErrors = () => {
+    const references = validateAiFilmStoryBibleReferences(story);
+    const characterNames = new Set(story.characters.map((character) => character.name));
+    const propOwners = (story.props ?? []).flatMap((prop) => (prop.continuityState?.ownerCharacterNames ?? [])
+      .filter((owner) => !characterNames.has(owner))
+      .map((owner) => `Prop "${prop.name}" references owner "${owner}" who is missing from the story bible.`));
+    return [...references.errors, ...propOwners];
+  };
+  let referenceErrors = storyReferenceErrors();
+  if (referenceErrors.length > 0) {
+    const validCharacters = story.characters.map((character) => character.name);
+    const validLocations = story.locations.map((location) => location.name);
+    const invalidStory = JSON.stringify(story);
+    const repairPrompt = [
+      "Repair only the story-bible name references listed below.",
+      "Use only the exact canonical character and location names supplied in the valid-name lists. Do not add characters or locations, and do not change the story, episode order, events, dialogue, or other content.",
+      `Valid character names: ${JSON.stringify(validCharacters)}`,
+      `Valid location names: ${JSON.stringify(validLocations)}`,
+      `Reference errors: ${JSON.stringify(referenceErrors)}`,
+      `Story bible to repair: ${invalidStory}`,
+      "Return the complete corrected story-bible JSON object only.",
+    ].join("\n\n");
+    try {
+      const repairedReferences = await generatePlannerTextWithFallback(
+        "You are a strict continuity editor. Correct only invalid name references; preserve all other story content exactly.",
+        repairPrompt,
+        { maxTokens: 12_000, temperature: 0, responseMimeType: "application/json", preferPaid: true },
+      );
+      story = parseStoryBible(extractAiFilmJson(repairedReferences));
+      referenceErrors = storyReferenceErrors();
+    } catch (error) {
+      console.warn(`[ai-film] Story reference repair failed for project ${project.id}:`, error);
+    }
+    if (referenceErrors.length > 0) {
+      throw new Error(`The episode outline references names missing from the story bible after a continuity repair. ${referenceErrors.slice(0, 3).join(" ")} Retry the story plan.`);
     }
   }
-  void validPropNames;
 
   // Keep generated ledger links self-consistent so the story bible can be edited and QA'd cleanly.
   const ledgerIds = new Set(story.continuityLedger.map((event) => event.id));
@@ -131,6 +170,51 @@ export async function generateAiFilmStoryForProject(projectId: string) {
       continuityStart: { summary: episode.continuityStart, characterNames: episode.characterNames, locationNames: episode.locationNames },
       continuityEnd: { summary: episode.continuityEnd },
     })) });
+    const sourceScreenplay = project.sourceScript || (project.sourceStory && hasAiFilmScreenplaySceneHeadings(project.sourceStory) ? project.sourceStory : null);
+    const importedScenes = project.sourceMaterialMode === "EXISTING_MATERIAL" && sourceScreenplay
+      ? buildAiFilmImportedScenes(sourceScreenplay, story.episodes.map((episode) => episode.episodeNumber))
+      : [];
+    if (importedScenes.length > 0) {
+      const episodeRows = await tx.aiFilmEpisode.findMany({
+        where: { projectId: project.id },
+        select: { id: true, episodeNumber: true },
+      });
+      const episodeIdByNumber = new Map(episodeRows.map((episode) => [episode.episodeNumber, episode.id]));
+      await tx.aiFilmScene.createMany({
+        data: importedScenes.map((scene) => {
+          const { episodeNumber, ...sceneData } = scene;
+          const episodeId = episodeIdByNumber.get(episodeNumber);
+          if (!episodeId) throw new Error(`Imported screenplay scene has no matching episode ${episodeNumber}.`);
+          return { ...sceneData, episodeId };
+        }),
+      });
+      for (const episodeNumber of new Set(importedScenes.map((scene) => scene.episodeNumber))) {
+        const episodeId = episodeIdByNumber.get(episodeNumber);
+        if (!episodeId) continue;
+        await tx.aiFilmEpisode.update({
+          where: { id: episodeId },
+          data: {
+            continuityGraph: {
+              status: "SOURCE_SCRIPT_IMPORTED",
+              sourceScriptImported: true,
+              importedSceneCount: importedScenes.filter((scene) => scene.episodeNumber === episodeNumber).length,
+            },
+          },
+        });
+      }
+      await tx.aiFilmProject.update({
+        where: { id: project.id },
+        data: {
+          scriptImportReport: {
+            importedAt: new Date().toISOString(),
+            sourceMode: "EXISTING_MATERIAL",
+            sceneCount: importedScenes.length,
+            episodeCount: new Set(importedScenes.map((scene) => scene.episodeNumber)).size,
+            headingsDetected: importedScenes.some((scene) => /^(?:INT\.|EXT\.|INT\/EXT\.|SCENE\s+\d+)/i.test(scene.heading)),
+          },
+        },
+      });
+    }
     await tx.aiFilmCharacter.deleteMany({ where: { projectId: project.id } });
     await tx.aiFilmCharacter.createMany({ data: story.characters.map((character) => ({
       projectId: project.id,
