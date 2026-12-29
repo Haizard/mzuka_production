@@ -21,29 +21,34 @@ function migrationUrl() {
 }
 
 const env = { ...process.env, DATABASE_URL: migrationUrl() };
-function run(args, stdio = "inherit") {
-  return spawnSync("npx", ["prisma", ...args], {
-    stdio,
+function run(args) {
+  const result = spawnSync("npx", ["prisma", ...args], {
+    encoding: "utf8",
     env,
     shell: process.platform === "win32",
   });
+  if (result.stdout) process.stdout.write(result.stdout);
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) throw result.error;
+  return result;
 }
 
-// Known migrations that may have a failed record from a previously-broken SQL file.
-// These migrations are idempotent (IF NOT EXISTS / safe DDL), so resolving as rolled-back then reapplying is safe.
-const KNOWN_RECOVERABLE = ["20261220120000_video_editor_studio_settings"];
+const KNOWN_RECOVERABLE = new Set([
+  "20261220120000_video_editor_studio_settings",
+  "20261228200500_procedural_render_tasks",
+]);
 
 let result = run(["migrate", "deploy"]);
-if (result.error) throw result.error;
 if (result.status !== 0) {
-  let recovered = false;
-  for (const name of KNOWN_RECOVERABLE) {
-    const resolved = run(["migrate", "resolve", "--rolled-back", name]);
-    if (!resolved.error && resolved.status === 0) recovered = true;
+  const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+  const failedMigration = output.match(/Migration name:\s*([A-Za-z0-9_]+)/)?.[1]
+    ?? output.match(/The `([A-Za-z0-9_]+)` migration started/)?.[1];
+  if (!failedMigration || !KNOWN_RECOVERABLE.has(failedMigration)) {
+    process.exit(result.status ?? 1);
   }
-  if (recovered) {
-    result = run(["migrate", "deploy"]);
-    if (result.error) throw result.error;
-  }
+
+  const resolved = run(["migrate", "resolve", "--rolled-back", failedMigration]);
+  if (resolved.status !== 0) process.exit(resolved.status ?? 1);
+  result = run(["migrate", "deploy"]);
 }
 process.exit(result.status ?? 1);
