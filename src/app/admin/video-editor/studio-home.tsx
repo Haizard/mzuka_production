@@ -33,7 +33,7 @@ interface StudioHomeWorkspace {
   canApprove: boolean;
   whisperAvailable: boolean;
   videoGenerationAvailable: boolean;
-  aiProviders: { GEMINI: boolean };
+  aiProviders: { TEXT: boolean; MINIMAX_M4: boolean; GEMINI: boolean };
   galleries: Array<{ id: string; title: string }>;
   jobs: StudioHomeJob[];
   presets: Array<{ id: string }>;
@@ -97,7 +97,7 @@ export function StudioHome({
   const galleries = workspace?.galleries ?? [];
   const presets = workspace?.presets ?? [];
   const brandKits = workspace?.brandKits ?? [];
-  const aiReady = Boolean(workspace?.aiProviders.GEMINI);
+  const aiReady = Boolean(workspace?.aiProviders.TEXT);
 
   const scrollToSettings = () => {
     document.getElementById("studio-settings")?.scrollIntoView({ behavior: "smooth", block: "start" });

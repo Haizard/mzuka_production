@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
-import { generateGeminiText } from "@/lib/ai-client";
+import { generatePlannerTextWithFallback, isTextPlannerConfigured } from "@/lib/ai-client";
 import { getVideoEditStorageProvider } from "@/lib/video-editor-storage";
 import { approveVideoEditAction } from "@/app/admin/video-editor/actions";
 import { createR2MultipartUpload, signR2MultipartUploadPart, completeR2MultipartUpload, abortR2MultipartUpload } from "@/lib/r2";
@@ -264,15 +264,14 @@ export async function createSocialCampaignAction(input: unknown) {
   const user = await requireAdminAccess("/admin/creative-studio");
   const parsed = SocialInput.safeParse(input);
   if (!parsed.success) return { success: false as const, error: parsed.error.issues[0]?.message ?? "Check the campaign brief." };
-  if (!(await getGeminiApiKey())) return { success: false as const, error: "Configure a Gemini API key in Admin Settings to generate a campaign creative package." };
+  if (!(await isTextPlannerConfigured())) return { success: false as const, error: "Configure a MiniMax, OpenRouter, Gemini, or OpenAI text provider to generate a campaign creative package." };
   if (parsed.data.logoAssetId) {
     const logo = await prisma.mediaAsset.findFirst({ where: { id: parsed.data.logoAssetId, galleryId: parsed.data.galleryId, kind: "PHOTO" }, select: { id: true } });
     if (!logo) return { success: false as const, error: "Choose a brand image from the selected gallery." };
   }
   try {
     const shotDurations = getSocialShotDurations(parsed.data.targetDurationSeconds);
-    const creativeModel = process.env.GEMINI_SOCIAL_CREATIVE_MODEL_ID?.trim() || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
-    const raw = await generateGeminiText(
+    const raw = await generatePlannerTextWithFallback(
       [
         SOCIAL_VIDEO_PRODUCTION_SKILL,
         "You are a senior commercial director, social-video producer, and brand-safety editor.",
@@ -293,7 +292,7 @@ export async function createSocialCampaignAction(input: unknown) {
         brandLogoAvailable: Boolean(parsed.data.logoAssetId),
         exactShotDurationsSeconds: shotDurations,
       }),
-      { model: creativeModel, maxTokens: 3000, temperature: 0.45, responseMimeType: "application/json" },
+      { maxTokens: 3000, temperature: 0.45, responseMimeType: "application/json" },
     );
     const candidate = SocialCreativeSchema.safeParse(JSON.parse(raw));
     if (!candidate.success) throw new Error("The creative model returned an incomplete campaign package. Try again.");

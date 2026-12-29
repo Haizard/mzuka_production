@@ -216,7 +216,7 @@ interface VideoEditWorkspace {
   canApprove: boolean;
   whisperAvailable: boolean;
   videoGenerationAvailable: boolean;
-  aiProviders: { GEMINI: boolean };
+  aiProviders: { TEXT: boolean; MINIMAX_M4: boolean; GEMINI: boolean };
   galleries: VideoGallery[];
   jobs: VideoEditJobSummary[];
   generatedShots: VideoGenerationJobSummary[];
@@ -3496,11 +3496,13 @@ export default function AdminVideoEditorPage() {
             <label className="block space-y-2 text-sm">
               <span className="text-zinc-300">AI planner</span>
               <div className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-white">
-                Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — add GEMINI_API_KEY"}
+                {workspace?.aiProviders.TEXT
+                  ? workspace.aiProviders.MINIMAX_M4 ? "MiniMax M4 (primary)" : "Configured text provider"
+                  : "Text provider not configured"}
               </div>
-              {!workspace?.aiProviders.GEMINI && (
+              {!workspace?.aiProviders.TEXT && (
                 <span className="block text-xs text-amber-300">
-                  Configure GEMINI_API_KEY for AI planning. Manual starter cuts work without AI credentials.
+                  Configure MiniMax, OpenRouter, Gemini, or OpenAI for AI planning. Manual starter cuts work without AI credentials.
                 </span>
               )}
             </label>
@@ -3610,7 +3612,7 @@ export default function AdminVideoEditorPage() {
           <button
             type="button"
             onClick={handleCreateEdit}
-            disabled={isSubmitting || (planningMode === "AI" && (!workspace?.aiProviders[aiProvider] || prompt.trim().length < 10 || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]))) || !selectedGalleryId || selectedVideoIds.length === 0}
+            disabled={isSubmitting || (planningMode === "AI" && (!workspace?.aiProviders.TEXT || prompt.trim().length < 10 || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]))) || !selectedGalleryId || selectedVideoIds.length === 0}
             className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {isSubmitting
@@ -3620,7 +3622,7 @@ export default function AdminVideoEditorPage() {
           </button>
           {planningMode === "AI" && (
             <div className="space-y-1.5">
-              <button type="button" onClick={handleCreateStoryDeliverables} disabled={isSubmitting || !workspace?.aiProviders[aiProvider] || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]) || !selectedGalleryId || selectedVideoIds.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-violet-700 px-4 py-2 text-sm font-medium text-violet-100 hover:bg-violet-950/60 disabled:opacity-50">
+              <button type="button" onClick={handleCreateStoryDeliverables} disabled={isSubmitting || !workspace?.aiProviders.TEXT || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]) || !selectedGalleryId || selectedVideoIds.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-violet-700 px-4 py-2 text-sm font-medium text-violet-100 hover:bg-violet-950/60 disabled:opacity-50">
                 Queue 3 story deliverables
               </button>
               <p className="text-xs text-zinc-500">{VIDEO_STORY_DELIVERABLES.map((item) => `${item.label} · ${item.durationSeconds}s ${item.aspectRatio}`).join(" / ")}. Each uses the current creative direction.</p>
@@ -6378,7 +6380,7 @@ export default function AdminVideoEditorPage() {
                               className="min-w-0 flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-white"
                               placeholder="Language"
                             />
-                            <button type="button" onClick={() => void translateCaptions()} disabled={isTranslatingCaptions || !(editedPlan.captions?.length) || captionTargetLanguage.trim().length < 2 || !workspace?.aiProviders[aiProvider]} className="rounded border border-violet-800 px-2 py-1.5 text-[10px] text-violet-200 disabled:opacity-40">
+                            <button type="button" onClick={() => void translateCaptions()} disabled={isTranslatingCaptions || !(editedPlan.captions?.length) || captionTargetLanguage.trim().length < 2 || !workspace?.aiProviders.TEXT} className="rounded border border-violet-800 px-2 py-1.5 text-[10px] text-violet-200 disabled:opacity-40">
                               {isTranslatingCaptions ? "Translating…" : "Translate"}
                             </button>
                           </div>
@@ -7331,7 +7333,7 @@ export default function AdminVideoEditorPage() {
                           if (prompt) void handleAiRevision(prompt);
                         }}
                         title="Queues a new revision from these notes. The new render still requires review before approval."
-                        disabled={isAiRevising || !workspace?.aiProviders[aiProvider]}
+                        disabled={isAiRevising || !workspace?.aiProviders.TEXT}
                         className="inline-flex items-center gap-1.5 rounded border border-amber-700/70 bg-amber-950/40 px-2.5 py-1.5 text-xs text-amber-200 hover:bg-amber-900/50 disabled:opacity-40"
                       >
                         {isAiRevising ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
@@ -7354,7 +7356,7 @@ export default function AdminVideoEditorPage() {
                     <button
                       type="button"
                       onClick={() => void handleAiRevision()}
-                      disabled={isAiRevising || revisionPrompt.trim().length < 10 || !workspace?.aiProviders[aiProvider]}
+                      disabled={isAiRevising || revisionPrompt.trim().length < 10 || !workspace?.aiProviders.TEXT}
                       className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-black transition hover:bg-amber-400 disabled:opacity-50"
                     >
                       {isAiRevising ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}

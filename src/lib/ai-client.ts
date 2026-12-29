@@ -1,5 +1,5 @@
 /**
- * Centralized Gemini AI client for Muzuka Gilbert.
+ * Centralized text and Gemini multimodal AI client for Muzuka Gilbert.
  */
 
 import { createReadStream } from "node:fs";
@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getGeminiApiKey } from "@/lib/gemini-credentials";
 import OpenAI from "openai";
 import { generateOpenRouterText, isOpenRouterConfigured } from "@/lib/openrouter";
+import { generateMinimaxM4Text, isMinimaxM4Configured } from "@/lib/minimax-m4";
 
 function retryDelay(response: Response, attempt: number, maxWaitMs: number) {
   const retryAfter = response.headers.get("retry-after");
@@ -70,6 +71,14 @@ export interface ChatCompletionResult {
   usage?: { inputTokens: number; outputTokens: number };
 }
 
+export async function isTextPlannerConfigured() {
+  if (await isMinimaxM4Configured()) return true;
+  if (isOpenRouterConfigured()) return true;
+  if (await getGeminiApiKey()) return true;
+  const fallbackKey = process.env.OPENAI_API_KEY?.trim();
+  return Boolean(fallbackKey && !/^replace[-_]?me$/i.test(fallbackKey));
+}
+
 interface GeminiResponse {
   candidates?: Array<{
     content?: { parts?: Array<{ text?: unknown }> };
@@ -78,53 +87,118 @@ interface GeminiResponse {
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
 }
 
-// ── Gemini chat function ────────────────────────────────────────────────────
+// ── Text chat with configured provider fallbacks ────────────────────────────
 
 export async function chatCompletion(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
   const { messages, maxTokens = 2048, temperature = 0.7, model } = options;
-  const apiKey = await getGeminiApiKey();
-  if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
-
   const systemPrompt = messages.filter((message) => message.role === "system").map((message) => message.content).join("\n\n");
-  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+  const minimaxMessages: Array<{ role: "user" | "assistant"; content: string }> = [];
   for (const message of messages) {
     if (message.role === "system") continue;
-    const role = message.role === "assistant" ? "model" : "user";
-    const previous = contents.at(-1);
-    if (previous?.role === role) previous.parts[0]!.text += `\n\n${message.content}`;
-    else contents.push({ role, parts: [{ text: message.content }] });
+    const previous = minimaxMessages.at(-1);
+    if (previous?.role === message.role) previous.content += `\n\n${message.content}`;
+    else minimaxMessages.push({ role: message.role, content: message.content });
   }
-  if (contents[0]?.role !== "user") contents.unshift({ role: "user", parts: [{ text: "Please help me with the following:" }] });
-  if (contents.length === 0) contents.push({ role: "user", parts: [{ text: "Hello" }] });
-
-  const modelId = model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
-  const body = JSON.stringify({
-    ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
-    contents,
-    generationConfig: { maxOutputTokens: maxTokens, temperature },
-  });
-
-  const response = await fetchGeminiWithRetry(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-    body,
-  }, fetch, 4, 1_500);
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 500);
-    throw new Error(geminiHttpError(response.status, detail));
+  if (minimaxMessages[0]?.role !== "user") {
+    minimaxMessages.unshift({ role: "user", content: "Please help me with the following:" });
   }
-  const result = await response.json() as GeminiResponse;
-  const content = result.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text).filter((text): text is string => typeof text === "string").join("") ?? "";
-  if (!content.trim()) throw new Error("Gemini returned no text.");
-  return {
-    content,
-    stopReason: result.candidates?.[0]?.finishReason,
-    usage: result.usageMetadata
-      ? { inputTokens: result.usageMetadata.promptTokenCount ?? 0, outputTokens: result.usageMetadata.candidatesTokenCount ?? 0 }
-      : undefined,
-  };
+  if (minimaxMessages.length === 0) minimaxMessages.push({ role: "user", content: "Hello" });
+
+  if (await isMinimaxM4Configured()) {
+    try {
+      const result = await generateMinimaxM4Text({
+        system: systemPrompt,
+        messages: minimaxMessages,
+        maxTokens,
+        effort: "medium",
+      });
+      console.info("[ai] Completed chat with MiniMax M4.");
+      return {
+        content: result.text,
+        usage: { inputTokens: result.usage.input_tokens, outputTokens: result.usage.output_tokens },
+      };
+    } catch (error) {
+      console.warn("[ai] MiniMax M4 chat failed; trying configured text fallbacks:", error);
+    }
+  }
+
+  if (isOpenRouterConfigured()) {
+    try {
+      const conversation = messages
+        .filter((message) => message.role !== "system")
+        .map((message) => `${message.role.toUpperCase()}:\n${message.content}`)
+        .join("\n\n") || "Hello";
+      const content = await generateOpenRouterText(systemPrompt, conversation, { maxTokens, temperature });
+      console.info("[ai] Completed chat with the configured OpenRouter fallback.");
+      return { content };
+    } catch (error) {
+      console.warn("[ai] OpenRouter chat failed; trying Gemini:", error);
+    }
+  }
+
+  try {
+    const apiKey = await getGeminiApiKey();
+    if (!apiKey) throw new Error("Gemini is not configured. Add a key in Admin > Settings or set GEMINI_API_KEY on the app and worker.");
+
+    const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [];
+    for (const message of messages) {
+      if (message.role === "system") continue;
+      const role = message.role === "assistant" ? "model" : "user";
+      const previous = contents.at(-1);
+      if (previous?.role === role) previous.parts[0]!.text += `\n\n${message.content}`;
+      else contents.push({ role, parts: [{ text: message.content }] });
+    }
+    if (contents[0]?.role !== "user") contents.unshift({ role: "user", parts: [{ text: "Please help me with the following:" }] });
+    if (contents.length === 0) contents.push({ role: "user", parts: [{ text: "Hello" }] });
+
+    const modelId = model || process.env.GEMINI_MODEL_ID || "gemini-3.5-flash-lite";
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+    const body = JSON.stringify({
+      ...(systemPrompt ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
+      contents,
+      generationConfig: { maxOutputTokens: maxTokens, temperature },
+    });
+
+    const response = await fetchGeminiWithRetry(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body,
+    }, fetch, 4, 1_500);
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 500);
+      throw new Error(geminiHttpError(response.status, detail));
+    }
+    const result = await response.json() as GeminiResponse;
+    const content = result.candidates?.[0]?.content?.parts
+      ?.map((part) => part.text).filter((text): text is string => typeof text === "string").join("") ?? "";
+    if (!content.trim()) throw new Error("Gemini returned no text.");
+    return {
+      content,
+      stopReason: result.candidates?.[0]?.finishReason,
+      usage: result.usageMetadata
+        ? { inputTokens: result.usageMetadata.promptTokenCount ?? 0, outputTokens: result.usageMetadata.candidatesTokenCount ?? 0 }
+        : undefined,
+    };
+  } catch (primaryError) {
+    const fallbackKey = process.env.OPENAI_API_KEY?.trim();
+    if (!fallbackKey || /^replace[-_]?me$/i.test(fallbackKey)) throw primaryError;
+    const client = new OpenAI({ apiKey: fallbackKey, timeout: 120_000, maxRetries: 1 });
+    const response = await client.chat.completions.create({
+      model: process.env.OPENAI_PLANNER_MODEL_ID?.trim() || "gpt-4o-mini",
+      messages: messages.map(({ role, content }) => ({ role, content })),
+      max_tokens: maxTokens,
+      temperature,
+    });
+    const content = response.choices[0]?.message?.content;
+    if (!content?.trim()) throw new Error("The fallback AI provider returned no text.");
+    console.warn("[ai] Gemini unavailable; completed chat with the configured OpenAI fallback.");
+    return {
+      content,
+      usage: response.usage
+        ? { inputTokens: response.usage.prompt_tokens ?? 0, outputTokens: response.usage.completion_tokens ?? 0 }
+        : undefined,
+    };
+  }
 }
 
 // ── Convenience: simple prompt → response ───────────────────────────────────
@@ -182,15 +256,31 @@ export async function generateGeminiText(
 }
 
 /**
- * OpenRouter is preferred for text planning when configured so temporary Gemini
- * outages do not stop agent workflows. Gemini remains the next fallback, with
- * OpenAI as a final text-only fallback. Video generation remains provider-specific.
+ * MiniMax M4 is the primary text planner. Configured OpenRouter, Gemini, and
+ * OpenAI providers remain fallbacks; media generation stays modality-specific.
  */
 export async function generatePlannerTextWithFallback(
   systemPrompt: string,
   userPrompt: string,
   options?: { maxTokens?: number; temperature?: number; responseMimeType?: string; preferPaid?: boolean },
 ) {
+  if (await isMinimaxM4Configured()) {
+    try {
+      const minimaxSystemPrompt = options?.responseMimeType === "application/json"
+        ? `${systemPrompt}\n\nReturn only valid JSON. Do not include markdown fences or any text outside the JSON object.`
+        : systemPrompt;
+      const result = await generateMinimaxM4Text({
+        system: minimaxSystemPrompt,
+        prompt: userPrompt,
+        maxTokens: options?.maxTokens,
+        effort: "medium",
+      });
+      console.info("[ai] Completed text planning with MiniMax M4.");
+      return result.text;
+    } catch (minimaxError) {
+      console.warn("[ai] MiniMax M4 planner failed; trying configured text fallbacks:", minimaxError);
+    }
+  }
   if (isOpenRouterConfigured()) {
     try {
       const content = await generateOpenRouterText(systemPrompt, userPrompt, options);

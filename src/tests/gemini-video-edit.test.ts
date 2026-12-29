@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateGeminiText } from "@/lib/ai-client";
 
+vi.mock("@/lib/gemini-credentials", () => ({
+  getGeminiApiKey: vi.fn(async () => process.env.GEMINI_API_KEY?.trim() || null),
+}));
+
 describe("Gemini text generation", () => {
   afterEach(() => {
     vi.unstubAllEnvs();

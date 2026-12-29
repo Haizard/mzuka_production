@@ -5,6 +5,11 @@ import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 export const MINIMAX_M4_PROVIDER = "MINIMAX_M4";
 export const DEFAULT_MINIMAX_M4_MODEL = "MiniMax-M4";
 
+export type MiniMaxM4Message = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 export function getMinimaxM4BaseUrl() {
   const configured = process.env.MINIMAX_API_BASE_URL?.trim();
   return (configured || "https://api.minimax.io/anthropic").replace(/\/$/, "");
@@ -19,13 +24,16 @@ export async function isMinimaxM4Configured() {
 }
 
 export async function generateMinimaxM4Text(input: {
-  system: string;
-  prompt: string;
+  system?: string;
+  prompt?: string;
+  messages?: MiniMaxM4Message[];
   maxTokens?: number;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
 }) {
   const apiKey = await getMinimaxApiKey();
   if (!apiKey) throw new Error("MiniMax M4 is not configured. Set MINIMAX_API_KEY or save a key in Admin > AI providers.");
+  const messages = input.messages ?? (input.prompt ? [{ role: "user" as const, content: input.prompt }] : []);
+  if (messages.length === 0) throw new Error("MiniMax M4 requires at least one message.");
 
   const client = new Anthropic({
     apiKey,
@@ -36,9 +44,9 @@ export async function generateMinimaxM4Text(input: {
   const response = await client.messages.create({
     model: getMinimaxM4Model(),
     max_tokens: input.maxTokens ?? 4096,
-    system: input.system,
+    ...(input.system?.trim() ? { system: input.system } : {}),
     output_config: { effort: input.effort ?? "high" },
-    messages: [{ role: "user", content: input.prompt }],
+    messages,
   });
   const text = response.content
     .filter((block) => block.type === "text")
