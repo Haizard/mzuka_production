@@ -78,7 +78,7 @@ export async function generateMinimaxM4Text(input: {
       response.stop_reason ? `stop reason: ${response.stop_reason}` : null,
       `output tokens: ${response.usage.output_tokens}`,
     ].filter(Boolean).join(", ");
-    throw new Error(`MiniMax ${model} returned no text${details ? ` (${details})` : ""}.`);
+    throw new Error(`${model} returned no text${details ? ` (${details})` : ""}.`);
   }
   return {
     text,

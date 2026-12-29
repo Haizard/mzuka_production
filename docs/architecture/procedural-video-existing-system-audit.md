@@ -435,7 +435,7 @@ AI Film text and reference-image jobs now use task-specific MiniMax models and d
 
 - story-bible planning and repair: MiniMax M4 by default
 - episode, script-doctor, and scene-coverage planning: MiniMax M3.1 Flash by default, with low reasoning effort to reserve output tokens for the requested plan
-- procedural scene code: MiniMax M4 by default
+- procedural scene code: MiniMax M4 by default, using low reasoning effort so the bounded response budget remains available for the JSON scene bundle
 - AI Film character, location, prop, and keyframe images: MiniMax H3 Image; non-film AI Image Studio jobs retain their existing provider routing
 
 The configured MiniMax API key still comes from the saved Admin AI-provider setting first, then `MINIMAX_API_KEY`. Optional worker environment overrides are `MINIMAX_FILM_STORY_MODEL_ID`, `MINIMAX_FILM_EPISODE_MODEL_ID`, `MINIMAX_FILM_PROCEDURAL_MODEL_ID`, and `MINIMAX_FILM_IMAGE_MODEL_ID`. Episode planning defaults to `MiniMax-M3.1-Flash`; the other text tasks default to `MINIMAX_M4_MODEL_ID` or `MiniMax-M4`; images default to `MiniMax-H3-Image`.

@@ -1659,7 +1659,6 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
           : []),
       ].join("\n\n"),
       maxTokens: 8192,
-      effort: "high",
     });
     generationResponses.push(response);
 

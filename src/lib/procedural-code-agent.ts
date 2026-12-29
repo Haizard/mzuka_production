@@ -4,7 +4,6 @@ export type ProceduralCodeAgentInput = {
   system: string;
   prompt: string;
   maxTokens?: number;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
 };
 
 export type ProceduralCodeAgentResponse = {
@@ -23,7 +22,11 @@ export interface ProceduralCodeAgent {
 
 const minimaxM4CodeAgent: ProceduralCodeAgent = {
   async generate(input) {
-    const response = await generateMinimaxM4Text({ ...input, model: getMinimaxFilmTextModel("procedural") });
+    const response = await generateMinimaxM4Text({
+      ...input,
+      effort: "low",
+      model: getMinimaxFilmTextModel("procedural"),
+    });
     return {
       text: response.text,
       provider: "MINIMAX_M4",
