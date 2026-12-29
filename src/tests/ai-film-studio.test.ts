@@ -103,7 +103,8 @@ describe("AI Film Studio planning contracts", () => {
       audioLanguage: "Quiet radio static and restrained dialogue.",
       continuityLedger: [
         { id: "evt-1", type: "PLANT", title: "A concealed recording", description: "Maya discovers an old recording hidden in the radio console.", episodeNumber: 1, characterNames: ["Maya"], locationNames: ["Radio Room"] },
-        { id: "evt-2", type: "PAYOFF", title: "The Truth Revealed", description: "The recording reveals who sent the signal.", episodeNumber: 2, characterNames: ["Maya"], locationNames: ["Eneo la Mikutano ya Kijiji"] },
+        { id: "evt-2", type: "PAYOFF", title: "The Truth Revealed", description: "The recording reveals who sent the signal.", episodeNumber: 2, paysOffEventId: "evt-5", characterNames: ["Maya"], locationNames: ["Eneo la Mikutano ya Kijiji"] },
+        { id: "evt-3", type: "REMIND", title: "Tumaini's Dreams", description: "Tumaini recalls a dream connected to the recording.", episodeNumber: 2, paysOffEventId: "evt-5", characterNames: ["Maya"], locationNames: ["Radio Room"] },
       ],
       characters: [{ name: "Maya", storyDescription: "A careful engineer who follows a signal.", visualDescription: "Dark braided hair and navy rain jacket.", arc: ["She learns to trust the signal."], continuityState: { wardrobe: "Navy rain jacket", physicalTraits: [], relationships: [], secrets: [] } }],
       locations: [{ name: "Radio Room", description: "A small coastal radio room.", visualDescription: "An old console beneath amber desk lights.", continuityState: { geography: "Above a rocky coast", lighting: "Amber lamps", persistentDetails: [] } }],
@@ -118,6 +119,7 @@ describe("AI Film Studio planning contracts", () => {
     expect(result.story.locations.map((location) => location.name)).toContain("Eneo la Mikutano ya Kijiji");
     expect(result.story.characters.map((character) => character.name)).toContain("Amina");
     expect(result.story.continuityLedger[1]?.paysOffEventId).toBe("evt-1");
+    expect(result.story.continuityLedger[2]?.paysOffEventId).toBeUndefined();
     expect(result.story.episodes[1]?.callbackEventIds).toContain("evt-1");
     expect(validateAiFilmStoryBibleReferences(result.story).errors).toEqual([]);
   });

@@ -230,8 +230,19 @@ export function repairAiFilmStoryBibleContinuity(
     return left.filter((name) => rightNames.has(name.toLowerCase())).length;
   };
   for (let index = 0; index < continuityLedger.length; index += 1) {
-    const payoff = continuityLedger[index];
-    if (!payoff || payoff.type !== "PAYOFF") continue;
+    const event = continuityLedger[index];
+    if (!event) continue;
+    if (event.type !== "PAYOFF") {
+      if (event.paysOffEventId) {
+        const eventWithoutPayoff = { ...event };
+        delete eventWithoutPayoff.paysOffEventId;
+        continuityLedger[index] = eventWithoutPayoff;
+        repairs.push(`Removed an invalid payoff link from non-payoff event "${event.title}".`);
+      }
+      continue;
+    }
+
+    const payoff = event;
     const currentTarget = payoff.paysOffEventId ? eventById.get(payoff.paysOffEventId)?.event : undefined;
     if (currentTarget?.type === "PLANT" && currentTarget.episodeNumber <= payoff.episodeNumber) continue;
 

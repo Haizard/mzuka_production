@@ -20,6 +20,11 @@ describe("MiniMax M4 procedural provider", () => {
     expect(getMinimaxM4BaseUrl()).toBe("https://api.minimax.io/anthropic");
   });
 
+  it("removes quotes preserved by Docker env files from the model ID", () => {
+    vi.stubEnv("MINIMAX_M4_MODEL_ID", '"MiniMax-M4"');
+    expect(getMinimaxM4Model()).toBe("MiniMax-M4");
+  });
+
   it("accepts a bounded Three.js scene bundle", () => {
     const parsed = ProceduralSceneBundleSchema.safeParse({
       name: "Product orbit",

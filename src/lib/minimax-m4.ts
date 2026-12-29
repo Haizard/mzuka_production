@@ -10,14 +10,17 @@ export type MiniMaxM4Message = {
   content: string;
 };
 
+function unquoteEnvValue(value: string | undefined) {
+  return value?.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+
 export function getMinimaxM4BaseUrl() {
-  const raw = process.env.MINIMAX_API_BASE_URL?.trim();
-  const configured = raw?.replace(/^(['"])(.*)\1$/, "$2").trim();
+  const configured = unquoteEnvValue(process.env.MINIMAX_API_BASE_URL);
   return (configured || "https://api.minimax.io/anthropic").replace(/\/$/, "");
 }
 
 export function getMinimaxM4Model() {
-  return process.env.MINIMAX_M4_MODEL_ID?.trim() || DEFAULT_MINIMAX_M4_MODEL;
+  return unquoteEnvValue(process.env.MINIMAX_M4_MODEL_ID) || DEFAULT_MINIMAX_M4_MODEL;
 }
 
 export async function isMinimaxM4Configured() {
