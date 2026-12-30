@@ -1668,6 +1668,10 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
     try {
       const jsonText = extractJsonObjectText(response.text);
       const rawBundle: unknown = JSON.parse(jsonText);
+      if (rawBundle && typeof rawBundle === "object" && !Array.isArray(rawBundle)) {
+        const bundleRecord = rawBundle as Record<string, unknown>;
+        if (bundleRecord.assets === undefined) bundleRecord.assets = [];
+      }
       const parsed = ProceduralSceneBundleSchema.safeParse(rawBundle);
       if (!parsed.success) {
         throw new Error(`Bundle schema: ${parsed.error.issues[0]?.message ?? "invalid bundle"}`);

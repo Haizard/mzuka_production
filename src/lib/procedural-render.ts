@@ -46,6 +46,38 @@ export async function validateProceduralSceneSource(source: string) {
   const errors = diagnostics
     .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error)
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, " "));
+
+  const locallyDeclared = new Set<string>();
+  const collectBindingNames = (name: import("typescript").BindingName) => {
+    if (ts.isIdentifier(name)) locallyDeclared.add(name.text);
+    else for (const element of name.elements) {
+      if (!ts.isOmittedExpression(element)) collectBindingNames(element.name);
+    }
+  };
+  const collectDeclarations = (node: import("typescript").Node) => {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node)) collectBindingNames(node.name);
+    else if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node)) && node.name) {
+      locallyDeclared.add(node.name.text);
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) collectBindingNames(node.variableDeclaration.name);
+    if (ts.isBindingElement(node)) collectBindingNames(node.name);
+    ts.forEachChild(node, collectDeclarations);
+  };
+  collectDeclarations(file);
+
+  const isNonReferenceIdentifier = (node: import("typescript").Identifier) => {
+    const parent = node.parent;
+    if (!parent) return false;
+    if (ts.isPropertyAccessExpression(parent) && parent.name === node) return true;
+    if (ts.isPropertyAssignment(parent) && parent.name === node) return true;
+    if (ts.isMethodDeclaration(parent) && parent.name === node) return true;
+    if (ts.isVariableDeclaration(parent) && parent.name === node) return true;
+    if (ts.isParameter(parent) && parent.name === node) return true;
+    if (ts.isBindingElement(parent)) return true;
+    if ((ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent) || ts.isClassDeclaration(parent)) && parent.name === node) return true;
+    if (ts.isLabeledStatement(parent) && parent.label === node) return true;
+    if ((ts.isBreakStatement(parent) || ts.isContinueStatement(parent)) && parent.label === node) return true;
+    return false;
+  };
   const [entry] = file.statements;
   const hasExport = entry && ts.canHaveModifiers(entry)
     && ts.getModifiers(entry)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
@@ -74,7 +106,12 @@ export async function validateProceduralSceneSource(source: string) {
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       errors.push("Dynamic imports are not allowed.");
     }
-    if (ts.isIdentifier(node) && FORBIDDEN_SCENE_IDENTIFIERS.has(node.text)) {
+    if (
+      ts.isIdentifier(node)
+      && FORBIDDEN_SCENE_IDENTIFIERS.has(node.text)
+      && !locallyDeclared.has(node.text)
+      && !isNonReferenceIdentifier(node)
+    ) {
       errors.push(`Scene source uses a restricted global: ${node.text}.`);
     }
     if (ts.isPropertyAccessExpression(node)) {
