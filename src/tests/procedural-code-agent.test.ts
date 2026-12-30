@@ -9,10 +9,10 @@ vi.mock("@/lib/minimax-m4", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(getMinimaxFilmTextModel).mockReturnValue("MiniMax-M4");
+  vi.mocked(getMinimaxFilmTextModel).mockReturnValue("MiniMax-M3.1-Flash");
   vi.mocked(generateMinimaxM4Text).mockResolvedValue({
     text: '{"name":"scene"}',
-    model: "MiniMax-M4",
+    model: "MiniMax-M3.1-Flash",
     usage: { input_tokens: 4, output_tokens: 5 },
   });
 });
@@ -31,7 +31,9 @@ describe("procedural code agent", () => {
       prompt: "Create a short scene.",
       maxTokens: 32_768,
       effort: "low",
-      model: "MiniMax-M4",
+      model: "MiniMax-M3.1-Flash",
+      timeoutMs: 480_000,
+      maxRetries: 0,
     });
   });
 });

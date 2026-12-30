@@ -31,6 +31,7 @@ describe("MiniMax M4 procedural provider", () => {
     vi.stubEnv("MINIMAX_FILM_STORY_MODEL_ID", "");
     vi.stubEnv("MINIMAX_FILM_PROCEDURAL_MODEL_ID", "");
     expect(getMinimaxFilmTextModel("episode")).toBe("MiniMax-M3.1-Flash");
+    expect(getMinimaxFilmTextModel("procedural")).toBe("MiniMax-M3.1-Flash");
     expect(getMinimaxFilmTextModel("story")).toBe("MiniMax-M4");
     vi.stubEnv("MINIMAX_FILM_EPISODE_MODEL_ID", '"MiniMax-M4"');
     expect(getMinimaxFilmTextModel("episode")).toBe("MiniMax-M4");

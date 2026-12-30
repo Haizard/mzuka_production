@@ -26,6 +26,8 @@ const minimaxM4CodeAgent: ProceduralCodeAgent = {
       ...input,
       effort: "low",
       model: getMinimaxFilmTextModel("procedural"),
+      timeoutMs: 480_000,
+      maxRetries: 0,
     });
     return {
       text: response.text,

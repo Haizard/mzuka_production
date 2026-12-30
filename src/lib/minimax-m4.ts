@@ -5,6 +5,7 @@ import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 export const MINIMAX_M4_PROVIDER = "MINIMAX_M4";
 export const DEFAULT_MINIMAX_M4_MODEL = "MiniMax-M4";
 export const DEFAULT_MINIMAX_FILM_EPISODE_MODEL = "MiniMax-M3.1-Flash";
+export const DEFAULT_MINIMAX_FILM_PROCEDURAL_MODEL = "MiniMax-M3.1-Flash";
 
 export type MiniMaxFilmTextTask = "story" | "episode" | "procedural";
 
@@ -35,6 +36,7 @@ export function getMinimaxFilmTextModel(task: MiniMaxFilmTextTask) {
   const configured = unquoteEnvValue(process.env[envName]);
   if (configured) return configured;
   if (task === "episode") return DEFAULT_MINIMAX_FILM_EPISODE_MODEL;
+  if (task === "procedural") return DEFAULT_MINIMAX_FILM_PROCEDURAL_MODEL;
   return getMinimaxM4Model();
 }
 
@@ -49,6 +51,8 @@ export async function generateMinimaxM4Text(input: {
   maxTokens?: number;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   model?: string;
+  timeoutMs?: number;
+  maxRetries?: number;
 }) {
   const apiKey = await getMinimaxApiKey();
   if (!apiKey) throw new Error("MiniMax text generation is not configured. Set MINIMAX_API_KEY or save a key in Admin > AI providers.");
@@ -59,8 +63,8 @@ export async function generateMinimaxM4Text(input: {
   const client = new Anthropic({
     apiKey,
     baseURL: getMinimaxM4BaseUrl(),
-    timeout: 180_000,
-    maxRetries: 1,
+    timeout: input.timeoutMs ?? 180_000,
+    maxRetries: input.maxRetries ?? 1,
   });
   const response = await client.messages.create({
     model,
