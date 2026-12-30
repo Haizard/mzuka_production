@@ -99,28 +99,27 @@ function testShotQaGate() {
 function testCanonPrompt() {
   const prompt = compileAiFilmShotCanonPrompt({
     basePrompt: "Ari raises the blade.",
-    storyStyle: "Donghua epic",
-    projectStylePreset: "DONGHUA",
-    projectCameraGrammar: "DONGHUA_DYNAMIC",
+    characterStates: ["Ari (Hero): Tall warrior. Voice: Calm. State: {\"wardrobe\":\"armor\"}. Keep this exact identity, face, age, wardrobe, and props unless the scene explicitly changes them."],
+    locationState: "Citadel: Old fortress. Stone walls. State: {\"time\":\"night\"}",
+    propStates: ["Relic Blade: Glowing sword. {\"condition\":\"lit\"}"],
     cameraDirection: "Orbit then push in",
     continuityIn: { summary: "Ari enters wounded" },
     continuityOut: { summary: "Ari claims the blade" },
-    previousShot: { shotNumber: 2, continuityOut: { summary: "Villain retreats" }, cameraDirection: "Wide establishing" },
-    episodeLedgerDigest: {
+    previousShotEndState: { shotNumber: 2, continuityOut: { summary: "Villain retreats" }, cameraDirection: "Wide establishing" },
+    ledgerContext: {
       dueEvents: [{ id: "evt-plant", type: "PLANT", episodeNumber: 1, title: "Blade planted", description: "Hidden in citadel" }],
       openPlants: [],
       reminders: [],
     },
-    characters: [{ name: "Ari", role: "Hero", visualDescription: "Tall warrior", voiceDescription: "Calm", continuityState: { wardrobe: "armor" }, referenceAssetIds: ["ref-ari"] }],
-    location: { name: "Citadel", description: "Old fortress", visualDescription: "Stone walls", continuityState: { time: "night" }, referenceAssetIds: ["ref-loc"] },
-    props: [{ name: "Relic Blade", visualDescription: "Glowing sword", continuityState: { condition: "lit" }, referenceAssetIds: ["ref-prop"] }],
+    stylePreset: "donghua",
+    cameraGrammarPreset: "donghua-dynamic",
   });
   assert.match(prompt, /Ari raises the blade/);
-  assert.match(prompt, /Identity lock/i);
+  assert.match(prompt, /CANONICAL CHARACTER STATES/);
   assert.match(prompt, /Tall warrior/);
   assert.match(prompt, /Citadel/);
   assert.match(prompt, /Relic Blade/);
-  assert.match(prompt, /Previous shot ended/);
+  assert.match(prompt, /PREVIOUS SHOT END STATE/);
   assert.match(prompt, /Blade planted/);
   assert.match(prompt, /Donghua/i);
 }
