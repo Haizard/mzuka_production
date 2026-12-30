@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -219,10 +220,24 @@ export function hashSha256(value: Buffer | Uint8Array) {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function normalizeExecutablePath(value: string | undefined) {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  const unquoted = trimmed.replace(/^(['"])(.*)\1$/, "$2").trim();
+  return unquoted || undefined;
+}
+
 export function findChromiumExecutable() {
-  return process.env.CHROMIUM_PATH?.trim()
-    || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH?.trim()
-    || (process.platform === "linux" ? "/usr/bin/chromium" : undefined);
+  const configured = [
+    normalizeExecutablePath(process.env.CHROMIUM_PATH),
+    normalizeExecutablePath(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+  const configuredExisting = configured.find((candidate) => existsSync(candidate));
+  if (configuredExisting) return configuredExisting;
+  const fallbacks = process.platform === "linux"
+    ? ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]
+    : [];
+  return fallbacks.find((candidate) => existsSync(candidate)) ?? configured[0] ?? fallbacks[0];
 }
 
 async function servePilotHarness(workspace: string, port: number): Promise<Server> {
