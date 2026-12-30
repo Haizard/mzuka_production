@@ -1636,6 +1636,7 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       "Create objects only with THREE classes, plain object/array literals, or standard typed arrays. Do not use new Date or other global constructors.",
       "Inside scene.js declare every value you use. Each renderFrame call receives only the frame number; it does not receive durationSeconds or other values, so declare them yourself using the function arguments and literal numbers.",
       "Declare timing values as local constants inside renderFrame when you need them. For example, compute a fade duration from frame, fps, and durationSeconds, or from literal numbers. Do not reference names such as fadeDuration unless you declared them inside renderFrame.",
+      "Do not use names such as durationSeconds, fps, width, height, seed, or THREE inside scene.js unless you declared them there or received them as function arguments.",
       "Do not reference variables that you did not declare in scene.js unless they are supplied as function arguments.",
       "Escape every backslash correctly inside JSON strings (write \\\\ for a literal backslash). Avoid regular expressions.",
       "assets must be an empty array.",
