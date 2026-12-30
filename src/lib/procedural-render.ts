@@ -35,6 +35,12 @@ const FORBIDDEN_SCENE_IDENTIFIERS = new Set([
   "requestAnimationFrame", "queueMicrotask", "crypto", "performance", "Date",
   "Object", "Reflect", "console", "alert", "open", "close", "postMessage",
 ]);
+const ALLOWED_BUILTIN_CONSTRUCTORS = new Set([
+  "Array", "Object", "Map", "Set", "WeakMap", "WeakSet",
+  "Float32Array", "Float64Array", "Int8Array", "Int16Array", "Int32Array",
+  "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array",
+  "ArrayBuffer", "DataView", "RegExp",
+]);
 const FORBIDDEN_SCENE_PROPERTIES = new Set([
   "constructor", "prototype", "__proto__", "__defineGetter__", "__defineSetter__",
   "__lookupGetter__", "__lookupSetter__",
@@ -143,7 +149,15 @@ export async function validateProceduralSceneSource(source: string) {
     if (ts.isNewExpression(node)) {
       let expression = node.expression;
       while (ts.isPropertyAccessExpression(expression)) expression = expression.expression;
-      if (!ts.isIdentifier(expression) || expression.text !== "THREE") {
+      if (ts.isIdentifier(expression)) {
+        const name = expression.text;
+        const allowed = name === "THREE"
+          || ALLOWED_BUILTIN_CONSTRUCTORS.has(name)
+          || (locallyDeclared.has(name) && !FORBIDDEN_SCENE_IDENTIFIERS.has(name));
+        if (!allowed) {
+          errors.push("Constructors may only be created from the supplied Three.js runtime.");
+        }
+      } else {
         errors.push("Constructors may only be created from the supplied Three.js runtime.");
       }
     }

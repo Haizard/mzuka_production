@@ -171,3 +171,50 @@ export function extractJsonObjectText(text: string): string {
   }
   return text.slice(start).trim();
 }
+
+/**
+ * Repairs common model JSON mistakes inside strings: invalid escapes such as `\d` or `\'`,
+ * and raw control characters. Valid escapes are left unchanged.
+ */
+export function repairJsonStringEscapes(text: string): string {
+  const validSimpleEscapes = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
+  let output = "";
+  let inString = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (!inString) {
+      if (char === '"') inString = true;
+      output += char;
+      continue;
+    }
+    if (char === '"') {
+      inString = false;
+      output += char;
+      continue;
+    }
+    if (char === "\\") {
+      const next = text[index + 1];
+      if (next === undefined) {
+        output += "\\\\";
+        continue;
+      }
+      if (validSimpleEscapes.has(next)) {
+        output += char + next;
+        index += 1;
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(index + 2, index + 6))) {
+        output += char + next;
+        index += 1;
+        continue;
+      }
+      output += "\\\\";
+      continue;
+    }
+    if (char === "\n") { output += "\\n"; continue; }
+    if (char === "\r") { output += "\\r"; continue; }
+    if (char === "\t") { output += "\\t"; continue; }
+    output += char;
+  }
+  return output;
+}

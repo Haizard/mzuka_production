@@ -136,7 +136,7 @@ import { generateMinimaxFilmImage } from "@/lib/minimax-film-image";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
-import { extractJsonObjectText, getMinimaxM4Model, isMinimaxM4Configured, MINIMAX_M4_PROVIDER, ProceduralSceneBundleSchema } from "@/lib/minimax-m4";
+import { extractJsonObjectText, getMinimaxM4Model, isMinimaxM4Configured, MINIMAX_M4_PROVIDER, ProceduralSceneBundleSchema, repairJsonStringEscapes } from "@/lib/minimax-m4";
 import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
 import { generateProceduralCodeDraft } from "@/lib/procedural-code-agent";
 import { getAiFilmShotGenerationPlan, resolveAiFilmVideoGenerationMode } from "@/lib/ai-film-generation-mode";
@@ -1632,6 +1632,8 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       "scene.js must export only createProceduralScene({THREE,canvas,width,height,fps,seed}) and return {renderFrame(frame),dispose?()}.",
       "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
       "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
+      "Create objects only with THREE classes, plain object/array literals, or standard typed arrays. Do not use new Date or other global constructors.",
+      "Escape every backslash correctly inside JSON strings (write \\\\ for a literal backslash). Avoid regular expressions.",
       "assets must be an empty array.",
       "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.", 
       "Example shape: {\"name\":\"Scene\",\"durationSeconds\":5,\"fps\":24,\"width\":1280,\"height\":720,\"entrypoint\":\"scene.js\",\"files\":{\"scene.js\":\"...source...\"},\"assets\":[],\"manifest\":{\"renderer\":\"three\",\"quality\":\"preview\",\"deterministicSeed\":1}}.",
@@ -1667,7 +1669,12 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
 
     try {
       const jsonText = extractJsonObjectText(response.text);
-      const rawBundle: unknown = JSON.parse(jsonText);
+      let rawBundle: unknown;
+      try {
+        rawBundle = JSON.parse(jsonText);
+      } catch {
+        rawBundle = JSON.parse(repairJsonStringEscapes(jsonText));
+      }
       if (rawBundle && typeof rawBundle === "object" && !Array.isArray(rawBundle)) {
         const bundleRecord = rawBundle as Record<string, unknown>;
         if (bundleRecord.assets === undefined) bundleRecord.assets = [];
