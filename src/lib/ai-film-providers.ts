@@ -104,24 +104,38 @@ function readMinimaxErrorDetail(payload: unknown) {
   const record = payload as Record<string, any>;
   const detail = record.error && typeof record.error === "object" ? record.error : record;
   const message = typeof detail.message === "string" ? detail.message : typeof record.base_resp?.status_msg === "string" ? record.base_resp.status_msg : "";
-  const code = detail.code ?? detail.http_code ?? record.base_resp?.status_code;
-  if (message && code !== undefined && String(code)) return `${message} (${String(code)})`;
-  return message;
+  const code = detail.code ?? record.base_resp?.status_code;
+  const codeText = code !== undefined && code !== null && code !== 0 && String(code) !== "200" ? String(code) : "";
+  if (message) {
+    if (codeText && !message.includes(codeText)) return `${message} (${codeText})`;
+    return message;
+  }
+  return codeText;
+}
+
+function minimaxPlanTierMessage(status: number | string, detail: string) {
+  return `MiniMax video is not included in this MiniMax plan/key (HTTP ${status})${detail ? `: ${detail}` : "."} The M Plan/Token Plan key does not have video access; upgrade to a plan tier that includes MiniMax-H3 video (Explore or higher) or use a pay-as-you-go API key from platform.minimax.io.`;
 }
 
 function minimaxHttpError(status: number, detail: string) {
   const suffix = detail ? `: ${detail}` : ".";
-  if (status === 401 || status === 403) {
+  if (/2068|plan tier does not support/i.test(detail)) {
+    return minimaxPlanTierMessage(status, detail);
+  }
+  if (/2069|no longer available/i.test(detail)) {
+    return `MiniMax video model is no longer available (HTTP ${status})${suffix} Set MINIMAX_VIDEO_MODEL_ID to an available model such as MiniMax-H3.`;
+  }
+  if (status === 401 || status === 403 || /1004|2049|invalid api key|not authorized/i.test(detail)) {
     return `MiniMax H3 video authentication failed (HTTP ${status})${suffix} Check MINIMAX_API_KEY and confirm the key has MiniMax-H3 video access.`;
   }
-  if (status === 402 || /insufficient[_ ]balance|1008/i.test(detail)) {
+  if (/insufficient[_ ]balance|1008/i.test(detail)) {
     return `MiniMax H3 video requires pay-as-you-go balance (HTTP ${status})${suffix} Add balance to the MiniMax account (MiniMax-H3 768P ~$0.08/s, 2K ~$0.13/s).`;
   }
-  if (status === 422) {
-    return `MiniMax H3 video rejected the prompt/input (HTTP 422)${suffix}`;
+  if (status === 422 || /2013|invalid parameters/i.test(detail)) {
+    return `MiniMax H3 video rejected the prompt/input (HTTP ${status})${suffix}`;
   }
-  if (status === 429) {
-    return `MiniMax H3 video rate limit reached (HTTP 429)${suffix}`;
+  if (status === 429 || /1002|rate limit/i.test(detail)) {
+    return `MiniMax H3 video rate limit reached (HTTP ${status})${suffix}`;
   }
   return `MiniMax H3 video request failed (HTTP ${status})${suffix}`;
 }
@@ -181,14 +195,14 @@ export async function generateMinimaxVideo(
     const status = String(task.status ?? "").toLowerCase();
     lastStatus = status || lastStatus;
     if (status === "failed" || status === "cancelled" || status === "canceled") {
-      const error = task.error && typeof task.error === "object" ? task.error as Record<string, unknown> : null;
-      const errorMessage = typeof error?.message === "string" ? error.message : "";
-      const errorCode = error?.code !== undefined && error?.code !== null ? String(error.code) : "";
-      if (/insufficient[_ ]balance|1008/i.test(`${errorCode} ${errorMessage}`)) {
-        throw new Error(`MiniMax H3 video requires pay-as-you-go balance${errorMessage ? `: ${errorMessage}` : ""}${errorCode ? ` (${errorCode})` : ""}. Add balance to the MiniMax account (768P ~$0.08/s, 2K ~$0.13/s).`);
+      const failureDetail = readMinimaxErrorDetail({ error: task.error ?? task });
+      if (/2068|plan tier does not support/i.test(failureDetail)) {
+        throw new Error(minimaxPlanTierMessage(status, failureDetail));
       }
-      const detail = errorMessage ? `${errorMessage}${errorCode ? ` (${errorCode})` : ""}` : errorCode;
-      throw new Error(`MiniMax H3 video generation ${status}${detail ? `: ${detail}` : "."}`);
+      if (/insufficient[_ ]balance|1008/i.test(failureDetail)) {
+        throw new Error(`MiniMax H3 video requires pay-as-you-go balance (${status})${failureDetail ? `: ${failureDetail}` : "."} Add balance to the MiniMax account (768P ~$0.08/s, 2K ~$0.13/s).`);
+      }
+      throw new Error(`MiniMax H3 video generation ${status}${failureDetail ? `: ${failureDetail}` : "."}`);
     }
     if (status === "succeeded" || status === "success" || status === "completed") {
       const content = task.content && typeof task.content === "object" ? task.content as Record<string, unknown> : {};

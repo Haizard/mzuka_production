@@ -96,6 +96,21 @@ describe("AI film provider adapters", () => {
     const authFetch = async () => new Response(JSON.stringify({ error: { message: "invalid api key" } }), { status: 401 });
     await expect(generateMinimaxVideo(request, authFetch as typeof fetch, { apiKey: "test-key", pollIntervalMs: 1, timeoutMs: 100 }))
       .rejects.toThrow(/authentication failed \(HTTP 401\)/i);
+
+    const planFetch = async () => new Response(JSON.stringify({
+      type: "error",
+      error: {
+        type: "insufficient_balance_error",
+        message: "The current Token Plan tier does not support this model. Please upgrade your plan to use it. (2068)",
+        http_code: "402",
+      },
+    }), { status: 402 });
+    const planError = await generateMinimaxVideo(request, planFetch as typeof fetch, { apiKey: "test-key", pollIntervalMs: 1, timeoutMs: 100 })
+      .then(() => null)
+      .catch((error: unknown) => error instanceof Error ? error.message : String(error));
+    expect(planError).toMatch(/not included in this MiniMax plan\/key/i);
+    expect(planError).toMatch(/Explore or higher/i);
+    expect(planError).not.toMatch(/requires pay-as-you-go balance/i);
   });
 
   it("submits, polls, and downloads a Luma result", async () => {

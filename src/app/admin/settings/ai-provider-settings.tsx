@@ -86,7 +86,7 @@ export default function AiProviderSettings({ initial }: { initial: State }) {
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.07] pb-5">
         <div className="flex items-center gap-3">
           <span className="grid h-11 w-11 place-items-center rounded-xl border border-violet-200/10 bg-violet-300/[0.08]"><KeyRound className="h-5 w-5 text-violet-100"/></span>
-          <div><h2 className="text-lg font-semibold">MiniMax M4</h2><p className="mt-1 text-xs text-white/40">Long-horizon coding and procedural scene planning</p></div>
+          <div><h2 className="text-lg font-semibold">MiniMax</h2><p className="mt-1 text-xs text-white/40">M4 text, H3 Image keyframes, and H3 cinematic video</p></div>
         </div>
         <span className={`rounded-full px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${state.minimax.configured ? "bg-emerald-300/10 text-emerald-200" : "bg-amber-200/10 text-amber-100"}`}>
           {state.minimax.source === "admin" ? "Saved in admin settings" : state.minimax.source === "environment" ? "Using deployment environment key" : "Not configured"}
@@ -99,7 +99,7 @@ export default function AiProviderSettings({ initial }: { initial: State }) {
             <input id="minimax-key" type={showKey ? "text" : "password"} autoComplete="new-password" spellCheck={false} value={minimaxApiKey} onChange={(event) => setMinimaxApiKey(event.target.value)} placeholder={state.minimax.configured ? "Enter a new key to replace the current one" : "Paste your MiniMax M4 API key"} className="w-full rounded-xl border border-white/10 bg-[#17181f] px-4 py-3.5 pr-12 font-mono text-sm outline-none placeholder:font-sans placeholder:text-white/25 focus:border-violet-300/40"/>
             <button type="button" aria-label={showKey ? "Hide API key" : "Show API key"} onClick={() => setShowKey((value) => !value)} className="absolute right-3 top-1/2 -translate-y-1/2 p-2 text-white/35 hover:text-white/75">{showKey ? <EyeOff className="h-4 w-4"/> : <Eye className="h-4 w-4"/>}</button>
           </div>
-          <p className="mt-2 text-[11px] leading-5 text-white/40">Used for planning and revising bounded procedural Three.js scene projects. The key is encrypted and never sent to the browser.</p>
+          <p className="mt-2 text-[11px] leading-5 text-white/40">One MiniMax key powers AI Film story/scene text (M4), reference images and shot keyframes (H3 Image), and cinematic shot video (H3). Cinematic video requires a pay-as-you-go key or an M Plan tier that includes video (Explore or higher); the Go/Token Plan tier returns error 2068 for video models. The key is encrypted and never sent to the browser.</p>
           {notice && <p role="status" className={`mt-4 flex items-start gap-2 text-xs ${notice.kind === "success" ? "text-emerald-200" : "text-rose-200"}`}>{notice.kind === "success" ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0"/> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>}{notice.text}</p>}
           {!state.encryptionReady && <p className="mt-4 rounded-xl border border-amber-200/10 bg-amber-200/[0.04] p-3 text-[11px] leading-5 text-amber-100/75">Set <code>AI_SETTINGS_ENCRYPTION_KEY</code> or <code>AUTH_SECRET</code> on both the app and worker before saving a key.</p>}
           <div className="mt-5 flex flex-wrap gap-3">
@@ -109,7 +109,7 @@ export default function AiProviderSettings({ initial }: { initial: State }) {
         </div>
         <aside className="rounded-2xl border border-white/[0.07] bg-white/[0.025] p-4">
           <h3 className="text-xs font-semibold text-white/75">Provider scope</h3>
-          <p className="mt-3 text-[11px] leading-5 text-white/45">MiniMax M4 writes and repairs structured procedural scene projects. It does not execute rendering or issue FFmpeg commands. Browser rendering remains isolated on the worker.</p>
+          <p className="mt-3 text-[11px] leading-5 text-white/45">M4 writes story bibles and shot plans (and optional procedural scene code). H3 Image renders references and keyframes. H3 video renders cinematic 768P/2K clips conditioned on the shot keyframe. Rendering and FFmpeg stay isolated on the worker.</p>
           <a className="mt-4 inline-block text-xs text-violet-200 hover:text-white" href="https://platform.minimax.io/docs/api-reference/text-anthropic-api" target="_blank" rel="noreferrer">MiniMax M4 API docs ↗</a>
         </aside>
       </div>
