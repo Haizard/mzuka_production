@@ -1,10 +1,275 @@
-import { setTimeout as delay } from "node:timers/promises";
+﻿import { setTimeout as delay } from "node:timers/promises";
+import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 
-type VideoRequest = { prompt: string; durationSeconds: number; resolution: "720p" | "1080p" | "4k"; aspectRatio: "16:9" | "9:16"; generateAudio?: boolean; imageUrl?: string };
+export type AiFilmVideoRequest = { prompt: string; durationSeconds: number; resolution: "720p" | "1080p" | "4k"; aspectRatio: "16:9" | "9:16"; generateAudio?: boolean; imageUrl?: string };
+type VideoRequest = AiFilmVideoRequest;
 type ProviderResult = { providerJobId: string; modelId: string; bytes: Uint8Array; usage?: unknown };
+type MinimaxVideoOptions = { apiKey?: string; pollIntervalMs?: number; timeoutMs?: number };
+
+// Current fal.ai video models (Kling 2.1 endpoints are deprecated upstream).
+export const DEFAULT_FAL_TEXT_TO_VIDEO_MODEL_ID = "kling/v4/text-to-video";
+export const DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID = "kling/v4/image-to-video";
+export const DEFAULT_MINIMAX_VIDEO_MODEL_ID = "MiniMax-H3";
+
+function unquoteEnvValue(value: string | undefined) {
+  return value?.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+
+export function getFalTextToVideoModelId(env: Record<string, string | undefined> = process.env) {
+  return env.FAL_VIDEO_MODEL_ID?.trim() || DEFAULT_FAL_TEXT_TO_VIDEO_MODEL_ID;
+}
+
+export function getFalImageToVideoModelId(env: Record<string, string | undefined> = process.env) {
+  const explicit = env.FAL_IMAGE_TO_VIDEO_MODEL_ID?.trim();
+  if (explicit) return explicit;
+  const configured = env.FAL_VIDEO_MODEL_ID?.trim();
+  if (!configured) return DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID;
+  if (configured.includes("/text-to-video")) return configured.replace("/text-to-video", "/image-to-video");
+  if (configured.includes("/image-to-video")) return configured;
+  return DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID;
+}
+
+export function getMinimaxVideoModelId(env: Record<string, string | undefined> = process.env) {
+  return unquoteEnvValue(env.MINIMAX_VIDEO_MODEL_ID) || DEFAULT_MINIMAX_VIDEO_MODEL_ID;
+}
+
+export function getMinimaxVideoBaseUrl(env: Record<string, string | undefined> = process.env) {
+  return (unquoteEnvValue(env.MINIMAX_VIDEO_API_BASE_URL) || "https://api.minimax.io").replace(/\/$/, "");
+}
+
+export function getAiFilmVideoModelId(provider: string, options: { hasImage?: boolean; env?: Record<string, string | undefined> } = {}) {
+  const env = options.env ?? process.env;
+  switch (provider.toUpperCase()) {
+    case "OPENROUTER": return env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash";
+    case "RUNWAY": return env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast";
+    case "LUMA": return env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2";
+    case "FAL": return options.hasImage ? getFalImageToVideoModelId(env) : getFalTextToVideoModelId(env);
+    case "MINIMAX": return getMinimaxVideoModelId(env);
+    case "BYTEPLUS": return env.BYTEPLUS_VIDEO_MODEL_ID?.trim() || "seedance-1-0-pro";
+    case "COMFYUI": return env.COMFYUI_VIDEO_WORKFLOW_ID?.trim() || "text-to-video";
+    default: return env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
+  }
+}
 
 function getResolution(resolution: VideoRequest["resolution"]) {
   return resolution === "4k" ? "1080p" : resolution;
+}
+
+function getMinimaxResolution(modelId: string, resolution: VideoRequest["resolution"]) {
+  const model = modelId.toLowerCase();
+  if (model.includes("h3-max")) {
+    if (resolution === "1080p" || resolution === "4k") return "1080P";
+    return resolution === "720p" ? "768P" : "480P";
+  }
+  if (model.includes("highspeed") || model.includes("lite") || model.includes("north") || model.includes("-nc")) {
+    return resolution === "720p" ? "768P" : "480P";
+  }
+  if (model.includes("-mg")) {
+    return resolution === "720p" ? "768P" : "2K";
+  }
+  // MiniMax-H3: 480P / 768P / 2K. Prefer 2K for a 1080p or 4k film target.
+  if (resolution === "720p") return "768P";
+  return "2K";
+}
+
+function clampMinimaxDuration(modelId: string, durationSeconds: number) {
+  const min = modelId.toLowerCase().includes("h3-max") ? 5 : 4;
+  return Math.max(min, Math.min(15, Math.round(durationSeconds)));
+}
+
+export function buildMinimaxVideoRequest(input: { modelId: string; request: VideoRequest; imageUrl?: string }): Record<string, unknown> {
+  const { modelId, request, imageUrl } = input;
+  const useImage = Boolean(imageUrl);
+  const content: Array<Record<string, unknown>> = [{ type: "text", text: request.prompt }];
+  if (useImage) {
+    content.push({
+      type: "image_url",
+      image_url: { url: imageUrl },
+      role: "first_frame",
+    });
+  }
+  return {
+    model: modelId,
+    content,
+    resolution: getMinimaxResolution(modelId, request.resolution),
+    duration: clampMinimaxDuration(modelId, request.durationSeconds),
+    ratio: useImage ? "adaptive" : request.aspectRatio,
+    // Shot masters are silent; dialogue, music and ambience are assembled later.
+    generate_audio: false,
+  };
+}
+
+function readMinimaxErrorDetail(payload: unknown) {
+  if (!payload || typeof payload !== "object") return "";
+  const record = payload as Record<string, any>;
+  const detail = record.error && typeof record.error === "object" ? record.error : record;
+  const message = typeof detail.message === "string" ? detail.message : typeof record.base_resp?.status_msg === "string" ? record.base_resp.status_msg : "";
+  const code = detail.code ?? detail.http_code ?? record.base_resp?.status_code;
+  if (message && code !== undefined && String(code)) return `${message} (${String(code)})`;
+  return message;
+}
+
+function minimaxHttpError(status: number, detail: string) {
+  const suffix = detail ? `: ${detail}` : ".";
+  if (status === 401 || status === 403) {
+    return `MiniMax H3 video authentication failed (HTTP ${status})${suffix} Check MINIMAX_API_KEY and confirm the key has MiniMax-H3 video access.`;
+  }
+  if (status === 402 || /insufficient[_ ]balance|1008/i.test(detail)) {
+    return `MiniMax H3 video requires pay-as-you-go balance (HTTP ${status})${suffix} Add balance to the MiniMax account (MiniMax-H3 768P ~$0.08/s, 2K ~$0.13/s).`;
+  }
+  if (status === 422) {
+    return `MiniMax H3 video rejected the prompt/input (HTTP 422)${suffix}`;
+  }
+  if (status === 429) {
+    return `MiniMax H3 video rate limit reached (HTTP 429)${suffix}`;
+  }
+  return `MiniMax H3 video request failed (HTTP ${status})${suffix}`;
+}
+
+async function readMinimaxJson(response: Response) {
+  const body = await response.text();
+  let payload: unknown = null;
+  try { payload = body ? JSON.parse(body) : null; } catch { payload = body; }
+  if (!response.ok) {
+    const detail = readMinimaxErrorDetail(payload) || (typeof payload === "string" ? payload.slice(0, 500) : "");
+    throw new Error(minimaxHttpError(response.status, detail));
+  }
+  if (!payload || typeof payload !== "object") throw new Error("MiniMax H3 video returned an invalid JSON response.");
+  return payload as Record<string, unknown>;
+}
+
+export async function generateMinimaxVideo(
+  request: VideoRequest,
+  fetcher: typeof fetch = fetch,
+  options: MinimaxVideoOptions = {},
+): Promise<ProviderResult> {
+  const apiKey = options.apiKey?.trim() || await getMinimaxApiKey();
+  if (!apiKey) {
+    throw new Error("MiniMax H3 video generation requires MINIMAX_API_KEY or a saved MiniMax key in Admin > AI providers.");
+  }
+  if (!request.prompt?.trim()) throw new Error("MiniMax H3 video requires a non-empty prompt.");
+  const base = getMinimaxVideoBaseUrl();
+  const modelId = getMinimaxVideoModelId();
+  const body = buildMinimaxVideoRequest({ modelId, request, imageUrl: request.imageUrl });
+  const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
+  const createController = new AbortController();
+  const createTimeout = setTimeout(() => createController.abort(new Error("MiniMax H3 video create request timed out.")), 120_000);
+  createTimeout.unref?.();
+  let created: Record<string, unknown>;
+  try {
+    created = await readMinimaxJson(await fetcher(`${base}/v2/video_generation`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: createController.signal,
+    }));
+  } finally {
+    clearTimeout(createTimeout);
+  }
+  const taskId = String(created.task_id ?? (created.task as Record<string, unknown> | undefined)?.id ?? "");
+  if (!taskId) throw new Error("MiniMax H3 video did not return a task_id.");
+
+  const pollIntervalMs = Math.max(1, options.pollIntervalMs ?? 10_000);
+  const deadline = Date.now() + (options.timeoutMs ?? 30 * 60_000);
+  let lastStatus = "queued";
+  while (Date.now() < deadline) {
+    await delay(pollIntervalMs);
+    const payload = await readMinimaxJson(await fetcher(`${base}/v2/query/video_generation/${encodeURIComponent(taskId)}`, {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    }));
+    const task = (payload.task && typeof payload.task === "object" ? payload.task : payload) as Record<string, unknown>;
+    const status = String(task.status ?? "").toLowerCase();
+    lastStatus = status || lastStatus;
+    if (status === "failed" || status === "cancelled" || status === "canceled") {
+      const error = task.error && typeof task.error === "object" ? task.error as Record<string, unknown> : null;
+      const errorMessage = typeof error?.message === "string" ? error.message : "";
+      const errorCode = error?.code !== undefined && error?.code !== null ? String(error.code) : "";
+      if (/insufficient[_ ]balance|1008/i.test(`${errorCode} ${errorMessage}`)) {
+        throw new Error(`MiniMax H3 video requires pay-as-you-go balance${errorMessage ? `: ${errorMessage}` : ""}${errorCode ? ` (${errorCode})` : ""}. Add balance to the MiniMax account (768P ~$0.08/s, 2K ~$0.13/s).`);
+      }
+      const detail = errorMessage ? `${errorMessage}${errorCode ? ` (${errorCode})` : ""}` : errorCode;
+      throw new Error(`MiniMax H3 video generation ${status}${detail ? `: ${detail}` : "."}`);
+    }
+    if (status === "succeeded" || status === "success" || status === "completed") {
+      const content = task.content && typeof task.content === "object" ? task.content as Record<string, unknown> : {};
+      const url = typeof content.url === "string" ? content.url : "";
+      if (!url) throw new Error("MiniMax H3 video completed without a content URL.");
+      const downloaded = await fetcher(url);
+      if (!downloaded.ok) throw new Error(`MiniMax H3 output download failed (${downloaded.status}).`);
+      const bytes = new Uint8Array(await downloaded.arrayBuffer());
+      if (!bytes.length) throw new Error("MiniMax H3 returned an empty video.");
+      return {
+        providerJobId: taskId,
+        modelId: String(task.model ?? modelId),
+        bytes,
+        usage: task.usage ?? null,
+      };
+    }
+  }
+  throw new Error(`MiniMax H3 video generation exceeded the ${Math.round((options.timeoutMs ?? 30 * 60_000) / 60_000)}-minute limit (last status: ${lastStatus}).`);
+}
+
+/**
+ * Builds a fal.ai request body that matches each model's real schema. Sending
+ * fields such as `aspect_ratio` to endpoints that do not accept them (Kling 4
+ * image-to-video, for example) causes avoidable 422 failures.
+ */
+export function buildFalVideoRequest(input: { modelId: string; request: VideoRequest; imageUrl?: string }): Record<string, unknown> {
+  const { modelId, request, imageUrl } = input;
+  const useImage = Boolean(imageUrl);
+  const durationSeconds = Math.max(5, Math.min(10, Math.round(request.durationSeconds)));
+  const resolution = request.resolution;
+  const model = modelId.toLowerCase();
+
+  if (model.startsWith("kling/v4/")) {
+    const body: Record<string, unknown> = { prompt: request.prompt, duration: durationSeconds, resolution };
+    if (useImage) body.start_image_url = imageUrl;
+    else body.aspect_ratio = request.aspectRatio;
+    return body;
+  }
+  if (model.startsWith("alibaba/wan-3.0-prime/")) {
+    const body: Record<string, unknown> = {
+      prompt: request.prompt,
+      duration: durationSeconds,
+      resolution: resolution === "4k" ? "1080p" : resolution,
+      aspect_ratio: useImage ? "adaptive" : request.aspectRatio,
+    };
+    if (useImage) body.start_image_url = imageUrl;
+    return body;
+  }
+  if (model.startsWith("minimax/h3-max")) {
+    const mappedResolution = resolution === "1080p" || resolution === "4k" ? "1080P" : resolution === "720p" ? "768P" : "480P";
+    const body: Record<string, unknown> = { prompt: request.prompt, duration: durationSeconds, resolution: mappedResolution };
+    if (useImage) body.image_url = imageUrl;
+    else body.aspect_ratio = request.aspectRatio;
+    return body;
+  }
+  if (model.startsWith("bytedance/seedance-2.5/")) {
+    const body: Record<string, unknown> = { prompt: request.prompt, duration: String(durationSeconds), resolution, generate_audio: false };
+    if (useImage) {
+      body.image_url = imageUrl;
+      body.aspect_ratio = "auto";
+    } else {
+      body.aspect_ratio = request.aspectRatio;
+    }
+    return body;
+  }
+  if (model.startsWith("fal-ai/kling-video/")) {
+    const body: Record<string, unknown> = { prompt: request.prompt, duration: durationSeconds >= 8 ? "10" : "5" };
+    if (useImage) body.image_url = imageUrl;
+    else body.aspect_ratio = request.aspectRatio;
+    return body;
+  }
+
+  // Generic fal.ai video contract for custom/unknown endpoint overrides.
+  const body: Record<string, unknown> = {
+    prompt: request.prompt,
+    duration: String(durationSeconds),
+    aspect_ratio: request.aspectRatio,
+  };
+  if (useImage) body.image_url = imageUrl;
+  else body.resolution = getResolution(request.resolution);
+  return body;
 }
 
 async function readJson(response: Response) {
@@ -26,6 +291,13 @@ async function downloadBytes(url: string, fetcher: typeof fetch, label: string) 
 
 function pickUrl(value: unknown): string {
   if (typeof value === "string" && /^https?:\/\//.test(value)) return value;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const url = pickUrl(item);
+      if (url) return url;
+    }
+    return "";
+  }
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
     for (const key of ["url", "video_url", "output_url", "file_url"]) {
@@ -87,19 +359,12 @@ export async function generateLumaVideo(request: VideoRequest, fetcher: typeof f
 export async function generateFalVideo(request: VideoRequest, fetcher: typeof fetch = fetch): Promise<ProviderResult> {
   const apiKey = (process.env.FAL_KEY || process.env.FAL_API_KEY)?.trim();
   if (!apiKey) throw new Error("FAL_KEY is not configured.");
-  const configuredModelId = process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video";
-  const imageModelId = process.env.FAL_IMAGE_TO_VIDEO_MODEL_ID?.trim()
-    || (configuredModelId.includes("/text-to-video") ? configuredModelId.replace("/text-to-video", "/image-to-video") : "");
+  const configuredModelId = getFalTextToVideoModelId();
+  const imageModelId = getFalImageToVideoModelId();
   const useImage = Boolean(request.imageUrl && imageModelId);
   const modelId = useImage ? imageModelId : configuredModelId;
   const base = (process.env.FAL_API_BASE?.trim() || "https://queue.fal.run").replace(/\/$/, "");
-  const body: Record<string, unknown> = {
-    prompt: request.prompt,
-    duration: String(Math.max(5, Math.min(10, request.durationSeconds))),
-    aspect_ratio: request.aspectRatio,
-  };
-  if (useImage) body.image_url = request.imageUrl;
-  else body.resolution = getResolution(request.resolution);
+  const body = buildFalVideoRequest({ modelId, request, imageUrl: useImage ? request.imageUrl : undefined });
   const submit = await readJson(await fetcher(`${base}/${modelId}`, {
     method: "POST",
     headers: { Authorization: `Key ${apiKey}`, "Content-Type": "application/json" },
@@ -196,6 +461,7 @@ export async function generateComfyUiVideo(request: VideoRequest, fetcher: typeo
 
 export async function generateAiFilmProviderVideo(provider: string, request: VideoRequest, fetcher: typeof fetch = fetch): Promise<ProviderResult> {
   switch (provider) {
+    case "MINIMAX": return generateMinimaxVideo(request, fetcher);
     case "RUNWAY": return generateRunwayVideo(request, fetcher);
     case "LUMA": return generateLumaVideo(request, fetcher);
     case "FAL": return generateFalVideo(request, fetcher);

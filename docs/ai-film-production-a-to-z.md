@@ -2,13 +2,13 @@
 
 ### E2E runbook (deploy validation)
 
-1. Deploy web (Vercel) and ensure migrations applied (including `20261222193000_ai_film_shot_state_snapshots`, `20261222194500_ai_film_episode_variants`, `20261223120000_ai_film_budget_controls`).
-2. Rebuild/redeploy Contabo worker with latest `main` and `FAL_KEY` set.
+1. Deploy web (Vercel) and ensure migrations applied (including `20261222193000_ai_film_shot_state_snapshots`, `20261222194500_ai_film_episode_variants`, `20261223120000_ai_film_budget_controls`, `20261231120000_ai_film_cinematic_mode_default`).
+2. Rebuild/redeploy Contabo worker with latest `main`. Primary cinematic provider is direct MiniMax-H3 via `MINIMAX_API_KEY` (pay-as-you-go balance required); `FAL_KEY` is optional fallback only.
 3. Run `node scripts/deploy-env-check.mjs` against web + worker envs (presence only, no secret values printed) and confirm required groups pass. Rotate any leaked `OPENROUTER_API_KEY` in OpenRouter, then update Vercel and Contabo worker envs.
 4. Create a fresh AI film project (do not reuse failed test jobs).
 5. Develop story bible, edit if needed, approve story.
 6. Confirm character/location/prop refs are queued/generated and lock canon refs.
-7. Create Episode 1 only; verify keyframes queue, shot QA gate blocks bad shots, FAL takes generate, take selection works.
+7. Create Episode 1 only; verify keyframes queue, shot QA gate blocks bad shots, cinematic MiniMax-H3 takes generate at 1080p/2K, take selection works.
 8. Approve shots/episode, confirm ordered next-episode flow (no parallel jump).
 9. Publish episode, confirm public movie page/watch/download and watchlist notification.
 10. Open an episode in Video Editor handoff and confirm version round-trip.
@@ -370,6 +370,7 @@ ai-films/{projectId}/episodes/ep-{nn}/
 | 2026-12-23 | Unified worker health + queue dashboard alerts across video editor, AI film, and AI image queues with worker heartbeat staleness, failure-code breakdown, alert severity, recovery links; wired into Studio, Video Editor queue banner, and `/admin/operations`; stale-job recovery now covers AI film and AI image jobs too. | `src/lib/unified-worker-health.ts`, `src/lib/worker-health-server.ts`, `src/app/admin/ai-film/worker-health-actions.ts`, `src/app/admin/ai-film/worker-health-panel.tsx`, `src/app/admin/video-editor/queue-health-banner.tsx`, `src/app/admin/video-editor/worker-ops-actions.ts`, `src/app/admin/operations/actions.ts`, `src/app/admin/operations/operations-client.tsx` | done (unit tests added) |
 | 2026-12-23 | FFmpeg render smoke actually executed and passed using `ffmpeg-static` (test clip generation + stereo, stereo-width, and 5.1 renders); added `video:smoke` script entry. | `scripts/video-editor-render-smoke.mjs`, `package.json` | done (verified locally) |
 | 2026-12-23 | Deploy env presence checker (`node scripts/deploy-env-check.mjs` / `ops:env-check`, no secret values printed), local presence check run, deploy checklist expanded; OpenRouter key rotation remains manual in OpenRouter dashboard and deploy envs. | `scripts/deploy-env-check.mjs`, `package.json`, `docs/ai-film-production-a-to-z.md` | done (local check run; deploy env run blocked without credentials) |
+| 2026-12-31 | Cinematic AI video is now the default (`AI_VIDEO`) for new and legacy projects; MiniMax M4 procedural Three.js preview is explicit opt-in only. Added direct MiniMax Video V2 adapter (`POST /v2/video_generation`, query polling, download, first-frame `image_url` conditioning, 1080p→2K / 720p→768P mapping, silent output, actionable 401/402-1008/422/429 errors) and moved MiniMax ahead of FAL in SHOT_VIDEO provider order. Shot keyframes are required before MiniMax/FAL video and are generated with style-aware prompts, character/location/prop canon details, and character/prop/location reference edit-conditioning where available. 1080p defaults applied to scene/action/Studio shot generation. Migration changes `videoGenerationMode` DB default to `AI_VIDEO`. | `prisma/schema.prisma`, `prisma/migrations/20261231120000_ai_film_cinematic_mode_default/*`, `src/lib/ai-film-generation-mode.ts`, `src/lib/ai-film-providers.ts`, `src/lib/ai-film-quality.ts`, `src/lib/ai-film-budget.ts`, `src/lib/ai-film-refs.ts`, `src/lib/video-edit-worker.ts`, `src/app/admin/ai-film/actions.ts`, `src/app/admin/ai-film/studio-client.tsx`, tests | done in code + unit tests; live MiniMax generation and deployed E2E pending |
 
 ---
 

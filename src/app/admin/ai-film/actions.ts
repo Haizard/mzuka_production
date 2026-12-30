@@ -34,7 +34,9 @@ import {
 import { computeAiFilmEpisodePublishReadiness } from "@/lib/ai-film-readiness";
 import { isMinimaxM4Configured, MINIMAX_M4_PROVIDER } from "@/lib/minimax-m4";
 import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
-import { AI_FILM_VIDEO_GENERATION_MODES } from "@/lib/ai-film-generation-mode";
+import { AI_FILM_VIDEO_GENERATION_MODES, DEFAULT_AI_FILM_VIDEO_GENERATION_MODE, resolveAiFilmVideoGenerationMode } from "@/lib/ai-film-generation-mode";
+import { getAiFilmVideoModelId } from "@/lib/ai-film-providers";
+import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 
 const CreateProjectSchema = z.object({
   title: z.string().trim().min(2).max(160),
@@ -312,9 +314,9 @@ export async function queueAiFilmPropReferenceAction(input: unknown) {
   const parsed = z.object({ projectId: z.string().cuid(), propId: z.string().cuid() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid film prop." };
   if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Configure an OpenRouter or Gemini API key to generate prop images." };
-  const prop = await prisma.aiFilmProp.findFirst({ where: { id: parsed.data.propId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, description: true, visualDescription: true, continuityState: true } });
+  const prop = await prisma.aiFilmProp.findFirst({ where: { id: parsed.data.propId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, description: true, visualDescription: true, continuityState: true, project: { select: { stylePreset: true } } } });
   if (!prop) return { success: false as const, error: "Prop not found in this film project." };
-  const prompt = buildAiFilmPropReferencePrompt(prop);
+  const prompt = buildAiFilmPropReferencePrompt({ ...prop, stylePreset: prop.project.stylePreset });
   const result = await prisma.aiImageJob.create({ data: { createdById: user.id, prompt, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3", filmProjectId: parsed.data.projectId, propId: parsed.data.propId }, select: { id: true } });
   return { success: true as const, jobId: result.id };
 }
@@ -386,9 +388,9 @@ export async function queueAiFilmCharacterPortraitAction(input: unknown) {
   const parsed = z.object({ projectId: z.string().cuid(), characterId: z.string().cuid() }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid film character." };
   if (!(await isFilmPlannerConfigured())) return { success: false as const, error: "Configure an OpenRouter or Gemini API key to generate character images." };
-  const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true } });
+  const character = await prisma.aiFilmCharacter.findFirst({ where: { id: parsed.data.characterId, projectId: parsed.data.projectId, project: { createdById: user.id } }, select: { name: true, role: true, visualDescription: true, continuityState: true, project: { select: { stylePreset: true } } } });
   if (!character) return { success: false as const, error: "Character not found in this film project." };
-  const prompt = buildAiFilmCharacterPortraitPrompt(character);
+  const prompt = buildAiFilmCharacterPortraitPrompt({ ...character, stylePreset: character.project.stylePreset });
   const result = await prisma.aiImageJob.create({ data: { createdById: user.id, prompt, modelId: process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3", filmProjectId: parsed.data.projectId, characterId: parsed.data.characterId }, select: { id: true } });
   return { success: true as const, jobId: result.id };
 }
@@ -418,7 +420,7 @@ export async function createAiFilmProjectAction(input: unknown) {
     return { success: false as const, error: "Add an existing story or screenplay document before choosing source-preservation mode." };
   }
   const project = await prisma.aiFilmProject.create({
-    data: { ...parsed.data, createdById: user.id },
+    data: { ...parsed.data, videoGenerationMode: DEFAULT_AI_FILM_VIDEO_GENERATION_MODE, createdById: user.id },
     select: { id: true },
   });
   return { success: true as const, projectId: project.id };
@@ -710,8 +712,10 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
   const freshShotRetry = Boolean(job.shotId && job.attempts >= job.maxAttempts);
   const freshProceduralRetry = job.task === "PROCEDURAL_SCENE";
   const resetAttempts = freshShotRetry || freshProceduralRetry;
-  const retryProvider = freshShotRetry ? (isFalConfigured() ? "FAL" : undefined) : undefined;
-  const retryModel = retryProvider === "FAL" ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video" : undefined;
+  const retryProvider = freshShotRetry
+    ? ((await getMinimaxApiKey()) ? "MINIMAX" : isFalConfigured() ? "FAL" : undefined)
+    : undefined;
+  const retryModel = retryProvider ? getAiFilmVideoModelId(retryProvider, { hasImage: true }) : undefined;
   await prisma.$transaction([
     prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null, ...(resetAttempts ? { attempts: 0, result: Prisma.DbNull, providerJobId: null, ...(retryProvider ? { provider: retryProvider, modelId: retryModel } : {}) } : {}) } }),
     ...(freshProceduralRetry ? [prisma.proceduralRenderTask.updateMany({ where: { productionJobId: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Superseded by a procedural scene retry.", completedAt: new Date() } })] : []),
@@ -1058,17 +1062,23 @@ export async function developAiFilmSceneShotsAction(input: unknown) {
 
 export async function queueAiFilmShotGenerationAction(input: unknown) {
   const user = await requireAdminAccess("/admin/ai-film");
-  const parsed = z.object({ shotId: z.string().cuid(), resolution: z.enum(["720p", "1080p", "4k"]).default("720p") }).safeParse(input);
+  const parsed = z.object({ shotId: z.string().cuid(), resolution: z.enum(["720p", "1080p", "4k"]).default("1080p") }).safeParse(input);
   if (!parsed.success) return { success: false as const, error: "Choose a valid shot and output resolution." };
   const shot = await prisma.aiFilmShot.findFirst({
     where: { id: parsed.data.shotId, scene: { episode: { project: { createdById: user.id, approvedStoryAt: { not: null } } } } },
     include: { scene: { include: { episode: { include: { project: true } } } } },
   });
   if (!shot) return { success: false as const, error: "Shot not found in an approved film project." };
-  if (shot.scene.episode.project.videoGenerationMode !== "AI_VIDEO") {
-    return { success: false as const, error: "This project uses MiniMax M4 for shot generation. Switch the project mode to standard AI video first." };
+  if (resolveAiFilmVideoGenerationMode(shot.scene.episode.project.videoGenerationMode) !== "AI_VIDEO") {
+    return { success: false as const, error: "This project uses MiniMax M4 procedural previews. Switch the project mode to Cinematic AI video first." };
   }
-  const platformBrain = decidePlatformBrain({ studio: "AI_FILM", task: "SHOT_VIDEO", prompt: shot.prompt });
+  const minimaxApiKey = await getMinimaxApiKey();
+  const platformBrain = decidePlatformBrain({
+    studio: "AI_FILM",
+    task: "SHOT_VIDEO",
+    prompt: shot.prompt,
+    env: minimaxApiKey ? { ...process.env, MINIMAX_API_KEY: minimaxApiKey } : process.env,
+  });
   const providerRoute = platformBrain.providerRoute;
   const blockers = platformBrainBlockers(platformBrain);
   if (!providerRoute || blockers.length > 0) return { success: false as const, error: blockers[0] ?? "The platform brain could not select an executable film provider." };
@@ -1094,6 +1104,13 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
   if (shot.status !== "PLANNED" && shot.status !== "FAILED") return { success: false as const, error: "This shot is already queued or waiting for review." };
   const projectId = shot.scene.episode.projectId;
   const project = shot.scene.episode.project;
+  if ((providerRoute.provider === "FAL" || providerRoute.provider === "MINIMAX") && !shot.keyframeAssetId) {
+    const activeKeyframe = await prisma.aiImageJob.findFirst({ where: { shotId: shot.id, status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });
+    if (!activeKeyframe) {
+      const queuedKeyframes = await queueMissingAiFilmShotKeyframeJobs({ projectId, createdById: user.id, sceneId: shot.sceneId });
+      return { success: false as const, error: queuedKeyframes.queued > 0 ? "A shot keyframe was queued first. Wait for it to finish, then generate the shot for strong identity and style continuity." : "Generate a keyframe for this shot before cinematic AI video generation." };
+    }
+  }
   const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
   const propIds = Array.isArray(shot.propIds) ? shot.propIds.filter((id): id is string => typeof id === "string") : [];
   const [characters, props, locations] = await Promise.all([
@@ -1177,7 +1194,7 @@ export async function queueAiFilmShotGenerationAction(input: unknown) {
         task: "SHOT_VIDEO",
         status: "QUEUED",
         provider: providerRoute.provider,
-        modelId: providerRoute.provider === "OPENROUTER" ? process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash" : providerRoute.provider === "RUNWAY" ? process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast" : providerRoute.provider === "LUMA" ? process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2" : providerRoute.provider === "FAL" ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/veo3.1/fast" : process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash",
+        modelId: getAiFilmVideoModelId(providerRoute.provider ?? "GEMINI", { hasImage: Boolean(shot.keyframeAssetId) }),
         maxAttempts: budget.controls.maxJobAttempts,
         request: { prompt, durationSeconds: shot.durationSeconds, resolution: parsed.data.resolution, aspectRatio: "16:9", referenceAssetIds, providerRoute, platformBrain },
         estimatedCostUsd,
@@ -2389,7 +2406,7 @@ export async function fixAiFilmEpisodeForPublishAction(input: unknown) {
     for (const shot of plannedShots) {
       const result = loaded.episode.project.videoGenerationMode === "MINIMAX_M4"
         ? await queueAiFilmProceduralSceneAction({ shotId: shot.id, resolution: "720p" })
-        : await queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: "720p" });
+        : await queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: "1080p" });
       if (result.success) queued += 1;
       else actionErrors.push(`Shot ${shot.shotNumber}: ${result.error}`);
     }

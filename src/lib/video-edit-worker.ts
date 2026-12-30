@@ -135,7 +135,8 @@ import { generateGeminiImage } from "@/lib/ai-image-provider";
 import { generateMinimaxFilmImage } from "@/lib/minimax-film-image";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
-import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
+import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo, getAiFilmVideoModelId } from "@/lib/ai-film-providers";
+import { getMinimaxApiKey } from "@/lib/minimax-credentials";
 import { extractJsonObjectText, getMinimaxM4Model, isMinimaxM4Configured, MINIMAX_M4_PROVIDER, ProceduralSceneBundleSchema, repairJsonStringEscapes } from "@/lib/minimax-m4";
 import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
 import { generateProceduralCodeDraft } from "@/lib/procedural-code-agent";
@@ -310,14 +311,18 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { shot: { include: { scene: { include: { episode: { include: { project: true } } } } } } } });
   const shot = job?.shot;
   if (!job || !shot) throw new Error("AI film shot generation job has no linked shot.");
-  const provider = isFalConfigured() ? "FAL" : (job.provider ?? "FAL");
+  let provider = (job.provider ?? "").trim().toUpperCase();
+  const minimaxApiKey = await getMinimaxApiKey();
+  if (!provider) provider = minimaxApiKey ? "MINIMAX" : isFalConfigured() ? "FAL" : "GEMINI";
+  if (provider === "MINIMAX" && !minimaxApiKey) provider = isFalConfigured() ? "FAL" : "MINIMAX";
+  else if (provider === "FAL" && !isFalConfigured() && minimaxApiKey) provider = "MINIMAX";
   if (provider !== job.provider) {
     await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { provider, modelId: aiFilmProviderModel(provider) } });
   }
   if (provider === "GEMINI" && geminiVideoProviderDisabled) throw new Error("Gemini video generation is disabled for this worker because its API key was rejected. Configure a valid key or use another video provider.");
   const request = z.object({ prompt: z.string().min(20).max(4000), durationSeconds: z.number().int().min(3).max(15), resolution: z.enum(["720p", "1080p", "4k"]), aspectRatio: z.enum(["16:9", "9:16"]).default("16:9") }).parse(job.request);
   const requestReferenceIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
-  const effectiveDurationSeconds = (provider === "FAL" || provider === "BYTEPLUS")
+  const effectiveDurationSeconds = (provider === "FAL" || provider === "BYTEPLUS" || provider === "MINIMAX")
     ? Math.max(5, Math.min(10, request.durationSeconds))
     : (provider === "LUMA" ? (request.durationSeconds <= 5 ? 5 : 10) : request.durationSeconds);
   const policy = await assertAiFilmJobPolicy({
@@ -350,6 +355,12 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
       await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "GENERATING" }, data: { status: "QUEUED" } });
       return;
     }
+    if (provider === "FAL" || provider === "MINIMAX") {
+      const message = `This shot has no keyframe image. Generate the shot keyframe first so ${provider} can preserve character identity and style continuity.`;
+      await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: "PROCESSING" }, data: { status: "FAILED", error: message, finishedAt: new Date() } });
+      await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
+      return;
+    }
   }
   await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "QUEUED" }, data: { status: "GENERATING" } });
   if (policy.estimatedCostUsd > 0) {
@@ -357,14 +368,39 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   }
   const providerRequest = { ...request, durationSeconds: effectiveDurationSeconds };
   await assertAiFilmJobProcessing(job.id);
-  if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "BYTEPLUS" || provider === "COMFYUI") {
+  if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "MINIMAX" || provider === "BYTEPLUS" || provider === "COMFYUI") {
     let referenceImageUrl: string | undefined;
     const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
     const keyframeRef = (shot as { keyframeAssetId?: string | null }).keyframeAssetId ? `aiimage:${(shot as { keyframeAssetId?: string | null }).keyframeAssetId}` : null;
     const firstRef = keyframeRef ?? refIds[0];
-    if (firstRef && provider === "FAL") {
+    if (firstRef && (provider === "FAL" || provider === "MINIMAX")) {
       try {
-        if (firstRef.startsWith("aiimage:")) {
+        if (provider === "MINIMAX") {
+          let bytes: Buffer | null = null;
+          let mimeType = "image/jpeg";
+          const conditioningPath = join(workspace, "conditioning-image");
+          if (firstRef.startsWith("aiimage:")) {
+            const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true, mimeType: true } });
+            if (img?.storageKey) {
+              await downloadR2ObjectToFile(img.storageKey, conditioningPath, 30_000_000);
+              bytes = await readFile(conditioningPath);
+              mimeType = img.mimeType || mimeType;
+            }
+          } else {
+            const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true, mimeType: true } });
+            if (asset?.originalKey) {
+              if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, conditioningPath, 30_000_000);
+              else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
+              else await downloadS3ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
+              bytes = await readFile(conditioningPath);
+              mimeType = asset.mimeType || mimeType;
+            }
+          }
+          if (!bytes?.length) throw new Error("Reference image could not be loaded.");
+          if (bytes.length > 24_000_000) throw new Error("Reference image is too large for MiniMax first-frame conditioning (max 24 MB).");
+          if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new Error(`Unsupported reference image type ${mimeType}.`);
+          referenceImageUrl = `data:${mimeType};base64,${bytes.toString("base64")}`;
+        } else if (firstRef.startsWith("aiimage:")) {
           const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true } });
           if (img?.storageKey) {
             const signed = await generateR2DownloadUrl(img.storageKey, 3600);
@@ -513,13 +549,8 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   }
 }
 
-function aiFilmProviderModel(provider: string) {
-  if (provider === "OPENROUTER") return process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash";
-  if (provider === "RUNWAY") return process.env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast";
-  if (provider === "LUMA") return process.env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2";
-  if (provider === "FAL") return process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video";
-  if (provider === "BYTEPLUS") return process.env.BYTEPLUS_VIDEO_MODEL_ID?.trim() || "seedance-1-0-pro";
-  return process.env.GEMINI_VIDEO_MODEL_ID?.trim() || "gemini-omni-1.2-flash";
+function aiFilmProviderModel(provider: string, hasImage = false) {
+  return getAiFilmVideoModelId(provider, { hasImage });
 }
 
 function providerAttemptsFromResult(value: unknown, currentProvider?: string | null) {
@@ -543,13 +574,13 @@ async function queueAiFilmSceneShots(sceneId: string) {
   const generationMode = resolveAiFilmVideoGenerationMode(scene.episode.project.videoGenerationMode);
   const minimaxConfigured = generationMode === "MINIMAX_M4" ? await isMinimaxM4Configured() : false;
   const generationPlan = getAiFilmShotGenerationPlan(generationMode, minimaxConfigured);
+  const minimaxApiKey = await getMinimaxApiKey();
+  const providerEnv: Record<string, string | undefined> = minimaxApiKey ? { ...process.env, MINIMAX_API_KEY: minimaxApiKey } : process.env;
   const budgetControls = resolveAiFilmBudgetControls({ project: scene.episode.project, episode: scene.episode });
-  const budgetJobs = generationMode === "MINIMAX_M4"
-    ? await prisma.aiFilmProductionJob.findMany({
-        where: { projectId: scene.episode.projectId },
-        select: { id: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
-      })
-    : [];
+  const budgetJobs = await prisma.aiFilmProductionJob.findMany({
+    where: { projectId: scene.episode.projectId },
+    select: { id: true, task: true, status: true, episodeId: true, provider: true, modelId: true, estimatedCostUsd: true, actualCostUsd: true },
+  });
   let queuedMinimaxCostUsd = 0;
   let queuedCount = 0;
   let blockedCount = 0;
@@ -578,7 +609,7 @@ async function queueAiFilmSceneShots(sceneId: string) {
       continue;
     }
     const platformBrain = generationMode === "AI_VIDEO"
-      ? decidePlatformBrain({ studio: "AI_FILM", task: "SHOT_VIDEO", prompt: shot.prompt })
+      ? decidePlatformBrain({ studio: "AI_FILM", task: "SHOT_VIDEO", prompt: shot.prompt, env: providerEnv })
       : null;
     const providerRoute = platformBrain?.providerRoute ?? null;
     if (generationMode === "AI_VIDEO") {
@@ -708,27 +739,23 @@ async function queueAiFilmSceneShots(sceneId: string) {
     const request = {
       prompt,
       durationSeconds: shot.durationSeconds,
-      resolution: "720p",
+      resolution: "1080p",
       aspectRatio: "16:9",
       referenceAssetIds,
       ...(providerRoute && platformBrain ? { providerRoute, platformBrain } : {}),
       ...(generationMode === "MINIMAX_M4" ? { width: 1280, height: 720, fps: 24 } : {}),
     };
-    const estimatedCostUsd = generationMode === "MINIMAX_M4"
-      ? estimateAiFilmShotCostUsd(MINIMAX_M4_PROVIDER, shot.durationSeconds)
-      : undefined;
-    const providerPolicyError = generationMode === "MINIMAX_M4"
-      ? aiFilmProviderPolicyError(budgetControls, MINIMAX_M4_PROVIDER)
-      : null;
-    const budget = generationMode === "MINIMAX_M4" && estimatedCostUsd !== undefined
-      ? evaluateAiFilmBudget({
-          project: scene.episode.project,
-          episode: scene.episode,
-          jobs: budgetJobs,
-          additionalEstimatedUsd: queuedMinimaxCostUsd + estimatedCostUsd,
-        })
-      : null;
-    const queueError = providerPolicyError ?? (budget && !budget.allowed ? budget.blockers[0] ?? "Insufficient AI film budget for this shot." : null);
+    const selectedProvider = generationPlan.provider ?? providerRoute?.provider;
+    if (!selectedProvider) throw new Error("No provider was selected for the shot generation job.");
+    const estimatedCostUsd = estimateAiFilmShotCostUsd(selectedProvider, shot.durationSeconds);
+    const providerPolicyError = aiFilmProviderPolicyError(budgetControls, selectedProvider);
+    const budget = evaluateAiFilmBudget({
+      project: scene.episode.project,
+      episode: scene.episode,
+      jobs: budgetJobs,
+      additionalEstimatedUsd: queuedMinimaxCostUsd + estimatedCostUsd,
+    });
+    const queueError = providerPolicyError ?? (!budget.allowed ? budget.blockers[0] ?? "Insufficient AI film budget for this shot." : null);
     if (queueError) {
       blockedCount += 1;
       blockedReasons.push(`Shot ${shot.shotNumber}: ${queueError}`);
@@ -744,10 +771,10 @@ async function queueAiFilmSceneShots(sceneId: string) {
             episodeId: scene.episodeId,
             shotId: shot.id,
             createdById: scene.episode.project.createdById,
-            task: "PROCEDURAL_SCENE",
+            task: generationPlan.task,
             status: "FAILED",
-            provider: MINIMAX_M4_PROVIDER,
-            modelId: getMinimaxM4Model(),
+            provider: selectedProvider,
+            modelId: generationPlan.provider ? getMinimaxM4Model() : aiFilmProviderModel(selectedProvider, Boolean(shot.keyframeAssetId)),
             error: queueError,
             finishedAt: new Date(),
             request: request as Prisma.InputJsonValue,
@@ -758,8 +785,6 @@ async function queueAiFilmSceneShots(sceneId: string) {
       });
       continue;
     }
-    const selectedProvider = generationPlan.provider ?? providerRoute?.provider;
-    if (!selectedProvider) throw new Error("No provider was selected for the shot generation job.");
     const queued = await prisma.$transaction(async (tx) => {
       const current = await tx.aiFilmShot.updateMany({ where: { id: shot.id, status: shot.status }, data: { status: "QUEUED", referenceAssetIds } });
       if (current.count !== 1) return false;
@@ -772,19 +797,17 @@ async function queueAiFilmSceneShots(sceneId: string) {
           task: generationPlan.task,
           status: "QUEUED",
           provider: selectedProvider,
-          modelId: generationPlan.provider ? getMinimaxM4Model() : aiFilmProviderModel(selectedProvider),
+          modelId: generationPlan.provider ? getMinimaxM4Model() : aiFilmProviderModel(selectedProvider, Boolean(shot.keyframeAssetId)),
           request: request as Prisma.InputJsonValue,
-          ...(generationMode === "MINIMAX_M4" ? {
-            maxAttempts: budgetControls.maxJobAttempts,
-            estimatedCostUsd,
-          } : {}),
+          maxAttempts: budgetControls.maxJobAttempts,
+          estimatedCostUsd,
         },
       });
       return true;
     });
     if (queued) {
       queuedCount += 1;
-      if (estimatedCostUsd !== undefined) queuedMinimaxCostUsd += estimatedCostUsd;
+      queuedMinimaxCostUsd += estimatedCostUsd;
     }
     if (shot.continuityOut) previousShotEndState = shot.continuityOut;
   }
@@ -2271,16 +2294,22 @@ async function processClaimedAiFilmProductionJob(jobId: string) {
     const providerAttempts = providerAttemptsFromResult(job?.result, job?.provider);
     const policyFailure = isAiFilmBudgetErrorMessage(message);
     let fallbackProvider: string | null = null;
-    if (job?.task === "SHOT_VIDEO" && job.shotId && !policyFailure && job.attempts < job.maxAttempts && isFalConfigured() && !providerAttempts.has("FAL")) {
-      const [project, episode] = await Promise.all([
-        prisma.aiFilmProject.findUnique({ where: { id: job.projectId }, select: { allowedVideoProviders: true, maxTakesPerShot: true, maxJobAttempts: true, budgetAlertPct: true } }),
-        job.episodeId
-          ? prisma.aiFilmEpisode.findUnique({ where: { id: job.episodeId }, select: { id: true, episodeNumber: true, budgetUsd: true, maxTakesPerShot: true, maxJobAttempts: true, allowedVideoProviders: true, budgetAlertPct: true } })
-          : Promise.resolve(null),
-      ]);
-      if (project) {
-        const controls = resolveAiFilmBudgetControls({ project, episode });
-        if (!aiFilmProviderPolicyError(controls, "FAL")) fallbackProvider = "FAL";
+    if (job?.task === "SHOT_VIDEO" && job.shotId && !policyFailure && job.attempts < job.maxAttempts) {
+      const minimaxFallbackKey = await getMinimaxApiKey();
+      const candidates: string[] = [];
+      if (job.provider !== "MINIMAX" && minimaxFallbackKey && !providerAttempts.has("MINIMAX")) candidates.push("MINIMAX");
+      if (job.provider !== "MINIMAX" && job.provider !== "FAL" && isFalConfigured() && !providerAttempts.has("FAL")) candidates.push("FAL");
+      if (candidates.length > 0) {
+        const [project, episode] = await Promise.all([
+          prisma.aiFilmProject.findUnique({ where: { id: job.projectId }, select: { allowedVideoProviders: true, maxTakesPerShot: true, maxJobAttempts: true, budgetAlertPct: true } }),
+          job.episodeId
+            ? prisma.aiFilmEpisode.findUnique({ where: { id: job.episodeId }, select: { id: true, episodeNumber: true, budgetUsd: true, maxTakesPerShot: true, maxJobAttempts: true, allowedVideoProviders: true, budgetAlertPct: true } })
+            : Promise.resolve(null),
+        ]);
+        if (project) {
+          const controls = resolveAiFilmBudgetControls({ project, episode });
+          fallbackProvider = candidates.find((candidate) => !aiFilmProviderPolicyError(controls, candidate)) ?? null;
+        }
       }
     }
     if (job?.shotId && fallbackProvider) {

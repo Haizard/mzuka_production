@@ -1,6 +1,6 @@
 import { buildAiFilmPresetPromptBlock } from "@/lib/ai-film-presets";
 
-export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA" | "FAL" | "COMFYUI" | "BYTEPLUS";
+export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA" | "FAL" | "MINIMAX" | "COMFYUI" | "BYTEPLUS";
 export type AiFilmProviderTask = "SHOT_VIDEO" | "MOTION_REFERENCE" | "LIP_SYNC" | "TRAILER" | "ASSEMBLY";
 
 type Env = Record<string, string | undefined>;
@@ -13,15 +13,16 @@ const providerKeys: Record<AiFilmProvider, string[]> = {
   KLING: ["KLING_API_KEY"],
   LUMA: ["LUMA_API_KEY", "LUMA_AGENTS_API_KEY"],
   FAL: ["FAL_KEY", "FAL_API_KEY"],
+  MINIMAX: ["MINIMAX_API_KEY"],
   COMFYUI: ["COMFYUI_BASE_URL", "COMFYUI_API_KEY"],
   BYTEPLUS: ["BYTEPLUS_API_KEY", "ARK_API_KEY"],
 };
 
 const taskOrder: Record<AiFilmProviderTask, AiFilmProvider[]> = {
-  SHOT_VIDEO: ["FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
-  MOTION_REFERENCE: ["FAL", "COMFYUI", "BYTEPLUS", "RUNWAY", "KLING", "LUMA", "GEMINI"],
-  LIP_SYNC: ["FAL", "RUNWAY", "VEO", "KLING", "GEMINI", "BYTEPLUS"],
-  TRAILER: ["FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  SHOT_VIDEO: ["MINIMAX", "FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  MOTION_REFERENCE: ["MINIMAX", "FAL", "COMFYUI", "BYTEPLUS", "RUNWAY", "KLING", "LUMA", "GEMINI"],
+  LIP_SYNC: ["MINIMAX", "FAL", "RUNWAY", "VEO", "KLING", "GEMINI", "BYTEPLUS"],
+  TRAILER: ["MINIMAX", "FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
   ASSEMBLY: ["GEMINI"],
 };
 
@@ -34,10 +35,10 @@ export function selectAiFilmProvider(task: AiFilmProviderTask, env: Env = proces
   const preferred = env.AI_FILM_PROVIDER?.trim().toUpperCase() as AiFilmProvider | undefined;
   const order = preferred && taskOrder[task].includes(preferred) ? [preferred, ...taskOrder[task].filter((provider) => provider !== preferred)] : taskOrder[task];
   const requestedProvider = order.find((candidate) => configured[candidate]) ?? null;
-  const provider = order.find((candidate) => configured[candidate] && ["OPENROUTER", "GEMINI", "RUNWAY", "LUMA", "FAL", "BYTEPLUS", "COMFYUI"].includes(candidate)) ?? null;
+  const provider = order.find((candidate) => configured[candidate] && ["OPENROUTER", "GEMINI", "RUNWAY", "LUMA", "FAL", "MINIMAX", "BYTEPLUS", "COMFYUI"].includes(candidate)) ?? null;
   return {
     configured,
-    provider: requestedProvider ?? provider,
+    provider: provider ?? requestedProvider,
     activeProvider: provider,
     requestedProvider,
     task,

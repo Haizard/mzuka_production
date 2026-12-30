@@ -1,14 +1,20 @@
 import { prisma } from "@/lib/db";
-import { buildAiFilmPresetPromptBlock } from "@/lib/ai-film-presets";
+import { buildAiFilmPresetPromptBlock, getAiFilmStylePreset } from "@/lib/ai-film-presets";
+import { resolveAiFilmEpisodeVariantState } from "@/lib/ai-film-quality";
+
+function styleInstruction(stylePreset?: string | null) {
+  return getAiFilmStylePreset(stylePreset).prompt;
+}
 
 export function buildAiFilmCharacterPortraitPrompt(input: {
   name: string;
   role?: string | null;
   visualDescription: string;
   continuityState?: unknown;
+  stylePreset?: string | null;
 }) {
   const visualContinuity = input.continuityState ? JSON.stringify(input.continuityState).slice(0, 1200) : "";
-  return `Create a photorealistic cinematic character reference portrait for a film. Character: ${input.name}. Role: ${input.role ?? "supporting character"}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the design grounded and distinctive"}. Use a clean neutral background, full face visible, head and shoulders framing, natural skin texture, professional film character casting reference, no text or logos. Keep the identity and costume details clear for later image-to-video reference.`;
+  return `Create a character reference portrait for a film in this exact visual style: ${styleInstruction(input.stylePreset)} Character: ${input.name}. Role: ${input.role ?? "supporting character"}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the design grounded and distinctive"}. Use a clean neutral background, full face visible, full body and head-and-shoulders framing readable, consistent materials and rendering matching the film style, professional film character casting reference, no text or logos. Keep the identity and costume details clear for later image-to-video reference.`;
 }
 
 export function buildAiFilmLocationReferencePrompt(input: {
@@ -16,9 +22,10 @@ export function buildAiFilmLocationReferencePrompt(input: {
   description: string;
   visualDescription: string;
   continuityState?: unknown;
+  stylePreset?: string | null;
 }) {
   const visualContinuity = input.continuityState ? JSON.stringify(input.continuityState).slice(0, 1200) : "";
-  return `Create a photorealistic cinematic environment reference image for a film location. Location: ${input.name}. Description: ${input.description}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the location grounded and distinctive"}. Wide establishing composition, clear geography and architecture, natural cinematic lighting, production design reference, no text, no logos, no people as the main subject. Keep layout, materials, era, and mood clear for later scene continuity.`;
+  return `Create an environment reference image for a film location in this exact visual style: ${styleInstruction(input.stylePreset)} Location: ${input.name}. Description: ${input.description}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the location grounded and distinctive"}. Wide establishing composition, clear geography and architecture, motivated cinematic lighting, production design reference, no text, no logos, no people as the main subject. Keep layout, materials, era, and mood clear for later scene continuity.`;
 }
 
 export function buildAiFilmPropReferencePrompt(input: {
@@ -26,9 +33,10 @@ export function buildAiFilmPropReferencePrompt(input: {
   description: string;
   visualDescription: string;
   continuityState?: unknown;
+  stylePreset?: string | null;
 }) {
   const visualContinuity = input.continuityState ? JSON.stringify(input.continuityState).slice(0, 1200) : "";
-  return `Create a photorealistic cinematic prop reference image for a film. Prop: ${input.name}. Description: ${input.description}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the prop design distinctive and grounded"}. Isolated product-style reference on a clean neutral background with clear materials, wear, scale cues, and distinguishing marks, studio lighting, no text, no logos, no people. Keep design, material, color, and condition clear for later scene continuity.`;
+  return `Create a prop reference image for a film in this exact visual style: ${styleInstruction(input.stylePreset)} Prop: ${input.name}. Description: ${input.description}. Visual design: ${input.visualDescription}. Continuity details: ${visualContinuity || "keep the prop design distinctive and grounded"}. Isolated product-style reference on a clean neutral background with clear materials, wear, scale cues, and distinguishing marks, studio lighting, no text, no logos, no people. Keep design, material, color, and condition clear for later scene continuity.`;
 }
 
 export function normalizeAiFilmReferenceIds(value: unknown): string[] {
@@ -78,11 +86,14 @@ export async function queueMissingAiFilmCharacterReferenceJobs(input: {
   createdById: string;
   modelId?: string | null;
 }) {
-  const characters = await prisma.aiFilmCharacter.findMany({
-    where: { projectId: input.projectId },
-    select: { id: true, name: true, role: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
-    orderBy: { name: "asc" },
-  });
+  const [characters, project] = await Promise.all([
+    prisma.aiFilmCharacter.findMany({
+      where: { projectId: input.projectId },
+      select: { id: true, name: true, role: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.aiFilmProject.findUnique({ where: { id: input.projectId }, select: { stylePreset: true } }),
+  ]);
 
   const missing = characters.filter((character) => !hasAiFilmReference(character.referenceAssetIds, (character as { lockedReferenceAssetId?: string | null }).lockedReferenceAssetId));
   if (missing.length === 0) return { queued: 0, missing: 0, characterIds: [] as string[] };
@@ -102,7 +113,7 @@ export async function queueMissingAiFilmCharacterReferenceJobs(input: {
     await prisma.aiImageJob.create({
       data: {
         createdById: input.createdById,
-        prompt: buildAiFilmCharacterPortraitPrompt(character),
+        prompt: buildAiFilmCharacterPortraitPrompt({ ...character, stylePreset: project?.stylePreset ?? null }),
         modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
         filmProjectId: input.projectId,
         characterId: character.id,
@@ -118,11 +129,14 @@ export async function queueMissingAiFilmLocationReferenceJobs(input: {
   createdById: string;
   modelId?: string | null;
 }) {
-  const locations = await prisma.aiFilmLocation.findMany({
-    where: { projectId: input.projectId },
-    select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
-    orderBy: { name: "asc" },
-  });
+  const [locations, project] = await Promise.all([
+    prisma.aiFilmLocation.findMany({
+      where: { projectId: input.projectId },
+      select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.aiFilmProject.findUnique({ where: { id: input.projectId }, select: { stylePreset: true } }),
+  ]);
 
   const missing = locations.filter((location) => !hasAiFilmReference(location.referenceAssetIds, (location as { lockedReferenceAssetId?: string | null }).lockedReferenceAssetId));
   if (missing.length === 0) return { queued: 0, missing: 0, locationIds: [] as string[] };
@@ -142,7 +156,7 @@ export async function queueMissingAiFilmLocationReferenceJobs(input: {
     await prisma.aiImageJob.create({
       data: {
         createdById: input.createdById,
-        prompt: buildAiFilmLocationReferencePrompt(location),
+        prompt: buildAiFilmLocationReferencePrompt({ ...location, stylePreset: project?.stylePreset ?? null }),
         modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
         filmProjectId: input.projectId,
         locationId: location.id,
@@ -158,11 +172,14 @@ export async function queueMissingAiFilmPropReferenceJobs(input: {
   createdById: string;
   modelId?: string | null;
 }) {
-  const props = await prisma.aiFilmProp.findMany({
-    where: { projectId: input.projectId },
-    select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
-    orderBy: { name: "asc" },
-  });
+  const [props, project] = await Promise.all([
+    prisma.aiFilmProp.findMany({
+      where: { projectId: input.projectId },
+      select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, referenceAssetIds: true, lockedReferenceAssetId: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.aiFilmProject.findUnique({ where: { id: input.projectId }, select: { stylePreset: true } }),
+  ]);
 
   const missing = props.filter((prop) => !hasAiFilmReference(prop.referenceAssetIds, (prop as { lockedReferenceAssetId?: string | null }).lockedReferenceAssetId));
   if (missing.length === 0) return { queued: 0, missing: 0, propIds: [] as string[] };
@@ -182,7 +199,7 @@ export async function queueMissingAiFilmPropReferenceJobs(input: {
     await prisma.aiImageJob.create({
       data: {
         createdById: input.createdById,
-        prompt: buildAiFilmPropReferencePrompt(prop),
+        prompt: buildAiFilmPropReferencePrompt({ ...prop, stylePreset: project?.stylePreset ?? null }),
         modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
         filmProjectId: input.projectId,
         propId: prop.id,
@@ -198,17 +215,25 @@ export function buildAiFilmShotKeyframePrompt(input: {
   cameraDirection?: string | null;
   action?: string | null;
   locationName?: string | null;
+  locationDescription?: string | null;
   characterNames: string[];
+  characterDescriptions?: string[];
   propNames?: string[];
+  propDescriptions?: string[];
   styleBlock?: string | null;
 }) {
   const names = input.characterNames.length ? `Characters in frame: ${input.characterNames.join(", ")}.` : "No specific character close-up unless implied.";
+  const characterDetails = input.characterDescriptions?.length
+    ? `Character identity lock: ${input.characterDescriptions.join(" | ")}.`
+    : "";
   const location = input.locationName ? `Location: ${input.locationName}.` : "";
+  const locationDetails = input.locationDescription ? `Environment lock: ${input.locationDescription}.` : "";
   const props = input.propNames?.length ? `Key props visible: ${input.propNames.join(", ")}.` : "";
+  const propDetails = input.propDescriptions?.length ? `Prop design lock: ${input.propDescriptions.join(" | ")}.` : "";
   const camera = input.cameraDirection ? `Camera/composition: ${input.cameraDirection}.` : "";
   const action = input.action ? `Action moment: ${input.action}.` : "";
   const style = input.styleBlock ? `${input.styleBlock}.` : "";
-  return `Create a cinematic film still keyframe for this shot. ${names} ${location} ${props} ${camera} ${action} Shot description: ${input.shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent. No text, no logos, no watermark.`.slice(0, 3500);
+  return `Create a cinematic film still keyframe for this shot (16:9 widescreen). ${names} ${characterDetails} ${location} ${locationDetails} ${props} ${propDetails} ${camera} ${action} Shot description: ${input.shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent with the references. No text, no logos, no watermark.`.replace(/\s+/g, " ").trim().slice(0, 3800);
 }
 
 export async function queueMissingAiFilmShotKeyframeJobs(input: {
@@ -217,11 +242,14 @@ export async function queueMissingAiFilmShotKeyframeJobs(input: {
   sceneId: string;
   modelId?: string | null;
 }) {
-  const shots = await prisma.aiFilmShot.findMany({
-    where: { sceneId: input.sceneId },
-    select: { id: true, prompt: true, cameraDirection: true, action: true, characterIds: true, propIds: true, continuityIn: true, keyframeAssetId: true },
-    orderBy: { shotNumber: "asc" },
-  });
+  const [shots, scene] = await Promise.all([
+    prisma.aiFilmShot.findMany({
+      where: { sceneId: input.sceneId },
+      select: { id: true, prompt: true, cameraDirection: true, action: true, characterIds: true, propIds: true, continuityIn: true, keyframeAssetId: true },
+      orderBy: { shotNumber: "asc" },
+    }),
+    prisma.aiFilmScene.findUnique({ where: { id: input.sceneId }, select: { episode: { select: { episodeNumber: true } } } }),
+  ]);
   const missing = shots.filter((shot) => !shot.keyframeAssetId);
   if (missing.length === 0) return { queued: 0, missing: 0 };
 
@@ -231,22 +259,49 @@ export async function queueMissingAiFilmShotKeyframeJobs(input: {
   });
   const alreadyQueued = new Set(existing.map((job) => job.shotId).filter((id): id is string => Boolean(id)));
 
-  const [characters, props, project] = await Promise.all([
-    prisma.aiFilmCharacter.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true } }),
-    prisma.aiFilmProp.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true } }),
+  const [characters, locations, props, project] = await Promise.all([
+    prisma.aiFilmCharacter.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true, role: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } }),
+    prisma.aiFilmLocation.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true, description: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } }),
+    prisma.aiFilmProp.findMany({ where: { projectId: input.projectId }, select: { id: true, name: true, visualDescription: true, continuityState: true, episodeVariants: true, referenceAssetIds: true, lockedReferenceAssetId: true } }),
     prisma.aiFilmProject.findUnique({ where: { id: input.projectId }, select: { stylePreset: true, cameraGrammarPreset: true } }),
   ]);
-  const nameById = new Map(characters.map((c) => [c.id, c.name]));
-  const propNameById = new Map(props.map((p) => [p.id, p.name]));
+  const characterById = new Map(characters.map((character) => [character.id, character]));
+  const propById = new Map(props.map((prop) => [prop.id, prop]));
   const styleBlock = project ? buildAiFilmPresetPromptBlock({ stylePreset: project.stylePreset, cameraGrammarPreset: project.cameraGrammarPreset }) : null;
+  const episodeNumber = scene?.episode.episodeNumber ?? 1;
 
   let queued = 0;
   for (const shot of missing) {
     if (alreadyQueued.has(shot.id)) continue;
     const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
     const propIds = Array.isArray(shot.propIds) ? shot.propIds.filter((id): id is string => typeof id === "string") : [];
+    const shotCharacters = characterIds.map((id) => characterById.get(id)).filter((character): character is NonNullable<typeof character> => Boolean(character));
+    const shotProps = propIds.map((id) => propById.get(id)).filter((prop): prop is NonNullable<typeof prop> => Boolean(prop));
     const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
     const locationName = typeof continuityIn?.locationName === "string" ? continuityIn.locationName : null;
+    const location = locationName ? locations.find((item) => item.name.toLowerCase() === locationName.toLowerCase()) ?? null : null;
+    const resolvedLocation = location ? resolveAiFilmEpisodeVariantState(location.continuityState, location.episodeVariants, episodeNumber) : null;
+    const locationDescription = location
+      ? [location.visualDescription || location.description, resolvedLocation?.state ? `continuity ${JSON.stringify(resolvedLocation.state).slice(0, 300)}` : null, resolvedLocation?.variant ? `episode variant ${JSON.stringify(resolvedLocation.variant).slice(0, 220)}` : null].filter(Boolean).join("; ")
+      : null;
+
+    const referenceCandidates = [
+      ...shotCharacters.flatMap((character) => preferredAiFilmReferenceIds(character.referenceAssetIds, character.lockedReferenceAssetId)),
+      ...preferredAiFilmReferenceIds(location?.referenceAssetIds, location?.lockedReferenceAssetId),
+      ...shotProps.flatMap((prop) => preferredAiFilmReferenceIds(prop.referenceAssetIds, prop.lockedReferenceAssetId)),
+    ];
+    let sourceAiImageAssetId: string | null = null;
+    let sourceMediaAssetId: string | null = null;
+    for (const reference of referenceCandidates) {
+      if (reference.startsWith("aiimage:")) {
+        const asset = await prisma.aiImageAsset.findFirst({ where: { id: reference.slice(8), createdById: input.createdById }, select: { id: true } });
+        if (asset) { sourceAiImageAssetId = asset.id; break; }
+      } else {
+        const asset = await prisma.mediaAsset.findFirst({ where: { id: reference, kind: "PHOTO", uploadedByStaffId: input.createdById, mimeType: { in: ["image/jpeg", "image/png", "image/webp"] } }, select: { id: true } });
+        if (asset) { sourceMediaAssetId = asset.id; break; }
+      }
+    }
+
     await prisma.aiImageJob.create({
       data: {
         createdById: input.createdById,
@@ -255,13 +310,23 @@ export async function queueMissingAiFilmShotKeyframeJobs(input: {
           cameraDirection: shot.cameraDirection,
           action: shot.action,
           locationName,
-          characterNames: characterIds.map((id) => nameById.get(id)).filter((name): name is string => Boolean(name)),
-          propNames: propIds.map((id) => propNameById.get(id)).filter((name): name is string => Boolean(name)),
+          locationDescription,
+          characterNames: shotCharacters.map((character) => character.name),
+          characterDescriptions: shotCharacters.map((character) => {
+            const resolved = resolveAiFilmEpisodeVariantState(character.continuityState, character.episodeVariants, episodeNumber);
+            return `${character.name} (${character.role ?? "character"}): ${character.visualDescription}${resolved.state ? `; ${JSON.stringify(resolved.state).slice(0, 260)}` : ""}${resolved.variant ? `; variant ${JSON.stringify(resolved.variant).slice(0, 180)}` : ""}`;
+          }),
+          propNames: shotProps.map((prop) => prop.name),
+          propDescriptions: shotProps.map((prop) => {
+            const resolved = resolveAiFilmEpisodeVariantState(prop.continuityState, prop.episodeVariants, episodeNumber);
+            return `${prop.name}: ${prop.visualDescription}${resolved.state ? `; ${JSON.stringify(resolved.state).slice(0, 180)}` : ""}`;
+          }),
           styleBlock,
         }),
         modelId: input.modelId?.trim() || process.env.GEMINI_IMAGE_MODEL_ID?.trim() || "gemini-nano-banana-3",
         filmProjectId: input.projectId,
         shotId: shot.id,
+        ...(sourceAiImageAssetId ? { sourceAiImageAssetId } : sourceMediaAssetId ? { sourceMediaAssetId } : {}),
       },
     });
     queued += 1;

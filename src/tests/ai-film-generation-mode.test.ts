@@ -2,8 +2,19 @@ import { describe, expect, it } from "vitest";
 import { getAiFilmShotGenerationPlan, resolveAiFilmVideoGenerationMode } from "@/lib/ai-film-generation-mode";
 
 describe("AI Film shot generation mode", () => {
-  it("defaults missing project settings to MiniMax M4 code video", () => {
+  it("defaults missing project settings to cinematic AI video", () => {
     const mode = resolveAiFilmVideoGenerationMode(undefined);
+
+    expect(mode).toBe("AI_VIDEO");
+    expect(getAiFilmShotGenerationPlan(mode, false)).toEqual({
+      task: "SHOT_VIDEO",
+      provider: null,
+      error: null,
+    });
+  });
+
+  it("keeps MiniMax M4 procedural preview as an explicit opt-in only", () => {
+    const mode = resolveAiFilmVideoGenerationMode("MINIMAX_M4");
 
     expect(mode).toBe("MINIMAX_M4");
     expect(getAiFilmShotGenerationPlan(mode, true)).toEqual({

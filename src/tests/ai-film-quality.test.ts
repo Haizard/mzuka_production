@@ -14,6 +14,16 @@ describe("AI film quality gates", () => {
     expect(result.adapterReady).toBe(true);
   });
 
+  it("prefers the direct MiniMax video adapter ahead of FAL for cinematic shots", () => {
+    const result = selectAiFilmProvider("SHOT_VIDEO", { MINIMAX_API_KEY: "configured", FAL_KEY: "configured" });
+    expect(result.provider).toBe("MINIMAX");
+    expect(result.activeProvider).toBe("MINIMAX");
+    expect(result.adapterReady).toBe(true);
+
+    const fallback = selectAiFilmProvider("SHOT_VIDEO", { FAL_KEY: "configured" });
+    expect(fallback.provider).toBe("FAL");
+  });
+
   it("blocks missing continuity references and out-of-range shots", () => {
     const result = validateAiFilmContinuity({ characters: [{ id: "c1", name: "A", referenceAssetIds: [], continuityState: null }], locations: [], scenes: [{ sceneNumber: 1, heading: "INT", continuityIn: null, continuityOut: null, continuityGraph: null, shots: [{ id: "s1", shotNumber: 1, characterIds: ["c1"], continuityIn: null, continuityOut: null, durationSeconds: 20, status: "PLANNED" }] }], voiceRecords: [] });
     expect(result.pass).toBe(false);

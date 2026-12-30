@@ -1,4 +1,5 @@
 export const AI_FILM_VIDEO_PROVIDER_OPTIONS = [
+  "MINIMAX",
   "FAL",
   "OPENROUTER",
   "GEMINI",
@@ -123,6 +124,7 @@ export function resolveAiFilmBudgetControls(input: {
 }
 
 const PROVIDER_COST_PER_SECOND_USD: Record<string, number> = {
+  MINIMAX: 0.13,
   FAL: 0.09,
   OPENROUTER: 0.06,
   GEMINI: 0.08,

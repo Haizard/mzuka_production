@@ -91,7 +91,7 @@ export default function AiFilmStudioClient() {
   const [form, setForm] = useState(initialForm);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const [generationResolution, setGenerationResolution] = useState<"720p" | "1080p" | "4k">("720p");
+  const [generationResolution, setGenerationResolution] = useState<"720p" | "1080p" | "4k">("1080p");
   const [assemblyResolution, setAssemblyResolution] = useState<"720p" | "1080p" | "4k">("1080p");
   const [uploadingSoundtrack, setUploadingSoundtrack] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -407,7 +407,7 @@ export default function AiFilmStudioClient() {
                     const completedSegments = renderTasks.filter((task) => task.status === "COMPLETED").length;
                     return <li key={shot.id} className="space-y-2 text-xs text-zinc-400">
                     <div className="flex flex-wrap items-start justify-between gap-2"><p><span className="mr-2 text-zinc-600">{shot.shotNumber} ? {shot.durationSeconds}s ? {shot.status.toLowerCase()}</span>{shot.prompt}</p>
-                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <div className="flex shrink-0 flex-wrap gap-1.5"><button type="button" disabled={busy !== null} onClick={() => void run(`procedural:${shot.id}`, () => queueAiFilmProceduralSceneAction({ shotId: shot.id, resolution: generationResolution }), `Shot ${shot.shotNumber} procedural scene planning queued with MiniMax M4.`)} className="rounded border border-violet-800 px-2 py-1 text-[10px] text-violet-200 disabled:opacity-40">Build with MiniMax M4</button><button type="button" disabled={busy !== null} onClick={() => void run(`procedural-pilot:${shot.id}`, () => queueAiFilmProceduralPilotAction({ shotId: shot.id, resolution: generationResolution === "4k" ? "1080p" : generationResolution, durationSeconds: 5 }), `Shot ${shot.shotNumber} deterministic Three.js preview queued.`)} className="rounded border border-emerald-800 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Render sample preview</button></div>}
+                      {(shot.status === "PLANNED" || shot.status === "FAILED") && <div className="flex shrink-0 flex-wrap gap-1.5">{selectedProject?.videoGenerationMode !== "MINIMAX_M4" ? <button type="button" disabled={busy !== null} onClick={() => void run(`generate-shot:${shot.id}`, () => queueAiFilmShotGenerationAction({ shotId: shot.id, resolution: generationResolution }), `Shot ${shot.shotNumber} cinematic AI video queued (${generationResolution}).`)} className="rounded border border-sky-700 px-2 py-1 text-[10px] text-sky-200 disabled:opacity-40">Generate cinematic shot ({generationResolution})</button> : <><button type="button" disabled={busy !== null} onClick={() => void run(`procedural:${shot.id}`, () => queueAiFilmProceduralSceneAction({ shotId: shot.id, resolution: generationResolution }), `Shot ${shot.shotNumber} procedural scene planning queued with MiniMax M4.`)} className="rounded border border-violet-800 px-2 py-1 text-[10px] text-violet-200 disabled:opacity-40">Build with MiniMax M4 (preview)</button><button type="button" disabled={busy !== null} onClick={() => void run(`procedural-pilot:${shot.id}`, () => queueAiFilmProceduralPilotAction({ shotId: shot.id, resolution: generationResolution === "4k" ? "1080p" : generationResolution, durationSeconds: 5 }), `Shot ${shot.shotNumber} deterministic Three.js preview queued.`)} className="rounded border border-emerald-800 px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-40">Render sample preview</button></>}</div>}
                     </div>
                     <div className="flex flex-wrap items-start gap-3">
                       <div className="w-40 shrink-0 space-y-1">
@@ -1114,17 +1114,17 @@ function FilmStudioWorkspace({ projects, selectedProject, referencePhotos, form,
                     `video-mode:${selectedProject.id}`,
                     () => setAiFilmVideoGenerationModeAction({ projectId: selectedProject.id, mode }),
                     mode === "MINIMAX_M4"
-                      ? "MiniMax M4 code-video is now the default for new shots."
-                      : "Standard AI video is now the default for new shots.",
+                      ? "MiniMax M4 rough procedural previews are now selected for new shots."
+                      : "Cinematic AI video (MiniMax H3 / configured film provider) is now the default for new shots.",
                   );
                 }}
                 className="mt-1 w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white disabled:opacity-50"
               >
-                <option value="MINIMAX_M4">MiniMax M4 · procedural/code video (default)</option>
-                <option value="AI_VIDEO">Standard AI video · configured video provider</option>
+                <option value="AI_VIDEO">Cinematic AI video — MiniMax H3 / configured film provider (default)</option>
+                <option value="MINIMAX_M4">MiniMax M4 — rough procedural Three.js preview only (opt-in)</option>
               </select>
               <span className="mt-1 block text-[11px] text-zinc-500">
-                Applies to future shot jobs. Running or queued video jobs must finish before you can switch modes.
+                Cinematic mode uses your MiniMax API key for MiniMax-H3 video (or the configured fallback provider). Procedural preview is not final film quality. Applies to future shot jobs; running jobs must finish before switching.
               </span>
             </label>
           </div>

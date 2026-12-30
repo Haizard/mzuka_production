@@ -1170,7 +1170,7 @@ model AiFilmProject {
   sourceStory                String?               @db.Text
   sourceScript               String?               @db.Text
   sourceMaterialMode         String                @default("IDEA")
-  videoGenerationMode        String                @default("MINIMAX_M4")
+  videoGenerationMode        String                @default("AI_VIDEO")
   targetRuntimeMinutes       Int                   @default(120)
   episodeTargetMinutes       Int                   @default(10)
   stylePreset                String                @default("cinematic")
