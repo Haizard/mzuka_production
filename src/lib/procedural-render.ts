@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -354,6 +355,51 @@ export async function probeProceduralBrowser() {
     return { executablePath, webgl, browserVersion: browser.version() };
   } finally {
     await browser?.close().catch(() => undefined);
+  }
+}
+
+export async function smokeTestProceduralScene(input: {
+  sceneSource: string;
+  manifest: ProceduralPilotManifest;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const executablePath = findChromiumExecutable();
+  if (!executablePath) return { ok: false, error: "Chromium is unavailable. Set CHROMIUM_PATH on the worker." };
+  const workspace = await mkdtemp(join(tmpdir(), "mzuka-scene-smoke-"));
+  const randomPort = 20000 + (await randomBytes(2).readUInt16BE(0) % 20000);
+  let server: Server | null = null;
+  let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
+  try {
+    await writeFile(join(workspace, "scene.js"), input.sceneSource);
+    await writeFile(join(workspace, "manifest.json"), JSON.stringify(input.manifest, null, 2));
+    server = await servePilotHarness(workspace, randomPort);
+    browser = await chromium.launch({ executablePath, headless: true, args: CHROMIUM_LAUNCH_ARGS });
+    context = await browser.newContext({
+      viewport: { width: input.manifest.resolution.width, height: input.manifest.resolution.height },
+      deviceScaleFactor: 1,
+      serviceWorkers: "block",
+    });
+    const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text().slice(0, 500)); });
+    page.on("pageerror", (error) => pageErrors.push(error.message.slice(0, 500)));
+    await page.goto(`http://127.0.0.1:${randomPort}/`, { waitUntil: "networkidle", timeout: 30_000 });
+    await page.waitForFunction(
+      () => Boolean((window as unknown as { __mzukaScene?: unknown }).__mzukaScene),
+      undefined,
+      { timeout: SCENE_READY_TIMEOUT_MS }
+    );
+    await evaluateProceduralFrame(page, 0);
+    await evaluateProceduralFrame(page, Math.max(0, input.manifest.durationFrames - 1));
+    if (pageErrors.length > 0) return { ok: false, error: pageErrors.join(" | ") };
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000) };
+  } finally {
+    await context?.close().catch(() => undefined);
+    await browser?.close().catch(() => undefined);
+    if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
+    await rm(workspace, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

@@ -148,6 +148,7 @@ import {
   orderCompletedProceduralSegments,
   ProceduralPilotManifestSchema,
   renderProceduralFrameRange,
+  smokeTestProceduralScene,
   validateProceduralSceneSource,
 } from "@/lib/procedural-render";
 import { isFalConfigured } from "@/lib/fal-ai";
@@ -1696,6 +1697,22 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       const sourceValidation = await validateProceduralSceneSource(candidateSource);
       if (!sourceValidation.valid) {
         throw new Error(`Scene source: ${sourceValidation.errors.join(" ")}`);
+      }
+      const candidateManifest = ProceduralPilotManifestSchema.parse({
+        schemaVersion: "1",
+        runtimeVersion: "1",
+        sceneId: `ai-film-shot-${job.shot.id}`,
+        title: candidateBundle.name,
+        fps: candidateBundle.fps,
+        durationFrames: Math.round(candidateBundle.durationSeconds * candidateBundle.fps),
+        resolution: { width: candidateBundle.width, height: candidateBundle.height },
+        entry: "scene.js",
+        deterministicSeed: candidateBundle.manifest.deterministicSeed,
+        assets: [],
+      });
+      const runtimeCheck = await smokeTestProceduralScene({ sceneSource: candidateSource, manifest: candidateManifest });
+      if (!runtimeCheck.ok) {
+        throw new Error(`Scene runtime: ${runtimeCheck.error}`);
       }
       bundle = candidateBundle;
       sceneSource = candidateSource;
