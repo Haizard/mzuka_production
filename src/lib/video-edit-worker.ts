@@ -1634,10 +1634,11 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
       "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
       "Create objects only with THREE classes, plain object/array literals, or standard typed arrays. Do not use new Date or other global constructors.",
-      "Inside scene.js use only the function arguments (THREE, canvas, width, height, fps, seed) and variables you declare in that file. Declare values like durationSeconds yourself before you use them.",
+      "Inside scene.js declare every value you use. Each renderFrame call receives only the frame number; it does not receive durationSeconds or other values, so declare them yourself using the function arguments and literal numbers.",
+      "Do not reference variables that you did not declare in scene.js unless they are supplied as function arguments.",
       "Escape every backslash correctly inside JSON strings (write \\\\ for a literal backslash). Avoid regular expressions.",
       "assets must be an empty array.",
-      "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.", 
+      "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.",
       "Example shape: {\"name\":\"Scene\",\"durationSeconds\":5,\"fps\":24,\"width\":1280,\"height\":720,\"entrypoint\":\"scene.js\",\"files\":{\"scene.js\":\"...source...\"},\"assets\":[],\"manifest\":{\"renderer\":\"three\",\"quality\":\"preview\",\"deterministicSeed\":1}}.",
     ].join("\n");
   const generationPrompt = [
