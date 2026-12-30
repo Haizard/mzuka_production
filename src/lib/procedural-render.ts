@@ -111,6 +111,39 @@ export async function validateProceduralSceneSource(source: string) {
     errors.push("Scene source must export only createProceduralScene({ THREE, canvas, width, height, fps, seed }).");
   }
 
+  try {
+    const options: import("typescript").CompilerOptions = {
+      allowJs: true,
+      checkJs: true,
+      noEmit: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      lib: ["lib.es2022.d.ts"],
+      types: [],
+      skipLibCheck: true,
+    };
+    const host = ts.createCompilerHost(options);
+    const baseGetSourceFile = host.getSourceFile.bind(host);
+    const baseFileExists = host.fileExists.bind(host);
+    const baseReadFile = host.readFile.bind(host);
+    host.getSourceFile = (fileName, languageVersion) => (
+      fileName === "scene.js"
+        ? ts.createSourceFile(fileName, source, languageVersion, true, ts.ScriptKind.JS)
+        : baseGetSourceFile(fileName, languageVersion)
+    );
+    host.fileExists = (fileName) => fileName === "scene.js" || baseFileExists(fileName);
+    host.readFile = (fileName) => (fileName === "scene.js" ? source : baseReadFile(fileName));
+    const program = ts.createProgram(["scene.js"], options, host);
+    for (const diagnostic of program.getSemanticDiagnostics()) {
+      if (diagnostic.category !== ts.DiagnosticCategory.Error) continue;
+      if (diagnostic.code !== 2304 && diagnostic.code !== 2552) continue;
+      const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
+      errors.push(`Scene source references an undefined name: ${message}`);
+    }
+  } catch {
+    // Semantic checking is best effort; other checks still run.
+  }
+
   const visit = (node: import("typescript").Node) => {
     if (
       ts.isImportDeclaration(node)
@@ -397,8 +430,11 @@ export async function smokeTestProceduralScene(input: {
       undefined,
       { timeout: SCENE_READY_TIMEOUT_MS }
     );
-    await evaluateProceduralFrame(page, 0);
-    await evaluateProceduralFrame(page, Math.max(0, input.manifest.durationFrames - 1));
+    const lastFrame = Math.max(0, input.manifest.durationFrames - 1);
+    const sampleFrames = [...new Set([0, Math.floor(lastFrame / 4), Math.floor(lastFrame / 2), Math.floor((lastFrame * 3) / 4), lastFrame])];
+    for (const frame of sampleFrames) {
+      await evaluateProceduralFrame(page, frame);
+    }
     if (pageErrors.length > 0) return { ok: false, error: pageErrors.join(" | ") };
     return { ok: true };
   } catch (error) {
