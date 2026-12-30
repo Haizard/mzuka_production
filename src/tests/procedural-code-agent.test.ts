@@ -22,14 +22,14 @@ describe("procedural code agent", () => {
     const result = await generateProceduralCodeDraft({
       system: "Return a scene bundle.",
       prompt: "Create a short scene.",
-      maxTokens: 8192,
+      maxTokens: 32_768,
     });
 
     expect(result.text).toBe('{"name":"scene"}');
     expect(generateMinimaxM4Text).toHaveBeenCalledWith({
       system: "Return a scene bundle.",
       prompt: "Create a short scene.",
-      maxTokens: 8192,
+      maxTokens: 32_768,
       effort: "low",
       model: "MiniMax-M4",
     });

@@ -1658,7 +1658,7 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
           ? [`The previous bundle failed validation. Repair this specific issue and return a complete corrected JSON bundle: ${repairFeedback}`]
           : []),
       ].join("\n\n"),
-      maxTokens: 8192,
+      maxTokens: 32_768,
     });
     generationResponses.push(response);
 
