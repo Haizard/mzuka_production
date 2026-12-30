@@ -251,10 +251,11 @@ export function findChromiumExecutable() {
 
 async function servePilotHarness(workspace: string, port: number): Promise<Server> {
   const threePackageEntry = require.resolve("three");
-  const threeModulePath = join(dirname(threePackageEntry), "three.module.js");
+  const threeBuildDir = dirname(threePackageEntry);
   const nonce = randomBytes(18).toString("base64");
   const contentSecurityPolicy = `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; media-src 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy}"><style>html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden;background:#090a12}canvas{display:block}</style></head><body><canvas id="scene"></canvas><script type="module" nonce="${nonce}">
+  const metaContentSecurityPolicy = contentSecurityPolicy.replace(/;?\s*frame-ancestors 'none'/i, "");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${metaContentSecurityPolicy}"><style>html,body,canvas{margin:0;width:100%;height:100%;overflow:hidden;background:#090a12}canvas{display:block}</style></head><body><canvas id="scene"></canvas><script type="module" nonce="${nonce}">
 import * as THREE from "/three.module.js";
 const canvas=document.getElementById("scene");
 const module=await import("/scene.js");
@@ -281,8 +282,14 @@ window.__mzukaScene={renderFrame:(frame)=>scene.renderFrame(frame),dispose:()=>s
         response.end(html);
         return;
       }
-      if (url.pathname === "/three.module.js") {
-        const body = await readFile(threeModulePath);
+      if (/^\/[A-Za-z0-9._-]+\.js$/.test(url.pathname)) {
+        const modulePath = join(threeBuildDir, url.pathname.slice(1));
+        if (dirname(modulePath) !== threeBuildDir) {
+          response.writeHead(404);
+          response.end("Not found");
+          return;
+        }
+        const body = await readFile(modulePath);
         response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         response.end(body);
         return;
