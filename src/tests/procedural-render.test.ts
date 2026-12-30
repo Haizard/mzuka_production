@@ -90,4 +90,18 @@ describe("procedural browser render foundation", () => {
       "export function createProceduralScene({THREE}) { return {}; } export const extra = 1;"
     )).valid).toBe(false);
   });
+
+  it("rejects undeclared durationSeconds and accepts it when supplied by the runtime", async () => {
+    const undeclared = `export function createProceduralScene({THREE,canvas,width,height,fps,seed}) {
+      return { renderFrame(frame) { return frame / Math.max(1, durationSeconds * fps); } };
+    }`;
+    const undeclaredResult = await validateProceduralSceneSource(undeclared);
+    expect(undeclaredResult.valid).toBe(false);
+    expect(undeclaredResult.errors.join(" ")).toMatch(/durationSeconds/);
+
+    const declared = `export function createProceduralScene({THREE,canvas,width,height,fps,seed,durationSeconds}) {
+      return { renderFrame(frame) { return frame / Math.max(1, durationSeconds * fps); } };
+    }`;
+    expect(await validateProceduralSceneSource(declared)).toEqual({ valid: true, errors: [] });
+  });
 });

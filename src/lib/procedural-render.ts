@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
-import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
+import { ffmpegExecutable, normalizeExecutablePath } from "@/lib/ffmpeg-runtime";
 import { spawn } from "node:child_process";
 
 export {
@@ -108,7 +108,7 @@ export async function validateProceduralSceneSource(source: string) {
     || entry.parameters.length !== 1
     || !ts.isObjectBindingPattern(entry.parameters[0]!.name)
   ) {
-    errors.push("Scene source must export only createProceduralScene({ THREE, canvas, width, height, fps, seed }).");
+    errors.push("Scene source must export only createProceduralScene({ THREE, canvas, width, height, fps, seed, durationSeconds }).");
   }
 
   try {
@@ -221,7 +221,8 @@ export type ProceduralPilotManifest = z.infer<typeof ProceduralPilotManifestSche
 
 export function buildProceduralPilotSceneSource() {
   return [
-    "export function createProceduralScene({ THREE, canvas, width, height, fps, seed }) {",
+    "export function createProceduralScene({ THREE, canvas, width, height, fps, seed, durationSeconds }) {",
+    "  const renderDurationSeconds = durationSeconds > 0 ? durationSeconds : 5;",
     "  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, preserveDrawingBuffer: true });",
     "  renderer.setSize(width, height, false);",
     "  renderer.setPixelRatio(1);",
@@ -250,7 +251,7 @@ export function buildProceduralPilotSceneSource() {
     "  }",
     "  return {",
     "    renderFrame(frame) {",
-    "      const t = frame / (fps * 5);",
+    "      const t = frame / Math.max(1, fps * renderDurationSeconds);",
     "      group.rotation.y = t * Math.PI * 2;",
     "      group.rotation.x = 0.12 + Math.sin(t * Math.PI * 2) * 0.08;",
     "      core.rotation.y = -t * Math.PI * 1.4;",
@@ -277,13 +278,6 @@ export function hashSha256(value: Buffer | Uint8Array) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function normalizeExecutablePath(value: string | undefined) {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
-  const unquoted = trimmed.replace(/^(['"])(.*)\1$/, "$2").trim();
-  return unquoted || undefined;
-}
-
 export function findChromiumExecutable() {
   const configured = [
     normalizeExecutablePath(process.env.CHROMIUM_PATH),
@@ -308,7 +302,7 @@ import * as THREE from "/three.module.js";
 const canvas=document.getElementById("scene");
 const module=await import("/scene.js");
 const manifest=await (await fetch("/manifest.json")).json();
-const scene=module.createProceduralScene({THREE,canvas,width:manifest.resolution.width,height:manifest.resolution.height,fps:manifest.fps,seed:manifest.deterministicSeed});
+const scene=module.createProceduralScene({THREE,canvas,width:manifest.resolution.width,height:manifest.resolution.height,fps:manifest.fps,seed:manifest.deterministicSeed,durationSeconds:manifest.durationFrames/manifest.fps});
 window.__mzukaScene={renderFrame:(frame)=>scene.renderFrame(frame),dispose:()=>scene.dispose?.()};
 </script></body></html>`;
   const server = createServer(async (request, response) => {

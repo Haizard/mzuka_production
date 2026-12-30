@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import ffmpegPath from "ffmpeg-static";
+import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
 import {
   aggregateVideoScopeReport,
   analyzeVideoScopeFrame,
@@ -9,12 +9,6 @@ import {
   type VideoScopeReport,
   type VideoScopeStats,
 } from "@/lib/video-scopes";
-
-function ffmpegExecutable(): string {
-  const executable = process.env.FFMPEG_PATH || ffmpegPath;
-  if (!executable) throw new Error("FFmpeg is unavailable. Set FFMPEG_PATH or install ffmpeg-static.");
-  return executable;
-}
 
 /** Extract one small RGB frame at the given time. Returns null when no frame is decoded. */
 export function extractRgbFrameFrame(

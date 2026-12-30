@@ -1486,6 +1486,10 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
           validationReport: { pass: true, checkedAt: new Date().toISOString(), checks: ["manifest", "frame-profile", "asset-bounds"] },
         },
       });
+      await tx.proceduralRenderTask.updateMany({
+        where: { productionJobId: job.id, sceneVersionId: { not: version.id }, status: { in: ["QUEUED", "PROCESSING"] } },
+        data: { status: "FAILED", error: "Superseded by a new procedural scene generation attempt.", completedAt: new Date() },
+      });
       const ranges = calculateFrameRanges(durationFrames, 24);
       await Promise.all(ranges.map((range) => tx.proceduralRenderTask.create({
         data: {
@@ -1571,6 +1575,10 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
           },
         },
       });
+      await tx.proceduralRenderTask.updateMany({
+        where: { productionJobId: job.id, sceneVersionId: { not: version.id }, status: { in: ["QUEUED", "PROCESSING"] } },
+        data: { status: "FAILED", error: "Superseded by a new procedural scene generation attempt.", completedAt: new Date() },
+      });
       await Promise.all(baseVersion.renderTasks.map((sourceTask) => {
         const rerender = selectedSegments.some((segment) => segment.id === sourceTask.id);
         return tx.proceduralRenderTask.create({
@@ -1630,14 +1638,15 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       "files must be an object with only the key scene.js, whose value is the scene.js source string. Do not include external assets; construct visuals from Three.js primitives.",
       "assets must be an empty array ([]).",
       "manifest must be an object {renderer,quality,deterministicSeed} where renderer is the literal string \"three\", quality is \"preview\" or \"final\", and deterministicSeed is an integer.",
-      "scene.js must export only createProceduralScene({THREE,canvas,width,height,fps,seed}) and return {renderFrame(frame),dispose?()}.",
+      "scene.js must export only createProceduralScene({THREE,canvas,width,height,fps,seed,durationSeconds}) and return {renderFrame(frame),dispose?()}.",
+      "durationSeconds is the total clip runtime in seconds supplied by the runtime. Destructure all seven arguments so durationSeconds, fps, width, height, seed, and THREE are available inside createProceduralScene and its renderFrame closure.",
       "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
       "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
       "Create objects only with THREE classes, plain object/array literals, or standard typed arrays. Do not use new Date or other global constructors.",
-      "Inside scene.js declare every value you use. Each renderFrame call receives only the frame number; it does not receive durationSeconds or other values, so declare them yourself using the function arguments and literal numbers.",
-      "Declare timing values as local constants inside renderFrame when you need them. For example, compute a fade duration from frame, fps, and durationSeconds, or from literal numbers. Do not reference names such as fadeDuration unless you declared them inside renderFrame.",
-      "Do not use names such as durationSeconds, fps, width, height, seed, or THREE inside scene.js unless you declared them there or received them as function arguments.",
-      "Do not reference variables that you did not declare in scene.js unless they are supplied as function arguments.",
+      "Inside scene.js every referenced name must be declared locally inside createProceduralScene or its nested functions, or received in the destructured function argument object. Each renderFrame call receives only the frame number; compute timing from frame, fps, and durationSeconds.",
+      "Declare any other timing or animation helper values as local constants inside renderFrame or createProceduralScene. Never reference a name such as fadeDuration unless you declared it.",
+      "Do not reference variables that you did not declare in scene.js unless they are supplied in the function arguments.",
+      "Suggested skeleton: export function createProceduralScene({ THREE, canvas, width, height, fps, seed, durationSeconds }) { const renderer = new THREE.WebGLRenderer({ canvas }); const scene = new THREE.Scene(); const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100); return { renderFrame(frame) { const totalFrames = Math.max(1, Math.round(durationSeconds * fps)); const progress = frame / totalFrames; renderer.render(scene, camera); } }; }.",
       "Escape every backslash correctly inside JSON strings (write \\\\ for a literal backslash). Avoid regular expressions.",
       "assets must be an empty array.",
       "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.",
@@ -1779,6 +1788,10 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
         } as unknown as Prisma.InputJsonValue,
       },
     });
+    await tx.proceduralRenderTask.updateMany({
+      where: { productionJobId: job.id, sceneVersionId: { not: version.id }, status: { in: ["QUEUED", "PROCESSING"] } },
+      data: { status: "FAILED", error: "Superseded by a new procedural scene generation attempt.", completedAt: new Date() },
+    });
     const ranges = calculateFrameRanges(durationFrames, 24);
     await Promise.all(ranges.map((range) => tx.proceduralRenderTask.create({
       data: {
@@ -1842,6 +1855,10 @@ export async function processNextProceduralRenderTask(): Promise<boolean> {
       },
     });
     if (exhausted.count === 1) {
+      await prisma.proceduralRenderTask.updateMany({
+        where: { sceneVersionId: candidate.sceneVersionId, id: { not: candidate.id }, status: { in: ["QUEUED", "PROCESSING"] } },
+        data: { status: "FAILED", error: "Skipped after a sibling procedural render task exhausted its attempts.", completedAt: new Date() },
+      });
       await prisma.aiFilmProductionJob.updateMany({
         where: { id: candidate.productionJobId, status: "PROCESSING" },
         data: {
@@ -2128,6 +2145,10 @@ export async function processNextProceduralRenderTask(): Promise<boolean> {
     await prisma.proceduralRenderTask.updateMany({
       where: { id: activeTaskId, status: "PROCESSING" },
       data: { status: "FAILED", error: message.slice(0, 5000), completedAt: new Date() },
+    });
+    await prisma.proceduralRenderTask.updateMany({
+      where: { sceneVersionId: candidate.sceneVersionId, status: { in: ["QUEUED", "PROCESSING"] } },
+      data: { status: "FAILED", error: `Skipped after procedural render task ${activeTaskId} failed: ${message}`.slice(0, 5000), completedAt: new Date() },
     });
     await prisma.aiFilmProductionJob.updateMany({
       where: { id: candidate.productionJobId, status: "PROCESSING" },

@@ -2,8 +2,8 @@ import "dotenv/config";
 import { execFile as execFileCallback } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { promisify } from "node:util";
-import ffmpegPath from "ffmpeg-static";
 import { prisma } from "@/lib/db";
+import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
 import { getGeminiApiKeyStatus } from "@/lib/gemini-credentials";
 import { isLocalWhisperAvailable } from "@/lib/video-whisper";
 import { checkRequiredVideoEditorSchema, checkR2StorageEnum, checkVideoEditorEnvironment, type VideoEditorReadiness } from "@/lib/video-editor-readiness";
@@ -30,7 +30,12 @@ async function main() {
       : "Gemini is optional; configure it in Admin > Settings or set GEMINI_API_KEY on the app and worker.",
   });
 
-  const binary = process.env.FFMPEG_PATH?.trim() || ffmpegPath;
+  let binary: string | null = null;
+  try {
+    binary = ffmpegExecutable();
+  } catch {
+    binary = null;
+  }
   if (!binary) {
     report({ label: "FFmpeg", status: "FAIL", detail: "FFmpeg is unavailable. Install it or configure FFMPEG_PATH." });
   } else {

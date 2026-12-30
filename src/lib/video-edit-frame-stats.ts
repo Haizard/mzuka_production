@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import ffmpegPath from "ffmpeg-static";
+import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
 import { solveColourMatch } from "./video-edit-colour-match";
 
 export type FrameStatsOptions = {
@@ -8,12 +8,6 @@ export type FrameStatsOptions = {
   startSeconds?: number;
   endSeconds?: number;
 };
-
-function ffmpegExecutable(): string {
-  const executable = process.env.FFMPEG_PATH || ffmpegPath;
-  if (!executable) throw new Error("FFmpeg is unavailable. Set FFMPEG_PATH or install ffmpeg-static.");
-  return executable;
-}
 
 function runFfmpeg(args: string[]): Promise<{ stdout: Buffer; stderr: string }> {
   return new Promise((resolve, reject) => {

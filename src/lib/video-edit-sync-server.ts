@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import ffmpegPath from "ffmpeg-static";
+import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
 import {
   computeEnergyEnvelope,
   syncMulticamAngles,
@@ -8,12 +8,6 @@ import {
   type SyncTargetInput,
   type SyncWord,
 } from "@/lib/video-edit-sync";
-
-function ffmpegExecutable() {
-  const executable = process.env.FFMPEG_PATH || ffmpegPath;
-  if (!executable) throw new Error("FFmpeg is unavailable. Set FFMPEG_PATH or install ffmpeg-static.");
-  return executable;
-}
 
 /** Extracts mono 16 kHz PCM from a media file for waveform comparison. */
 export async function extractMonoPcm(

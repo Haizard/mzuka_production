@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import ffmpegPath from "ffmpeg-static";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireAdminAccess } from "@/lib/admin-permissions";
 import { prisma } from "@/lib/db";
 import { generateS3PreviewUrl } from "@/lib/s3";
 import { generateR2PreviewUrl } from "@/lib/r2";
+import { ffmpegExecutable } from "@/lib/ffmpeg-runtime";
 import { getLocalMediaPath } from "@/lib/video-editor-storage";
 import { chooseStoryboardFrameTimes, parseSceneChangeTimes } from "@/lib/video-storyboard";
 
@@ -16,8 +16,7 @@ function runFfmpeg(
   timeoutMs: number,
   acceptFailure = false
 ): Promise<{ stdout: Buffer; stderr: string }> {
-  const executable = process.env.FFMPEG_PATH || ffmpegPath;
-  if (!executable) throw new Error("FFmpeg is unavailable.");
+  const executable = ffmpegExecutable();
 
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"] });
