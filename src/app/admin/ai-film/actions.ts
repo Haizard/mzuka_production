@@ -708,12 +708,15 @@ export async function controlAiFilmProductionJobAction(input: unknown) {
   }
   if (!["FAILED", "CANCELLED"].includes(job.status)) return { success: false as const, error: "Only failed or cancelled film jobs can be retried." };
   const freshShotRetry = Boolean(job.shotId && job.attempts >= job.maxAttempts);
+  const freshProceduralRetry = job.task === "PROCEDURAL_SCENE";
+  const resetAttempts = freshShotRetry || freshProceduralRetry;
   const retryProvider = freshShotRetry ? (isFalConfigured() ? "FAL" : undefined) : undefined;
   const retryModel = retryProvider === "FAL" ? process.env.FAL_VIDEO_MODEL_ID?.trim() || "fal-ai/kling-video/v2.1/master/text-to-video" : undefined;
   await prisma.$transaction([
-    prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null, ...(freshShotRetry ? { attempts: 0, result: Prisma.DbNull, providerJobId: null, ...(retryProvider ? { provider: retryProvider, modelId: retryModel } : {}) } : {}) } }),
+    prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "QUEUED", error: null, finishedAt: null, ...(resetAttempts ? { attempts: 0, result: Prisma.DbNull, providerJobId: null, ...(retryProvider ? { provider: retryProvider, modelId: retryModel } : {}) } : {}) } }),
+    ...(freshProceduralRetry ? [prisma.proceduralRenderTask.updateMany({ where: { productionJobId: job.id, status: { in: ["QUEUED", "PROCESSING"] } }, data: { status: "CANCELLED", error: "Superseded by a procedural scene retry.", completedAt: new Date() } })] : []),
     ...(job.shotId ? [prisma.aiFilmShot.updateMany({ where: { id: job.shotId, status: { in: ["FAILED", "PLANNED"] } }, data: { status: "QUEUED" } })] : []),
-    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_RETRY_REQUESTED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: freshShotRetry ? 1 : job.attempts + 1, freshAttempt: freshShotRetry } } }),
+    prisma.auditLog.create({ data: { actorId: user.id, action: "AI_FILM_JOB_RETRY_REQUESTED", entity: "AiFilmProductionJob", entityId: job.id, metadata: { previousStatus: job.status, attempt: resetAttempts ? 1 : job.attempts + 1, freshAttempt: resetAttempts } } }),
   ]);
   return { success: true as const };
 }
