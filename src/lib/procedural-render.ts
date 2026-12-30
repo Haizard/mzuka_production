@@ -16,6 +16,15 @@ export {
 
 const require = createRequire(import.meta.url);
 const MAX_PROCEDURAL_FRAME_EVALUATION_MS = 15_000;
+const SCENE_READY_TIMEOUT_MS = 45_000;
+const CHROMIUM_LAUNCH_ARGS = [
+  "--no-sandbox",
+  "--disable-dev-shm-usage",
+  "--use-gl=angle",
+  "--use-angle=swiftshader",
+  "--enable-unsafe-swiftshader",
+  "--ignore-gpu-blocklist",
+];
 const FORBIDDEN_SCENE_IDENTIFIERS = new Set([
   "globalThis", "window", "self", "top", "parent", "frames", "document", "navigator",
   "location", "process", "require", "module", "exports", "Deno", "Bun", "global",
@@ -309,7 +318,7 @@ export async function probeProceduralBrowser() {
   if (!executablePath) throw new Error("Chromium is unavailable. Set CHROMIUM_PATH on the worker.");
   let browser: Browser | null = null;
   try {
-    browser = await chromium.launch({ executablePath, headless: true, args: ["--disable-gpu", "--use-gl=swiftshader", "--disable-dev-shm-usage"] });
+    browser = await chromium.launch({ executablePath, headless: true, args: CHROMIUM_LAUNCH_ARGS });
     const context = await browser.newContext({ viewport: { width: 320, height: 180 } });
     const page = await context.newPage();
     await page.setContent("<canvas id='c' width='320' height='180'></canvas><script>const c=document.querySelector('canvas');window.__webgl=c.getContext('webgl2')||c.getContext('webgl')</script>");
@@ -351,7 +360,7 @@ export async function renderProceduralFrameRange(input: {
   const frameDir = join(input.workspace, "frames");
   await mkdir(frameDir, { recursive: true });
   try {
-    browser = await chromium.launch({ executablePath, headless: true, args: ["--disable-gpu", "--use-gl=swiftshader", "--disable-dev-shm-usage"] });
+    browser = await chromium.launch({ executablePath, headless: true, args: CHROMIUM_LAUNCH_ARGS });
     context = await browser.newContext({
       viewport: { width: input.manifest.resolution.width, height: input.manifest.resolution.height },
       deviceScaleFactor: 1,
@@ -373,8 +382,17 @@ export async function renderProceduralFrameRange(input: {
     const pageErrors: string[] = [];
     page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text().slice(0, 500)); });
     page.on("pageerror", (error) => pageErrors.push(error.message.slice(0, 500)));
+    page.on("requestfailed", (request) => pageErrors.push(`request failed: ${request.url().slice(0, 200)}`));
     await page.goto(`http://127.0.0.1:${randomPort}/`, { waitUntil: "networkidle", timeout: 30_000 });
-    await page.waitForFunction(() => Boolean((window as unknown as { __mzukaScene?: unknown }).__mzukaScene));
+    try {
+      await page.waitForFunction(
+        () => Boolean((window as unknown as { __mzukaScene?: unknown }).__mzukaScene),
+        undefined,
+        { timeout: SCENE_READY_TIMEOUT_MS }
+      );
+    } catch {
+      throw new Error(`Procedural scene did not initialize in the browser${pageErrors.length > 0 ? `: ${pageErrors.join(" | ")}` : "."}`);
+    }
     await evaluateProceduralFrame(page, 0);
 
     const hash = createHash("sha256");
