@@ -296,9 +296,9 @@ window.__mzukaScene={renderFrame:(frame)=>scene.renderFrame(frame),dispose:()=>s
         response.end(html);
         return;
       }
-      if (/^\/[A-Za-z0-9._-]+\.js$/.test(url.pathname)) {
+      if (/^\/[A-Za-z0-9._-]+\.js$/.test(url.pathname) && url.pathname !== "/scene.js") {
         const modulePath = join(threeBuildDir, url.pathname.slice(1));
-        if (dirname(modulePath) !== threeBuildDir) {
+        if (dirname(modulePath) !== threeBuildDir || !existsSync(modulePath)) {
           response.writeHead(404);
           response.end("Not found");
           return;
@@ -309,7 +309,13 @@ window.__mzukaScene={renderFrame:(frame)=>scene.renderFrame(frame),dispose:()=>s
         return;
       }
       if (url.pathname === "/scene.js") {
-        const body = await readFile(join(workspace, "scene.js"));
+        const scenePath = join(workspace, "scene.js");
+        if (!existsSync(scenePath)) {
+          response.writeHead(404);
+          response.end("Not found");
+          return;
+        }
+        const body = await readFile(scenePath);
         response.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
         response.end(body);
         return;
