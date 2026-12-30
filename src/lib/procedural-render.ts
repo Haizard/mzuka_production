@@ -286,6 +286,11 @@ window.__mzukaScene={renderFrame:(frame)=>scene.renderFrame(frame),dispose:()=>s
         response.end("Method not allowed");
         return;
       }
+      if (url.pathname === "/favicon.ico") {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
       if (url.pathname === "/") {
         response.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
@@ -383,6 +388,9 @@ export async function smokeTestProceduralScene(input: {
     const pageErrors: string[] = [];
     page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text().slice(0, 500)); });
     page.on("pageerror", (error) => pageErrors.push(error.message.slice(0, 500)));
+    page.on("response", (response) => {
+      if (response.status() >= 400) pageErrors.push(`HTTP ${response.status()}: ${response.url().slice(0, 200)}`);
+    });
     await page.goto(`http://127.0.0.1:${randomPort}/`, { waitUntil: "networkidle", timeout: 30_000 });
     await page.waitForFunction(
       () => Boolean((window as unknown as { __mzukaScene?: unknown }).__mzukaScene),
@@ -453,9 +461,17 @@ export async function renderProceduralFrameRange(input: {
     const page = await context.newPage();
     page.setDefaultTimeout(MAX_PROCEDURAL_FRAME_EVALUATION_MS);
     const pageErrors: string[] = [];
-    page.on("console", (message) => { if (message.type() === "error") pageErrors.push(message.text().slice(0, 500)); });
+    page.on("console", (message) => {
+      if (message.type() !== "error") return;
+      const text = message.text().slice(0, 500);
+      if (/^Failed to load resource/i.test(text)) return;
+      pageErrors.push(text);
+    });
     page.on("pageerror", (error) => pageErrors.push(error.message.slice(0, 500)));
     page.on("requestfailed", (request) => pageErrors.push(`request failed: ${request.url().slice(0, 200)}`));
+    page.on("response", (response) => {
+      if (response.status() >= 400) pageErrors.push(`HTTP ${response.status()}: ${response.url().slice(0, 200)}`);
+    });
     await page.goto(`http://127.0.0.1:${randomPort}/`, { waitUntil: "networkidle", timeout: 30_000 });
     try {
       await page.waitForFunction(

@@ -1634,6 +1634,7 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
       "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
       "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
       "Create objects only with THREE classes, plain object/array literals, or standard typed arrays. Do not use new Date or other global constructors.",
+      "Inside scene.js use only the function arguments (THREE, canvas, width, height, fps, seed) and variables you declare in that file. Declare values like durationSeconds yourself before you use them.",
       "Escape every backslash correctly inside JSON strings (write \\\\ for a literal backslash). Avoid regular expressions.",
       "assets must be an empty array.",
       "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.", 
