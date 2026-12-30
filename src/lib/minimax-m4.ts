@@ -140,3 +140,34 @@ export const ProceduralSceneBundleSchema = z.object({
 }).strict();
 
 export type ProceduralSceneBundle = z.infer<typeof ProceduralSceneBundleSchema>;
+
+/**
+ * Extracts the first complete JSON object from model text. Tolerates markdown fences,
+ * prose before/after the object, and trailing text after the closing brace.
+ */
+export function extractJsonObjectText(text: string): string {
+  const start = text.indexOf("{");
+  if (start === -1) return text.trim();
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{") depth += 1;
+    else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return text.slice(start).trim();
+}

@@ -136,7 +136,7 @@ import { generateMinimaxFilmImage } from "@/lib/minimax-film-image";
 import { touchAiWorkerHeartbeat } from "@/lib/ai-job-contract";
 import { isElevenLabsConfigured, isolateVoiceWithElevenLabs, transcribeVideoSourcesWithElevenLabs } from "@/lib/specialist-ai-providers";
 import { generateAiFilmProviderVideo, generateLumaVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
-import { getMinimaxM4Model, isMinimaxM4Configured, MINIMAX_M4_PROVIDER, ProceduralSceneBundleSchema } from "@/lib/minimax-m4";
+import { extractJsonObjectText, getMinimaxM4Model, isMinimaxM4Configured, MINIMAX_M4_PROVIDER, ProceduralSceneBundleSchema } from "@/lib/minimax-m4";
 import { selectProceduralRerenderSegments } from "@/lib/procedural-ranges";
 import { generateProceduralCodeDraft } from "@/lib/procedural-code-agent";
 import { getAiFilmShotGenerationPlan, resolveAiFilmVideoGenerationMode } from "@/lib/ai-film-generation-mode";
@@ -1623,15 +1623,18 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
   const generationSystem = [
       "You create bounded Three.js procedural scene specifications.",
       "Return one safe scene module; no shell commands, package instructions, Node APIs, filesystem APIs, network requests, timers, or arbitrary host access.",
-      "Return exactly one JSON object and no markdown.",
-      "The JSON must match: {name,durationSeconds,fps,width,height,entrypoint,files,assets,manifest}.",
-      "entrypoint must be scene.js.",
-      "files must contain only scene.js. Do not include external assets; construct visuals from Three.js primitives.",
+      "Return exactly one JSON object and no markdown, prose, or text before or after it.",
+      "The JSON must be a single object (not an array) and match: {name,durationSeconds,fps,width,height,entrypoint,files,assets,manifest}.",
+      "name is a string. durationSeconds, fps, width, height are numbers. entrypoint must be scene.js.",
+      "files must be an object with only the key scene.js, whose value is the scene.js source string. Do not include external assets; construct visuals from Three.js primitives.",
+      "assets must be an empty array ([]).",
+      "manifest must be an object {renderer,quality,deterministicSeed} where renderer is the literal string \"three\", quality is \"preview\" or \"final\", and deterministicSeed is an integer.",
       "scene.js must export only createProceduralScene({THREE,canvas,width,height,fps,seed}) and return {renderFrame(frame),dispose?()}.",
       "renderFrame must set a deterministic complete scene state for that frame and must not use Math.random().",
       "Use only the supplied THREE runtime and function arguments. No imports, dynamic imports, browser globals, network APIs, or timers.",
       "assets must be an empty array.",
-      "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.",
+      "For this pilot, do not claim a physical, scientific, historical, or legal fact is accurate unless it is independently specified.", 
+      "Example shape: {\"name\":\"Scene\",\"durationSeconds\":5,\"fps\":24,\"width\":1280,\"height\":720,\"entrypoint\":\"scene.js\",\"files\":{\"scene.js\":\"...source...\"},\"assets\":[],\"manifest\":{\"renderer\":\"three\",\"quality\":\"preview\",\"deterministicSeed\":1}}.",
     ].join("\n");
   const generationPrompt = [
       `Project: ${job.project.title}`,
@@ -1663,10 +1666,7 @@ async function processAiFilmProceduralSceneJob(jobId: string, workspace: string)
     generationResponses.push(response);
 
     try {
-      const jsonText = response.text
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/\s*```$/i, "")
-        .trim();
+      const jsonText = extractJsonObjectText(response.text);
       const rawBundle: unknown = JSON.parse(jsonText);
       const parsed = ProceduralSceneBundleSchema.safeParse(rawBundle);
       if (!parsed.success) {
