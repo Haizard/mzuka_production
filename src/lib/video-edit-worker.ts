@@ -355,7 +355,7 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
       await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: "GENERATING" }, data: { status: "QUEUED" } });
       return;
     }
-    if (provider === "FAL" || provider === "MINIMAX") {
+    if (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER") {
       const message = `This shot has no keyframe image. Generate the shot keyframe first so ${provider} can preserve character identity and style continuity.`;
       await prisma.aiFilmProductionJob.updateMany({ where: { id: job.id, status: "PROCESSING" }, data: { status: "FAILED", error: message, finishedAt: new Date() } });
       await prisma.aiFilmShot.updateMany({ where: { id: shot.id, status: { in: ["QUEUED", "GENERATING"] } }, data: { status: "FAILED" } });
@@ -373,9 +373,9 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
     const keyframeRef = (shot as { keyframeAssetId?: string | null }).keyframeAssetId ? `aiimage:${(shot as { keyframeAssetId?: string | null }).keyframeAssetId}` : null;
     const firstRef = keyframeRef ?? refIds[0];
-    if (firstRef && (provider === "FAL" || provider === "MINIMAX")) {
+    if (firstRef && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
       try {
-        if (provider === "MINIMAX") {
+        if (provider === "MINIMAX" || provider === "OPENROUTER") {
           let bytes: Buffer | null = null;
           let mimeType = "image/jpeg";
           const conditioningPath = join(workspace, "conditioning-image");
@@ -397,7 +397,7 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
             }
           }
           if (!bytes?.length) throw new Error("Reference image could not be loaded.");
-          if (bytes.length > 24_000_000) throw new Error("Reference image is too large for MiniMax first-frame conditioning (max 24 MB).");
+          if (bytes.length > 24_000_000) throw new Error(`Reference image is too large for ${provider} first-frame conditioning (max 24 MB).`);
           if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new Error(`Unsupported reference image type ${mimeType}.`);
           referenceImageUrl = `data:${mimeType};base64,${bytes.toString("base64")}`;
         } else if (firstRef.startsWith("aiimage:")) {
@@ -423,13 +423,17 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     }
     const providerRequestWithImage = referenceImageUrl ? { ...providerRequest, imageUrl: referenceImageUrl } : providerRequest;
     const generated = provider === "OPENROUTER"
-      ? await generateOpenRouterVideo(providerRequest)
+      ? await generateOpenRouterVideo(providerRequestWithImage)
       : await generateAiFilmProviderVideo(provider, providerRequestWithImage);
-    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider, requestedDurationSeconds: request.durationSeconds, effectiveDurationSeconds } } });
+    const adaptedDuration = Number((generated.usage as { request?: { duration?: unknown } } | null)?.request?.duration);
+    const expectedDurationSeconds = Number.isFinite(adaptedDuration) && adaptedDuration > 0 ? adaptedDuration : effectiveDurationSeconds;
+    const rawUsageCost = Number((generated.usage as { cost?: unknown } | null)?.cost);
+    const actualCostUsd = Number.isFinite(rawUsageCost) && rawUsageCost > 0 ? Math.round(rawUsageCost * 10000) / 10000 : null;
+    await prisma.aiFilmProductionJob.update({ where: { id: job.id }, data: { providerJobId: generated.providerJobId, modelId: generated.modelId, result: { usage: generated.usage ?? null, provider, requestedDurationSeconds: request.durationSeconds, effectiveDurationSeconds: expectedDurationSeconds } } });
     const outputPath = join(workspace, "ai-film-shot.mp4");
     await writeFile(outputPath, generated.bytes, { flag: "wx" });
     const info = await probeVideo(outputPath);
-    if (info.duration < effectiveDurationSeconds - 1 || info.duration > effectiveDurationSeconds + 3) throw new Error(`${provider} returned a clip with an unexpected duration (got ${info.duration.toFixed(1)}s, expected about ${effectiveDurationSeconds}s).`);
+    if (info.duration < expectedDurationSeconds - 1 || info.duration > expectedDurationSeconds + 3) throw new Error(`${provider} returned a clip with an unexpected duration (got ${info.duration.toFixed(1)}s, expected about ${expectedDurationSeconds}s).`);
     const takeNumber = (await prisma.aiFilmProductionJob.count({ where: { shotId: shot.id, task: "SHOT_VIDEO", status: "COMPLETED" } })) + 1;
     const takeTag = String(takeNumber).padStart(2, "0");
     const filename = `take-${takeTag}-${job.id}.mp4`;
@@ -446,7 +450,7 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     });
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmShot.update({ where: { id: shot.id }, data: { status: "REVIEW", selectedOutputKey: stored.key, selectedOutputStorageProvider: stored.provider } });
-      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider, usage: generated.usage ?? null, takeNumber }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", ...(actualCostUsd !== null ? { actualCostUsd } : {}), result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, provider, effectiveDurationSeconds: expectedDurationSeconds, usage: generated.usage ?? null, takeNumber }, outputKey: stored.key, outputStorageProvider: stored.provider, finishedAt: new Date() } });
     });
     await recordAiFilmArtifact({
       projectId: shot.scene.episode.projectId,

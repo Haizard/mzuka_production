@@ -114,6 +114,8 @@ describe("AI film budget controls", () => {
   it("estimates shot cost, supports env override, and detects budget failure messages", () => {
     expect(estimateAiFilmShotCostUsd("FAL", 8)).toBeCloseTo(0.72, 4);
     expect(estimateAiFilmShotCostUsd("FAL", 8, { AI_FILM_SHOT_COST_PER_SECOND_USD: "0.5" })).toBe(4);
+    expect(estimateAiFilmShotCostUsd("OPENROUTER", 8, { OPENROUTER_VIDEO_MODEL_ID: "google/veo-3.1-lite" })).toBeCloseTo(0.4, 4);
+    expect(estimateAiFilmShotCostUsd("OPENROUTER", 8, { OPENROUTER_VIDEO_MODEL_ID: "unknown/custom-model" })).toBeCloseTo(0.48, 4);
     expect(isAiFilmBudgetErrorMessage("Insufficient episode AI budget for Episode 1: $6.00 committed against a $5.00 cap.")).toBe(true);
     expect(isAiFilmBudgetErrorMessage("Budget guard: max takes per shot reached (5).")).toBe(true);
     expect(isAiFilmBudgetErrorMessage("Provider GEMINI is not allowed for this film project/episode.")).toBe(true);

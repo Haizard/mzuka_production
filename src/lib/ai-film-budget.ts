@@ -135,15 +135,43 @@ const PROVIDER_COST_PER_SECOND_USD: Record<string, number> = {
   MINIMAX_M4: 0.02,
 };
 
+// Published OpenRouter video per-second rates (USD) at the shot master's
+// default 1080p/no-audio target. Unknown/custom models fall back to the
+// conservative provider default above.
+const OPENROUTER_MODEL_COST_PER_SECOND_USD: Record<string, number> = {
+  "google/veo-3.1-lite": 0.05,
+  "google/veo-3.1-fast": 0.1,
+  "google/veo-3.1": 0.2,
+  "x-ai/grok-imagine-video-1.5-lite": 0.14,
+  "x-ai/grok-imagine-video-1.5": 0.25,
+  "x-ai/grok-imagine-video": 0.07,
+  "minimax/hailuo-3": 0.13,
+  "minimax/hailuo-3-max": 0.08,
+  "alibaba/wan-3.0": 0.2,
+  "alibaba/wan-3.0-prime": 0.28,
+  "bytedance/seedance-2.5": 0.05,
+  "bytedance/seedance-2.0": 0.05,
+  "google/gemini-omni-1.2-flash": 0.1,
+};
+
+function aiFilmProviderRatePerSecond(provider: string, env: Record<string, string | undefined>) {
+  if (provider === "OPENROUTER") {
+    const modelId = env.OPENROUTER_VIDEO_MODEL_ID?.trim();
+    if (modelId && OPENROUTER_MODEL_COST_PER_SECOND_USD[modelId] !== undefined) return OPENROUTER_MODEL_COST_PER_SECOND_USD[modelId]!;
+  }
+  return PROVIDER_COST_PER_SECOND_USD[provider] ?? 0.08;
+}
+
 export function estimateAiFilmShotCostUsd(
   provider: string | null | undefined,
   durationSeconds: number,
   env: Record<string, string | undefined> = process.env,
 ): number {
   const override = Number(env.AI_FILM_SHOT_COST_PER_SECOND_USD);
+  const normalizedProvider = String(provider ?? "").trim().toUpperCase();
   const rate = Number.isFinite(override) && override >= 0
     ? override
-    : PROVIDER_COST_PER_SECOND_USD[String(provider ?? "").trim().toUpperCase()] ?? 0.08;
+    : aiFilmProviderRatePerSecond(normalizedProvider, env);
   const seconds = Number.isFinite(Number(durationSeconds)) ? Math.max(0, Number(durationSeconds)) : 0;
   return roundUsd(rate * seconds);
 }

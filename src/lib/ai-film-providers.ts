@@ -40,7 +40,7 @@ export function getMinimaxVideoBaseUrl(env: Record<string, string | undefined> =
 export function getAiFilmVideoModelId(provider: string, options: { hasImage?: boolean; env?: Record<string, string | undefined> } = {}) {
   const env = options.env ?? process.env;
   switch (provider.toUpperCase()) {
-    case "OPENROUTER": return env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash";
+    case "OPENROUTER": return env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/veo-3.1-lite";
     case "RUNWAY": return env.RUNWAY_VIDEO_MODEL_ID?.trim() || "seedance-2.0-fast";
     case "LUMA": return env.LUMA_VIDEO_MODEL_ID?.trim() || "ray-3.2";
     case "FAL": return options.hasImage ? getFalImageToVideoModelId(env) : getFalTextToVideoModelId(env);

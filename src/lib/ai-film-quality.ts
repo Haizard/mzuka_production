@@ -19,7 +19,10 @@ const providerKeys: Record<AiFilmProvider, string[]> = {
 };
 
 const taskOrder: Record<AiFilmProviderTask, AiFilmProvider[]> = {
-  SHOT_VIDEO: ["MINIMAX", "FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
+  // OpenRouter fronts multiple cinematic video models (Veo, Hailuo, Seedance, Grok,
+  // Wan) on one credit balance, so it is the least fragile default when available.
+  // Direct MiniMax video is still preferred when OpenRouter is not configured.
+  SHOT_VIDEO: ["OPENROUTER", "MINIMAX", "FAL", "BYTEPLUS", "COMFYUI", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],
   MOTION_REFERENCE: ["MINIMAX", "FAL", "COMFYUI", "BYTEPLUS", "RUNWAY", "KLING", "LUMA", "GEMINI"],
   LIP_SYNC: ["MINIMAX", "FAL", "RUNWAY", "VEO", "KLING", "GEMINI", "BYTEPLUS"],
   TRAILER: ["MINIMAX", "FAL", "BYTEPLUS", "COMFYUI", "OPENROUTER", "GEMINI", "RUNWAY", "VEO", "KLING", "LUMA"],

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateOpenRouterImage, generateOpenRouterSpeech, generateOpenRouterText } from "@/lib/openrouter";
+import { generateOpenRouterImage, generateOpenRouterSpeech, generateOpenRouterText, generateOpenRouterVideo, resolveOpenRouterVideoRequest } from "@/lib/openrouter";
 
 describe("OpenRouter adapters", () => {
   it("parses unified chat completion text", async () => {
@@ -98,5 +98,85 @@ describe("OpenRouter adapters", () => {
     };
     await generateOpenRouterSpeech({ text: "Hello" }, fetcher as typeof fetch);
     expect(models).toEqual(["fish-audio/s3-pro:free", "heygen/heygen-voice-1-turbo:free"]);
+  });
+
+  it("adapts OpenRouter video requests to model capabilities and first-frame conditioning", () => {
+    const model = {
+      id: "google/veo-3.1-lite",
+      supported_durations: [8, 4, 6],
+      supported_resolutions: ["720p", "1080p"],
+      supported_aspect_ratios: ["16:9", "9:16"],
+      supported_frame_images: ["first_frame", "last_frame"],
+      generate_audio: true,
+    };
+    const payload = resolveOpenRouterVideoRequest("google/veo-3.1-lite", {
+      prompt: "A cinematic shot",
+      durationSeconds: 5,
+      resolution: "4k",
+      aspectRatio: "16:9",
+      imageUrl: "data:image/png;base64,AAAA",
+    }, model);
+    expect(payload).toEqual({
+      model: "google/veo-3.1-lite",
+      prompt: "A cinematic shot",
+      duration: 6,
+      resolution: "1080p",
+      aspect_ratio: "16:9",
+      generate_audio: false,
+      frame_images: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" }, frame_type: "first_frame" }],
+    });
+
+    const noFrameModel = { ...model, id: "meta/muse-video-2", supported_frame_images: [] };
+    const withoutFrame = resolveOpenRouterVideoRequest("meta/muse-video-2", {
+      prompt: "A cinematic shot",
+      durationSeconds: 5,
+      resolution: "720p",
+      aspectRatio: "16:9",
+      imageUrl: "data:image/png;base64,AAAA",
+    }, noFrameModel);
+    expect(withoutFrame.frame_images).toBeUndefined();
+  });
+
+  it("submits OpenRouter video with keyframe conditioning and authenticated download", async () => {
+    process.env.OPENROUTER_API_KEY = "test-key";
+    process.env.OPENROUTER_VIDEO_MODEL_ID = "google/veo-3.1-lite";
+    process.env.OPENROUTER_VIDEO_POLL_INTERVAL_MS = "1";
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.endsWith("/videos/models")) {
+        return new Response(JSON.stringify({ data: [{
+          id: "google/veo-3.1-lite",
+          supported_durations: [4, 6, 8],
+          supported_resolutions: ["720p", "1080p"],
+          supported_aspect_ratios: ["16:9", "9:16"],
+          supported_frame_images: ["first_frame", "last_frame"],
+          generate_audio: true,
+        }] }), { status: 200 });
+      }
+      if (url.endsWith("/videos")) return new Response(JSON.stringify({ id: "vid-1", polling_url: "https://openrouter.ai/api/v1/videos/vid-1", status: "pending" }), { status: 202 });
+      if (url.endsWith("/videos/vid-1")) {
+        return new Response(JSON.stringify({ status: "completed", unsigned_urls: ["https://openrouter.ai/api/v1/videos/vid-1/content?index=0"], usage: { cost: 0.24 } }), { status: 200 });
+      }
+      if (url.includes("/content?index=0")) return new Response(new Uint8Array([9, 8, 7]), { status: 200 });
+      return new Response("not found", { status: 404 });
+    };
+    const result = await generateOpenRouterVideo({
+      prompt: "A cinematic shot",
+      durationSeconds: 5,
+      resolution: "1080p",
+      aspectRatio: "16:9",
+      imageUrl: "data:image/png;base64,AAAA",
+    }, fetcher as typeof fetch);
+    expect(Array.from(result.bytes)).toEqual([9, 8, 7]);
+    expect(result.modelId).toBe("google/veo-3.1-lite");
+    const createCall = calls.find((call) => call.url.endsWith("/videos"));
+    const body = JSON.parse(String(createCall?.init?.body));
+    expect(body).toEqual(expect.objectContaining({ model: "google/veo-3.1-lite", duration: 6, resolution: "1080p", generate_audio: false }));
+    expect(body.frame_images).toEqual([{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" }, frame_type: "first_frame" }]);
+    const downloadCall = calls.find((call) => call.url.includes("/content?index=0"));
+    expect(downloadCall?.init?.headers).toEqual(expect.objectContaining({ Authorization: "Bearer test-key" }));
+    expect(result.usage).toEqual(expect.objectContaining({ cost: 0.24 }));
   });
 });

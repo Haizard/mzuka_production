@@ -88,22 +88,161 @@ export async function generateOpenRouterText(systemPrompt: string, userPrompt: s
   throw new Error(lastError);
 }
 
-export async function generateOpenRouterVideo(input: { prompt: string; durationSeconds: number; resolution: "720p" | "1080p" | "4k"; aspectRatio: "16:9" | "9:16"; generateAudio?: boolean }, fetcher: typeof fetch = fetch) {
+export const DEFAULT_OPENROUTER_VIDEO_MODEL_ID = "google/veo-3.1-lite";
+
+export type OpenRouterVideoModelInfo = {
+  id: string;
+  supported_durations?: Array<number | null> | null;
+  supported_resolutions?: string[] | null;
+  supported_aspect_ratios?: string[] | null;
+  supported_frame_images?: string[] | null;
+  generate_audio?: boolean | null;
+  pricing_skus?: Record<string, string> | null;
+};
+
+export type OpenRouterVideoRequest = {
+  prompt: string;
+  durationSeconds: number;
+  resolution: "720p" | "1080p" | "4k";
+  aspectRatio: "16:9" | "9:16";
+  generateAudio?: boolean;
+  imageUrl?: string;
+  model?: string;
+};
+
+let openRouterVideoModelsCache: { fetchedAt: number; models: Map<string, OpenRouterVideoModelInfo> } | null = null;
+
+function resolutionRank(value: string) {
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "4k") return 2160;
+  if (normalized === "2k") return 1440;
+  if (normalized === "1k") return 1080;
+  const parsed = Number.parseInt(normalized, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function closestNumber(values: number[], requested: number) {
+  let best = values[0]!;
+  for (const value of values) {
+    const currentDistance = Math.abs(value - requested);
+    const bestDistance = Math.abs(best - requested);
+    if (currentDistance < bestDistance || (currentDistance === bestDistance && value > best)) best = value;
+  }
+  return best;
+}
+
+export function resolveOpenRouterVideoRequest(modelId: string, input: OpenRouterVideoRequest, model?: OpenRouterVideoModelInfo | null) {
+  const requestedDuration = Math.max(1, Math.round(input.durationSeconds));
+  const supportedDurations = (model?.supported_durations ?? []).filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
+  const duration = supportedDurations.length > 0 ? closestNumber(supportedDurations, requestedDuration) : requestedDuration;
+
+  const requestedResolution = input.resolution === "4k" ? "4K" : input.resolution;
+  const supportedResolutions = (model?.supported_resolutions ?? []).filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+  let resolution = requestedResolution;
+  if (supportedResolutions.length > 0) {
+    const exact = supportedResolutions.find((candidate) => candidate.toLowerCase() === requestedResolution.toLowerCase());
+    if (exact) resolution = exact;
+    else {
+      const requestedRank = resolutionRank(requestedResolution);
+      resolution = [...supportedResolutions].sort((left, right) => {
+        const leftDistance = Math.abs(resolutionRank(left) - requestedRank);
+        const rightDistance = Math.abs(resolutionRank(right) - requestedRank);
+        if (leftDistance !== rightDistance) return leftDistance - rightDistance;
+        return resolutionRank(left) - resolutionRank(right);
+      })[0]!;
+    }
+  }
+
+  const supportedAspectRatios = (model?.supported_aspect_ratios ?? []).filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+  const aspectRatio = supportedAspectRatios.length === 0
+    ? input.aspectRatio
+    : supportedAspectRatios.find((candidate) => candidate === input.aspectRatio) ?? (supportedAspectRatios.includes("16:9") ? "16:9" : supportedAspectRatios[0]!);
+
+  const payload: Record<string, unknown> = {
+    model: modelId,
+    prompt: input.prompt,
+    duration,
+    resolution,
+    aspect_ratio: aspectRatio,
+  };
+  if (model ? model.generate_audio === true : true) {
+    payload.generate_audio = Boolean(input.generateAudio ?? false);
+  }
+  const supportsFirstFrame = model
+    ? Array.isArray(model.supported_frame_images) && model.supported_frame_images.includes("first_frame")
+    : true;
+  if (input.imageUrl && supportsFirstFrame) {
+    payload.frame_images = [{ type: "image_url", image_url: { url: input.imageUrl }, frame_type: "first_frame" }];
+  }
+  return payload;
+}
+
+async function getOpenRouterVideoModels(fetcher: typeof fetch) {
+  if (openRouterVideoModelsCache && Date.now() - openRouterVideoModelsCache.fetchedAt < 10 * 60_000) {
+    return openRouterVideoModelsCache.models;
+  }
+  try {
+    const payload = await json(await fetcher(`${BASE_URL}/videos/models`, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(15_000) }));
+    const models = new Map<string, OpenRouterVideoModelInfo>();
+    for (const candidate of Array.isArray(payload.data) ? payload.data : []) {
+      if (candidate && typeof candidate === "object" && typeof (candidate as OpenRouterVideoModelInfo).id === "string") {
+        const info = candidate as OpenRouterVideoModelInfo;
+        models.set(info.id, info);
+      }
+    }
+    openRouterVideoModelsCache = { fetchedAt: Date.now(), models };
+    return models;
+  } catch (error) {
+    console.warn(`[openrouter] Could not load video model capabilities; using safe defaults: ${errorText(error)}`);
+    return new Map<string, OpenRouterVideoModelInfo>();
+  }
+}
+
+function describeVideoStatusError(error: unknown) {
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error ?? "unknown error");
+  }
+}
+
+function describeOpenRouterVideoRequestError(error: unknown) {
+  const text = errorText(error);
+  if (/HTTP 402/.test(text)) {
+    if (/in_flight_budget_exhausted/i.test(text)) {
+      return `OpenRouter video in-flight budget is reserved by other running jobs (${text}). Wait for them to finish or request a shorter/lower-resolution clip.`;
+    }
+    if (/weight_exceeds_budget/i.test(text)) {
+      return `OpenRouter rejected this video job because its up-front hold exceeds the available in-flight budget (${text}). Use a shorter or lower-resolution clip, or add OpenRouter credits.`;
+    }
+    return `OpenRouter video generation failed because of insufficient credits or budget (${text}). Add OpenRouter credits or lower the model/resolution/duration.`;
+  }
+  if (/HTTP 401|HTTP 403/.test(text)) return `OpenRouter video authentication failed (${text}). Check OPENROUTER_API_KEY.`;
+  if (/HTTP 400/.test(text)) return `OpenRouter rejected the video request parameters (${text}).`;
+  return `OpenRouter video request failed: ${text}`;
+}
+
+export async function generateOpenRouterVideo(input: OpenRouterVideoRequest, fetcher: typeof fetch = fetch) {
   const createTimeoutMs = envTimeoutMs("OPENROUTER_VIDEO_CREATE_TIMEOUT_MS", 60_000);
   const pollTimeoutMs = envTimeoutMs("OPENROUTER_VIDEO_POLL_TIMEOUT_MS", 30_000);
+  const pollIntervalMs = envTimeoutMs("OPENROUTER_VIDEO_POLL_INTERVAL_MS", 5_000);
   const downloadTimeoutMs = envTimeoutMs("OPENROUTER_VIDEO_DOWNLOAD_TIMEOUT_MS", 300_000);
+  const modelId = input.model?.trim() || process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || DEFAULT_OPENROUTER_VIDEO_MODEL_ID;
+  const models = await getOpenRouterVideoModels(fetcher);
+  const payload = resolveOpenRouterVideoRequest(modelId, input, models.get(modelId) ?? null);
   let created: Record<string, unknown>;
   try {
-    created = await json(await fetcher(`${BASE_URL}/videos`, { method: "POST", headers: headers(), body: JSON.stringify({ model: process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash", prompt: input.prompt, duration: input.durationSeconds, resolution: input.resolution === "4k" ? "1080p" : input.resolution, aspect_ratio: input.aspectRatio, generate_audio: input.generateAudio ?? true }), signal: AbortSignal.timeout(createTimeoutMs) }));
+    created = await json(await fetcher(`${BASE_URL}/videos`, { method: "POST", headers: headers(), body: JSON.stringify(payload), signal: AbortSignal.timeout(createTimeoutMs) }));
   } catch (error) {
-    throw new Error(`OpenRouter video request failed: ${errorText(error)}`);
+    throw new Error(describeOpenRouterVideoRequestError(error));
   }
   const id = String(created.id ?? created.generation_id ?? "");
   const pollingUrl = typeof created.polling_url === "string" ? created.polling_url : `${BASE_URL}/videos/${encodeURIComponent(id)}`;
   if (!id && !created.polling_url) throw new Error("OpenRouter did not return a video job id.");
   const deadline = Date.now() + 30 * 60_000;
   while (Date.now() < deadline) {
-    await delay(5_000);
+    await delay(pollIntervalMs);
     let status: Record<string, unknown>;
     try {
       status = await json(await fetcher(pollingUrl, { headers: { Authorization: `Bearer ${apiKey()}` }, signal: AbortSignal.timeout(pollTimeoutMs) }));
@@ -113,14 +252,34 @@ export async function generateOpenRouterVideo(input: { prompt: string; durationS
       continue;
     }
     const state = String(status.status ?? "").toLowerCase();
-    if (["failed", "cancelled", "canceled"].includes(state)) throw new Error(`OpenRouter video generation ${state}: ${String(status.error ?? "unknown error")}`);
+    if (["failed", "cancelled", "canceled", "expired"].includes(state)) {
+      throw new Error(`OpenRouter video generation ${state}: ${describeVideoStatusError(status.error)}`);
+    }
     if (["completed", "succeeded", "success"].includes(state)) {
-      const urls = Array.isArray(status.unsigned_urls) ? status.unsigned_urls : [];
-      const url = typeof urls[0] === "string" ? urls[0] : typeof status.video_url === "string" ? status.video_url : "";
-      if (!url) throw new Error("OpenRouter completed without a downloadable video URL.");
-      const video = await fetcher(url, { signal: AbortSignal.timeout(downloadTimeoutMs) });
-      if (!video.ok) throw new Error(`OpenRouter video download failed (HTTP ${video.status}).`);
-      return { providerJobId: id || pollingUrl, modelId: process.env.OPENROUTER_VIDEO_MODEL_ID?.trim() || "google/gemini-omni-1.2-flash", bytes: new Uint8Array(await video.arrayBuffer()), usage: status.usage };
+      const unsignedUrls = Array.isArray(status.unsigned_urls) ? status.unsigned_urls.filter((value): value is string => typeof value === "string" && value.length > 0) : [];
+      const signedUrls = Array.isArray(status.urls) ? status.urls.filter((value): value is string => typeof value === "string" && value.length > 0) : [];
+      const candidates = [
+        ...unsignedUrls.map((url) => ({ url, headers: { Authorization: `Bearer ${apiKey()}` } })),
+        ...signedUrls.map((url) => ({ url, headers: undefined })),
+        ...(typeof status.video_url === "string" && status.video_url ? [{ url: status.video_url, headers: undefined }] : []),
+      ];
+      if (candidates.length === 0) throw new Error("OpenRouter completed without a downloadable video URL.");
+      let video: Response | null = null;
+      let lastDownloadError = "";
+      for (const candidate of candidates) {
+        try {
+          const response = await fetcher(candidate.url, { headers: candidate.headers, signal: AbortSignal.timeout(downloadTimeoutMs) });
+          if (response.ok) {
+            video = response;
+            break;
+          }
+          lastDownloadError = `HTTP ${response.status}`;
+        } catch (error) {
+          lastDownloadError = errorText(error);
+        }
+      }
+      if (!video) throw new Error(`OpenRouter video download failed (${lastDownloadError || "no response"}).`);
+      return { providerJobId: id || pollingUrl, modelId, bytes: new Uint8Array(await video.arrayBuffer()), usage: { ...(typeof status.usage === "object" && status.usage ? status.usage as Record<string, unknown> : {}), request: payload } };
     }
   }
   throw new Error("OpenRouter video generation exceeded the 30-minute limit.");
