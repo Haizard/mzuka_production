@@ -11,7 +11,7 @@ import {
 import { generateAiFilmSceneCoverage } from "@/lib/ai-film-episode-planner";
 import { AiFilmSubtitleCuesSchema, orderAndValidateAiFilmSubtitleCues } from "@/lib/ai-film-postproduction";
 import { createAiStudioJobContract } from "@/lib/ai-job-contract";
-import { buildAiFilmEpisodeStateSnapshots, buildAiFilmPackageRecipe, buildAiFilmShotStateSnapshot, buildShotContinuityPrompt, compareAiFilmShotRevisions, compileAiFilmShotCanonPrompt, getAiFilmEpisodeLedgerDigest, normalizeAiFilmLedgerEvents, resolveAiFilmEpisodeVariantState, validateAiFilmContinuity, validateAiFilmEpisodeLedgerCoverage, validateAiFilmShotForApproval, validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
+import { buildAiFilmEpisodeStateSnapshots, buildAiFilmPackageRecipe, buildAiFilmShotStateSnapshot, buildEpisodeHandoffPack, buildShotContinuityPrompt, compareAiFilmShotRevisions, compileAiFilmShotCanonPrompt, getAiFilmEpisodeLedgerDigest, normalizeAiFilmLedgerEvents, resolveAiFilmEpisodeVariantState, validateAiFilmContinuity, validateAiFilmEpisodeLedgerCoverage, validateAiFilmShotForApproval, validateAiFilmStoryBibleReferences } from "@/lib/ai-film-quality";
 import { recordAiFilmArtifact, recordAiFilmQaReport } from "@/lib/ai-film-artifacts";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { isOpenRouterConfigured } from "@/lib/openrouter";
@@ -1693,11 +1693,37 @@ export async function approveAiFilmEpisodeAction(episodeIdInput: unknown) {
     data: { status: "APPROVED", approvedAt: new Date() },
   });
   if (updated.count !== 1) return { success: false as const, error: "Only an assembled episode can be approved." };
-  const nextEpisode = await prisma.aiFilmEpisode.findFirst({
-    where: { projectId: episode.projectId, episodeNumber: episode.episodeNumber + 1 },
-    select: { id: true },
-  });
-  if (nextEpisode) await queueImportedEpisodeCoverage(nextEpisode.id, user.id);
+
+  // Episode-to-episode continuity handoff: capture end-state anchors for next episode.
+  try {
+    const full = await prisma.aiFilmEpisode.findUnique({
+      where: { id: episodeId.data },
+      select: {
+        episodeNumber: true,
+        project: { select: { characters: { select: { name: true, continuityState: true, episodeVariants: true } }, locations: { select: { name: true, continuityState: true, episodeVariants: true } }, props: { select: { name: true, continuityState: true, episodeVariants: true } } } },
+        scenes: { orderBy: { sceneNumber: "asc" }, select: { sceneNumber: true, heading: true, continuityOut: true, shots: { orderBy: { shotNumber: "asc" }, select: { shotNumber: true, selectedOutputKey: true, selectedOutputStorageProvider: true, keyframeAssetId: true, continuityOut: true, characterIds: true, propIds: true, stateSnapshot: true } } } },
+      },
+    });
+    if (full) {
+      const handoff = buildEpisodeHandoffPack({ episodeNumber: full.episodeNumber, scenes: full.scenes, characters: full.project.characters, locations: full.project.locations, props: full.project.props });
+      await prisma.aiFilmEpisode.update({ where: { id: episodeId.data }, data: { continuityEnd: handoff as Prisma.InputJsonValue } });
+      const nextEpisode = await prisma.aiFilmEpisode.findFirst({ where: { projectId: episode.projectId, episodeNumber: episode.episodeNumber + 1 }, select: { id: true, continuityStart: true } });
+      if (nextEpisode) {
+        const start = nextEpisode.continuityStart && typeof nextEpisode.continuityStart === "object" && !Array.isArray(nextEpisode.continuityStart)
+          ? { ...(nextEpisode.continuityStart as Record<string, unknown>), fromEpisodeHandoff: handoff }
+          : { fromEpisodeHandoff: handoff };
+        await prisma.aiFilmEpisode.update({ where: { id: nextEpisode.id }, data: { continuityStart: start as Prisma.InputJsonValue } });
+        await queueImportedEpisodeCoverage(nextEpisode.id, user.id);
+      }
+    } else {
+      const nextEpisode = await prisma.aiFilmEpisode.findFirst({ where: { projectId: episode.projectId, episodeNumber: episode.episodeNumber + 1 }, select: { id: true } });
+      if (nextEpisode) await queueImportedEpisodeCoverage(nextEpisode.id, user.id);
+    }
+  } catch (e) {
+    console.warn("[ai-film] Failed to build episode handoff pack:", e);
+    const nextEpisode = await prisma.aiFilmEpisode.findFirst({ where: { projectId: episode.projectId, episodeNumber: episode.episodeNumber + 1 }, select: { id: true } });
+    if (nextEpisode) await queueImportedEpisodeCoverage(nextEpisode.id, user.id);
+  }
   const project = await prisma.aiFilmProject.findFirst({ where: { episodes: { some: { id: episodeId.data } }, createdById: user.id }, select: { id: true, title: true, publicSlug: true, publicSynopsis: true, episodes: { select: { id: true, status: true, deliveryOutputKey: true } } } });
   if (project && project.episodes.length > 0 && project.episodes.every((item) => item.status === "APPROVED" && item.deliveryOutputKey)) {
     const activeFeature = await prisma.aiFilmProductionJob.findFirst({ where: { projectId: project.id, task: "ASSEMBLE_FILM", status: { in: ["QUEUED", "PROCESSING"] } }, select: { id: true } });

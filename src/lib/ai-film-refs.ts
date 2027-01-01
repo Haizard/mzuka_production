@@ -285,11 +285,12 @@ export async function queueMissingAiFilmShotKeyframeJobs(input: {
       ? [location.visualDescription || location.description, resolvedLocation?.state ? `continuity ${JSON.stringify(resolvedLocation.state).slice(0, 300)}` : null, resolvedLocation?.variant ? `episode variant ${JSON.stringify(resolvedLocation.variant).slice(0, 220)}` : null].filter(Boolean).join("; ")
       : null;
 
-    const referenceCandidates = [
+    const referenceCandidates = [...new Set([
       ...shotCharacters.flatMap((character) => preferredAiFilmReferenceIds(character.referenceAssetIds, character.lockedReferenceAssetId)),
       ...preferredAiFilmReferenceIds(location?.referenceAssetIds, location?.lockedReferenceAssetId),
       ...shotProps.flatMap((prop) => preferredAiFilmReferenceIds(prop.referenceAssetIds, prop.lockedReferenceAssetId)),
-    ];
+    ])].slice(0, 8);
+    await prisma.aiFilmShot.update({ where: { id: shot.id }, data: { referenceAssetIds: referenceCandidates } });
     let sourceAiImageAssetId: string | null = null;
     let sourceMediaAssetId: string | null = null;
     for (const reference of referenceCandidates) {

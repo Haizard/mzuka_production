@@ -453,3 +453,34 @@ export function buildAiFilmPackageRecipe(input: { packageType: "TRAILER" | "TEAS
     generated: false,
   };
 }
+
+
+export function buildEpisodeHandoffPack(input: {
+  episodeNumber: number;
+  scenes: Array<{ sceneNumber: number; heading: string; continuityOut: unknown; shots: Array<{ shotNumber: number; selectedOutputKey?: string | null; selectedOutputStorageProvider?: string | null; keyframeAssetId?: string | null; continuityOut: unknown; characterIds: unknown; propIds: unknown; stateSnapshot: unknown }> }>;
+  characters: Array<{ name: string; continuityState: unknown; episodeVariants?: unknown }>;
+  locations: Array<{ name: string; continuityState: unknown; episodeVariants?: unknown }>;
+  props: Array<{ name: string; continuityState: unknown; episodeVariants?: unknown }>;
+}) {
+  const lastScene = [...input.scenes].sort((a,b)=>b.sceneNumber-a.sceneNumber)[0] ?? null;
+  const lastShot = lastScene ? [...lastScene.shots].sort((a,b)=>b.shotNumber-a.shotNumber)[0] ?? null : null;
+  return {
+    version: 1,
+    episodeNumber: input.episodeNumber,
+    capturedAt: new Date().toISOString(),
+    lastScene: lastScene ? { sceneNumber: lastScene.sceneNumber, heading: lastScene.heading, continuityOut: lastScene.continuityOut ?? null } : null,
+    lastShot: lastShot ? {
+      shotNumber: lastShot.shotNumber,
+      continuityOut: lastShot.continuityOut ?? null,
+      stateSnapshot: lastShot.stateSnapshot ?? null,
+      selectedOutputKey: lastShot.selectedOutputKey ?? null,
+      selectedOutputStorageProvider: lastShot.selectedOutputStorageProvider ?? null,
+      keyframeAssetId: lastShot.keyframeAssetId ?? null,
+      characterIds: Array.isArray(lastShot.characterIds) ? lastShot.characterIds : [],
+      propIds: Array.isArray(lastShot.propIds) ? lastShot.propIds : [],
+    } : null,
+    characterStates: input.characters.map((c) => ({ name: c.name, continuityState: c.continuityState ?? null, episodeVariants: c.episodeVariants ?? null })),
+    locationStates: input.locations.map((l) => ({ name: l.name, continuityState: l.continuityState ?? null, episodeVariants: l.episodeVariants ?? null })),
+    propStates: input.props.map((p) => ({ name: p.name, continuityState: p.continuityState ?? null, episodeVariants: p.episodeVariants ?? null })),
+  };
+}

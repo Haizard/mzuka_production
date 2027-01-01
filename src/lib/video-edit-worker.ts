@@ -370,7 +370,7 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
   await assertAiFilmJobProcessing(job.id);
   if (provider === "OPENROUTER" || provider === "RUNWAY" || provider === "LUMA" || provider === "FAL" || provider === "MINIMAX" || provider === "BYTEPLUS" || provider === "COMFYUI") {
     let referenceImageUrl: string | undefined;
-    const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
+    const refIds = z.array(z.string().max(100)).max(8).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
     const keyframeRef = (shot as { keyframeAssetId?: string | null }).keyframeAssetId ? `aiimage:${(shot as { keyframeAssetId?: string | null }).keyframeAssetId}` : null;
     let continuityFrameRef: string | null = null;
     if (!keyframeRef && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
@@ -405,61 +405,49 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
         }
       }
     }
-    const firstRef = keyframeRef ?? refIds[0];
-    if ((firstRef || continuityFrameRef) && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
+
+    const loadRefBytes = async (ref: string): Promise<Buffer | null> => {
+      const conditioningPath = join(workspace, `ref-${ref.replace(/[^a-zA-Z0-9_-]/g, "_").slice(-40)}`);
       try {
-        if (provider === "MINIMAX" || provider === "OPENROUTER") {
-          let bytes: Buffer | null = null;
-          let mimeType = "image/jpeg";
-          const conditioningPath = join(workspace, "conditioning-image");
-          if (continuityFrameRef && !keyframeRef) {
-            bytes = await readFile(continuityFrameRef);
-            mimeType = "image/jpeg";
-          } else if (firstRef?.startsWith("aiimage:")) {
-            const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true, mimeType: true } });
-            if (img?.storageKey) {
-              await downloadR2ObjectToFile(img.storageKey, conditioningPath, 30_000_000);
-              bytes = await readFile(conditioningPath);
-              mimeType = img.mimeType || mimeType;
-            }
-          } else if (firstRef) {
-            const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true, mimeType: true } });
-            if (asset?.originalKey) {
-              if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, conditioningPath, 30_000_000);
-              else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
-              else await downloadS3ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
-              bytes = await readFile(conditioningPath);
-              mimeType = asset.mimeType || mimeType;
-            }
-          }
-          if (!bytes?.length && continuityFrameRef) {
-            bytes = await readFile(continuityFrameRef);
-            mimeType = "image/jpeg";
-          }
-          if (!bytes?.length) throw new Error("Reference image could not be loaded.");
-          if (bytes.length > 24_000_000) throw new Error(`Reference image is too large for ${provider} first-frame conditioning (max 24 MB).`);
-          if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new Error(`Unsupported reference image type ${mimeType}.`);
-          referenceImageUrl = `data:${mimeType};base64,${bytes.toString("base64")}`;
-        } else if (firstRef?.startsWith("aiimage:")) {
-          const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true } });
-          if (img?.storageKey) {
-            const signed = await generateR2DownloadUrl(img.storageKey, 3600);
-            if (signed.success && signed.url) referenceImageUrl = signed.url;
-          }
-        } else if (firstRef) {
-          const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true } });
-          if (asset?.storageProvider === "R2") {
-            const signed = await generateR2DownloadUrl(asset.originalKey, 3600);
-            if (signed.success && signed.url) referenceImageUrl = signed.url;
-          } else if (asset?.storageProvider === "S3") {
-            const { generateS3DownloadUrl } = await import("@/lib/s3");
-            const signed = await generateS3DownloadUrl(asset.originalKey, 3600);
-            if (signed.success && signed.downloadUrl) referenceImageUrl = signed.downloadUrl;
-          }
+        if (ref.startsWith("aiimage:")) {
+          const img = await prisma.aiImageAsset.findUnique({ where: { id: ref.slice(8) }, select: { storageKey: true, mimeType: true } });
+          if (!img?.storageKey) return null;
+          await downloadR2ObjectToFile(img.storageKey, conditioningPath, 30_000_000);
+          return await readFile(conditioningPath);
+        }
+        const asset = await prisma.mediaAsset.findUnique({ where: { id: ref }, select: { originalKey: true, storageProvider: true, mimeType: true } });
+        if (!asset?.originalKey) return null;
+        if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, conditioningPath, 30_000_000);
+        else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
+        else await downloadS3ObjectToFile(asset.originalKey, conditioningPath, 30_000_000);
+        return await readFile(conditioningPath);
+      } catch {
+        return null;
+      }
+    };
+
+    if ((keyframeRef || continuityFrameRef || refIds.length > 0) && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
+      try {
+        const sheetImages: Array<{ bytes: Buffer; label: string }> = [];
+        if (keyframeRef) {
+          const b = await loadRefBytes(keyframeRef);
+          if (b?.length) sheetImages.push({ bytes: b, label: "keyframe" });
         } else if (continuityFrameRef) {
-          // FAL path needs URL; fallback to data URL by uploading not implemented here. Use data URL if provider supports it later.
-          const bytes = await readFile(continuityFrameRef);
-          referenceImageUrl = `data:image/jpeg;base64,${bytes.toString("base64")}`;
+          const b = await readFile(continuityFrameRef).catch(() => null);
+          if (b?.length) sheetImages.push({ bytes: b, label: "previous-frame" });
+        }
+        for (const ref of refIds) {
+          if (sheetImages.length >= 4) break;
+          if (keyframeRef && ref === keyframeRef) continue;
+          const b = await loadRefBytes(ref);
+          if (b?.length) sheetImages.push({ bytes: b, label: "reference" });
+        }
+        if (sheetImages.length > 0) {
+          const { composeReferenceSheet } = await import("@/lib/ai-film-continuity");
+          const composed = await composeReferenceSheet({ images: sheetImages, width: 1280, height: 720 });
+          if (composed.length > 24_000_000) throw new Error(`Composed reference image is too large for ${provider} conditioning (max 24 MB).`);
+          referenceImageUrl = `data:image/jpeg;base64,${composed.toString("base64")}`;
+          console.info(`[ai-film] Shot ${shot.id} conditioning refs composed: ${sheetImages.map((s) => s.label).join(",")}`);
         }
       } catch (error) {
         console.warn(`[ai-film] Could not resolve reference image for shot ${shot.id}; continuing without image conditioning:`, error);
@@ -1106,6 +1094,95 @@ async function processAiImageJob(jobId: string, workspace: string) {
     if (!job.sourceStorageKey.startsWith(expectedPrefix)) throw new Error("The uploaded source image does not belong to this account.");
     await downloadR2ObjectToFile(job.sourceStorageKey, sourcePath, 20_000_000);
     source = { bytes: await readFile(sourcePath), mimeType: job.sourceMimeType };
+  }
+
+  // Continuity: for shot keyframes, compose a multi-reference sheet (scene anchor / previous frame + character/location/prop refs).
+  if (job.shotId && job.filmProjectId) {
+    try {
+      const shot = await prisma.aiFilmShot.findUnique({
+        where: { id: job.shotId },
+        select: { id: true, shotNumber: true, sceneId: true, characterIds: true, propIds: true, referenceAssetIds: true, continuityIn: true, scene: { select: { sceneNumber: true, episodeId: true, episode: { select: { projectId: true } } } } },
+      });
+      if (shot) {
+        const refIds = z.array(z.string().max(100)).max(8).default([]).parse(shot.referenceAssetIds);
+        const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
+        const propIds = Array.isArray(shot.propIds) ? shot.propIds.filter((id): id is string => typeof id === "string") : [];
+        const continuityIn = shot.continuityIn && typeof shot.continuityIn === "object" && !Array.isArray(shot.continuityIn) ? shot.continuityIn as Record<string, unknown> : null;
+        const locationName = typeof continuityIn?.locationName === "string" ? continuityIn.locationName : null;
+        const [characters, locations, props, sceneAnchorShot, previousShot] = await Promise.all([
+          characterIds.length ? prisma.aiFilmCharacter.findMany({ where: { id: { in: characterIds }, projectId: shot.scene.episode.projectId }, select: { referenceAssetIds: true, lockedReferenceAssetId: true } }) : Promise.resolve([]),
+          locationName ? prisma.aiFilmLocation.findMany({ where: { projectId: shot.scene.episode.projectId, name: locationName }, select: { referenceAssetIds: true, lockedReferenceAssetId: true } }) : Promise.resolve([]),
+          propIds.length ? prisma.aiFilmProp.findMany({ where: { id: { in: propIds }, projectId: shot.scene.episode.projectId }, select: { referenceAssetIds: true, lockedReferenceAssetId: true } }) : Promise.resolve([]),
+          prisma.aiFilmShot.findFirst({ where: { sceneId: shot.sceneId, keyframeAssetId: { not: null }, shotNumber: { lt: shot.shotNumber } }, orderBy: { shotNumber: "asc" }, select: { keyframeAssetId: true } }),
+          prisma.aiFilmShot.findFirst({ where: { sceneId: shot.sceneId, shotNumber: { lt: shot.shotNumber }, selectedOutputKey: { not: null }, selectedOutputStorageProvider: { not: null } }, orderBy: { shotNumber: "desc" }, select: { selectedOutputKey: true, selectedOutputStorageProvider: true, shotNumber: true } }),
+        ]);
+        const preferred = (ids: unknown, locked?: string | null) => {
+          const arr = Array.isArray(ids) ? ids.filter((v): v is string => typeof v === "string") : [];
+          return locked ? [locked, ...arr.filter((v) => v !== locked)] : arr;
+        };
+        const boundRefs = [...new Set([
+          ...refIds,
+          ...characters.flatMap((c) => preferred(c.referenceAssetIds, c.lockedReferenceAssetId)),
+          ...locations.flatMap((l) => preferred(l.referenceAssetIds, l.lockedReferenceAssetId)),
+          ...props.flatMap((p) => preferred(p.referenceAssetIds, p.lockedReferenceAssetId)),
+        ])].slice(0, 8);
+
+        const loadRefBytes = async (ref: string): Promise<Buffer | null> => {
+          const pth = join(workspace, `ref-${ref.replace(/[^a-zA-Z0-9_-]/g, "_").slice(-40)}`);
+          try {
+            if (ref.startsWith("aiimage:")) {
+              const img = await prisma.aiImageAsset.findUnique({ where: { id: ref.slice(8) }, select: { storageKey: true } });
+              if (!img?.storageKey) return null;
+              await downloadR2ObjectToFile(img.storageKey, pth, 30_000_000);
+              return await readFile(pth);
+            }
+            const asset = await prisma.mediaAsset.findUnique({ where: { id: ref }, select: { originalKey: true, storageProvider: true } });
+            if (!asset?.originalKey) return null;
+            if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, pth, 30_000_000);
+            else if (asset.storageProvider === "R2") await downloadR2ObjectToFile(asset.originalKey, pth, 30_000_000);
+            else await downloadS3ObjectToFile(asset.originalKey, pth, 30_000_000);
+            return await readFile(pth);
+          } catch { return null; }
+        };
+
+        const sheetImages: Array<{ bytes: Buffer; label: string }> = [];
+        if (source?.bytes?.length) sheetImages.push({ bytes: source.bytes, label: "source" });
+        if (sceneAnchorShot?.keyframeAssetId) {
+          const b = await loadRefBytes(`aiimage:${sceneAnchorShot.keyframeAssetId}`);
+          if (b?.length) sheetImages.push({ bytes: b, label: "scene-anchor" });
+        }
+        if (!sceneAnchorShot?.keyframeAssetId && previousShot?.selectedOutputKey && previousShot.selectedOutputStorageProvider) {
+          try {
+            const srcVideo = join(workspace, "prev-shot.mp4");
+            if (previousShot.selectedOutputStorageProvider === "LOCAL") await copyLocalMediaToFile(previousShot.selectedOutputKey, srcVideo, MAX_OUTPUT_BYTES);
+            else if (previousShot.selectedOutputStorageProvider === "R2") await downloadR2ObjectToFile(previousShot.selectedOutputKey, srcVideo, MAX_OUTPUT_BYTES);
+            else await downloadS3ObjectToFile(previousShot.selectedOutputKey, srcVideo, MAX_OUTPUT_BYTES);
+            const framePath = join(workspace, "prev-shot-frame.jpg");
+            const ff = ffmpegExecutable();
+            const fr = spawnSync(ff, ["-y","-hide_banner","-loglevel","error","-sseof","-0.25","-i",srcVideo,"-frames:v","1","-q:v","2",framePath], { encoding: "utf8", timeout: 120000 });
+            if (!fr.error && fr.status === 0 && existsSync(framePath)) {
+              const b = await readFile(framePath);
+              if (b.length) sheetImages.push({ bytes: b, label: "previous-frame" });
+            }
+          } catch {}
+        }
+        for (const ref of boundRefs) {
+          if (sheetImages.length >= 4) break;
+          const b = await loadRefBytes(ref);
+          if (b?.length) sheetImages.push({ bytes: b, label: "reference" });
+        }
+        if (sheetImages.length > 1) {
+          const { composeReferenceSheet } = await import("@/lib/ai-film-continuity");
+          const composed = await composeReferenceSheet({ images: sheetImages, width: 1280, height: 720 });
+          source = { bytes: composed, mimeType: "image/jpeg" };
+          console.info(`[ai-film] Keyframe ${job.id} composed refs: ${sheetImages.map((x)=>x.label).join(",")}`);
+        } else if (sheetImages.length === 1 && !source) {
+          source = { bytes: sheetImages[0].bytes, mimeType: "image/jpeg" };
+        }
+      }
+    } catch (e) {
+      console.warn(`[ai-film] Could not compose keyframe continuity refs for job ${job.id}:`, e);
+    }
   }
   const generated = job.filmProjectId
     ? await generateMinimaxFilmImage(job.prompt, source)

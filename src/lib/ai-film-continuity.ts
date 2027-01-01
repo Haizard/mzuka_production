@@ -1,4 +1,9 @@
-﻿export type ContinuityRef = {
+﻿import { spawnSync } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import sharp from "sharp";
+
+export type ContinuityRef = {
   id: string;
   kind: "keyframe" | "previous_shot_frame" | "character" | "location" | "prop";
   label: string;
@@ -48,10 +53,6 @@ export function buildSceneAnchorSummary(input: {
   };
 }
 
-import { spawnSync } from "node:child_process";
-import { promises as fs } from "node:fs";
-import path from "node:path";
-
 export async function extractVideoFrameToJpeg(input: {
   ffmpegPath: string;
   inputPath: string;
@@ -79,4 +80,45 @@ export async function extractVideoFrameToJpeg(input: {
     return { ok: false, outputPath: input.outputPath, error: e?.message || "Missing extracted frame" };
   }
   return { ok: true, outputPath: input.outputPath };
+}
+
+export async function composeReferenceSheet(input: {
+  images: Array<{ bytes: Buffer; label: string }>;
+  width?: number;
+  height?: number;
+}): Promise<Buffer> {
+  const width = input.width ?? 1280;
+  const height = input.height ?? 720;
+  const images = input.images.filter((i) => i.bytes?.length).slice(0, 4);
+  if (images.length === 0) throw new Error("No reference images provided");
+  if (images.length === 1) {
+    return sharp(images[0].bytes).resize(width, height, { fit: "cover" }).jpeg({ quality: 88 }).toBuffer();
+  }
+
+  const bg = { create: { width, height, channels: 3 as const, background: { r: 16, g: 16, b: 16 } } };
+  const slots = images.length === 2
+    ? [
+        { left: 0, top: 0, width: Math.floor(width * 0.62), height },
+        { left: Math.floor(width * 0.62), top: 0, width: width - Math.floor(width * 0.62), height },
+      ]
+    : images.length === 3
+    ? [
+        { left: 0, top: 0, width: Math.floor(width * 0.62), height },
+        { left: Math.floor(width * 0.62), top: 0, width: width - Math.floor(width * 0.62), height: Math.floor(height / 2) },
+        { left: Math.floor(width * 0.62), top: Math.floor(height / 2), width: width - Math.floor(width * 0.62), height: height - Math.floor(height / 2) },
+      ]
+    : [
+        { left: 0, top: 0, width: Math.floor(width * 0.62), height },
+        { left: Math.floor(width * 0.62), top: 0, width: width - Math.floor(width * 0.62), height: Math.floor(height / 3) },
+        { left: Math.floor(width * 0.62), top: Math.floor(height / 3), width: width - Math.floor(width * 0.62), height: Math.floor(height / 3) },
+        { left: Math.floor(width * 0.62), top: Math.floor((height / 3) * 2), width: width - Math.floor(width * 0.62), height: height - Math.floor((height / 3) * 2) },
+      ];
+
+  const overlays = [] as Array<{ input: Buffer; left: number; top: number }>;
+  for (let i = 0; i < images.length; i++) {
+    const slot = slots[i]!;
+    const buf = await sharp(images[i]!.bytes).resize(slot.width, slot.height, { fit: "cover", position: "attention" }).jpeg({ quality: 88 }).toBuffer();
+    overlays.push({ input: buf, left: slot.left, top: slot.top });
+  }
+  return sharp(bg).composite(overlays).jpeg({ quality: 88 }).toBuffer();
 }
