@@ -2586,7 +2586,7 @@ async function probeVideo(inputPath: string, jobId?: string) {
   const color = parseVideoColorProbe(result.stderr);
   return {
     duration: seconds,
-    hasAudio: /\bAudio:/i.test(result.stderr),
+    hasAudio: /Stream\s+#\d[^\n]*:\s*Audio:/i.test(result.stderr),
     width: videoStream ? Number(videoStream.match(/(\d{2,5})x\d{2,5}/)?.[1]) : undefined,
     height: videoStream ? Number(videoStream.match(/\d{2,5}x(\d{2,5})/)?.[1]) : undefined,
     frameRate: frameRate ? Number(frameRate) : undefined,
