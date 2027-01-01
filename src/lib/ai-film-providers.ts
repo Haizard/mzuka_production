@@ -235,6 +235,20 @@ export function buildFalVideoRequest(input: { modelId: string; request: VideoReq
   const resolution = request.resolution;
   const model = modelId.toLowerCase();
 
+  if (model.startsWith("wan/") && model.includes("image-to-video")) {
+    if (!useImage) throw new Error("Wan image-to-video requires a keyframe image_url.");
+    const body: Record<string, unknown> = {
+      prompt: request.prompt,
+      image_url: imageUrl,
+      resolution: resolution === "4k" ? "1080p" : resolution,
+      duration: String(durationSeconds),
+      generate_audio: false,
+      enable_prompt_expansion: false,
+      multi_shots: false,
+      enable_safety_checker: true,
+    };
+    return body;
+  }
   if (model.startsWith("kling/v4/")) {
     const body: Record<string, unknown> = { prompt: request.prompt, duration: durationSeconds, resolution };
     if (useImage) body.start_image_url = imageUrl;
