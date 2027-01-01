@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+﻿import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { availableParallelism, freemem, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
@@ -372,21 +372,57 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
     let referenceImageUrl: string | undefined;
     const refIds = z.array(z.string().max(100)).max(6).default([]).parse((job.request as { referenceAssetIds?: unknown })?.referenceAssetIds);
     const keyframeRef = (shot as { keyframeAssetId?: string | null }).keyframeAssetId ? `aiimage:${(shot as { keyframeAssetId?: string | null }).keyframeAssetId}` : null;
+    let continuityFrameRef: string | null = null;
+    if (!keyframeRef && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
+      const previousShot = await prisma.aiFilmShot.findFirst({
+        where: { sceneId: shot.sceneId, shotNumber: { lt: shot.shotNumber }, selectedOutputKey: { not: null }, selectedOutputStorageProvider: { not: null } },
+        orderBy: { shotNumber: "desc" },
+        select: { selectedOutputKey: true, selectedOutputStorageProvider: true, shotNumber: true },
+      });
+      const prev = previousShot?.selectedOutputKey && previousShot.selectedOutputStorageProvider
+        ? previousShot
+        : await prisma.aiFilmShot.findFirst({
+            where: { scene: { episodeId: shot.scene.episodeId, sceneNumber: { lt: shot.scene.sceneNumber } }, selectedOutputKey: { not: null }, selectedOutputStorageProvider: { not: null } },
+            orderBy: [{ scene: { sceneNumber: "desc" } }, { shotNumber: "desc" }],
+            select: { selectedOutputKey: true, selectedOutputStorageProvider: true, shotNumber: true },
+          });
+      if (prev?.selectedOutputKey && prev.selectedOutputStorageProvider) {
+        try {
+          const sourceVideoPath = join(workspace, "continuity-source.mp4");
+          if (prev.selectedOutputStorageProvider === "LOCAL") await copyLocalMediaToFile(prev.selectedOutputKey, sourceVideoPath, MAX_OUTPUT_BYTES);
+          else if (prev.selectedOutputStorageProvider === "R2") await downloadR2ObjectToFile(prev.selectedOutputKey, sourceVideoPath, MAX_OUTPUT_BYTES);
+          else await downloadS3ObjectToFile(prev.selectedOutputKey, sourceVideoPath, MAX_OUTPUT_BYTES);
+          const framePath = join(workspace, "continuity-frame.jpg");
+          const ff = ffmpegExecutable();
+          const frameArgs = ["-y", "-hide_banner", "-loglevel", "error", "-sseof", "-0.25", "-i", sourceVideoPath, "-frames:v", "1", "-q:v", "2", framePath];
+          const fr = spawnSync(ff, frameArgs, { encoding: "utf8", timeout: 120000 });
+          if (!fr.error && fr.status === 0 && existsSync(framePath)) {
+            continuityFrameRef = framePath;
+            console.info(`[ai-film] Using previous shot continuity frame for shot ${shot.id} (from shot ${prev.shotNumber})`);
+          }
+        } catch (e) {
+          console.warn(`[ai-film] Could not extract continuity frame for shot ${shot.id}:`, e);
+        }
+      }
+    }
     const firstRef = keyframeRef ?? refIds[0];
-    if (firstRef && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
+    if ((firstRef || continuityFrameRef) && (provider === "FAL" || provider === "MINIMAX" || provider === "OPENROUTER")) {
       try {
         if (provider === "MINIMAX" || provider === "OPENROUTER") {
           let bytes: Buffer | null = null;
           let mimeType = "image/jpeg";
           const conditioningPath = join(workspace, "conditioning-image");
-          if (firstRef.startsWith("aiimage:")) {
+          if (continuityFrameRef && !keyframeRef) {
+            bytes = await readFile(continuityFrameRef);
+            mimeType = "image/jpeg";
+          } else if (firstRef?.startsWith("aiimage:")) {
             const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true, mimeType: true } });
             if (img?.storageKey) {
               await downloadR2ObjectToFile(img.storageKey, conditioningPath, 30_000_000);
               bytes = await readFile(conditioningPath);
               mimeType = img.mimeType || mimeType;
             }
-          } else {
+          } else if (firstRef) {
             const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true, mimeType: true } });
             if (asset?.originalKey) {
               if (asset.storageProvider === "LOCAL") await copyLocalMediaToFile(asset.originalKey, conditioningPath, 30_000_000);
@@ -396,17 +432,21 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
               mimeType = asset.mimeType || mimeType;
             }
           }
+          if (!bytes?.length && continuityFrameRef) {
+            bytes = await readFile(continuityFrameRef);
+            mimeType = "image/jpeg";
+          }
           if (!bytes?.length) throw new Error("Reference image could not be loaded.");
           if (bytes.length > 24_000_000) throw new Error(`Reference image is too large for ${provider} first-frame conditioning (max 24 MB).`);
           if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) throw new Error(`Unsupported reference image type ${mimeType}.`);
           referenceImageUrl = `data:${mimeType};base64,${bytes.toString("base64")}`;
-        } else if (firstRef.startsWith("aiimage:")) {
+        } else if (firstRef?.startsWith("aiimage:")) {
           const img = await prisma.aiImageAsset.findUnique({ where: { id: firstRef.slice(8) }, select: { storageKey: true } });
           if (img?.storageKey) {
             const signed = await generateR2DownloadUrl(img.storageKey, 3600);
             if (signed.success && signed.url) referenceImageUrl = signed.url;
           }
-        } else {
+        } else if (firstRef) {
           const asset = await prisma.mediaAsset.findUnique({ where: { id: firstRef }, select: { originalKey: true, storageProvider: true } });
           if (asset?.storageProvider === "R2") {
             const signed = await generateR2DownloadUrl(asset.originalKey, 3600);
@@ -416,6 +456,10 @@ async function processAiFilmShotJob(jobId: string, workspace: string) {
             const signed = await generateS3DownloadUrl(asset.originalKey, 3600);
             if (signed.success && signed.downloadUrl) referenceImageUrl = signed.downloadUrl;
           }
+        } else if (continuityFrameRef) {
+          // FAL path needs URL; fallback to data URL by uploading not implemented here. Use data URL if provider supports it later.
+          const bytes = await readFile(continuityFrameRef);
+          referenceImageUrl = `data:image/jpeg;base64,${bytes.toString("base64")}`;
         }
       } catch (error) {
         console.warn(`[ai-film] Could not resolve reference image for shot ${shot.id}; continuing without image conditioning:`, error);
@@ -1313,8 +1357,8 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
     overall: lufsPass && peakPass && outputInfo.hasAudio ? "PASS" : "WARN",
     checks: [
       { label: "Audio stream", status: outputInfo.hasAudio ? "PASS" : "WARN", detail: outputInfo.hasAudio ? "AAC stereo audio is present." : "The finished master has no audio." },
-      { label: "Integrated loudness", status: lufsPass ? "PASS" : "WARN", detail: loudness.integratedLufs === undefined ? "Loudness could not be measured." : `${loudness.integratedLufs.toFixed(1)} LUFS measured; target ${targetLufs} LUFS ±1.5.` },
-      { label: "True peak", status: peakPass ? "PASS" : "WARN", detail: loudness.truePeakDbfs === undefined ? "True peak could not be measured." : `${loudness.truePeakDbfs.toFixed(1)} dBFS measured; ceiling is −1.2 dBFS.` },
+      { label: "Integrated loudness", status: lufsPass ? "PASS" : "WARN", detail: loudness.integratedLufs === undefined ? "Loudness could not be measured." : `${loudness.integratedLufs.toFixed(1)} LUFS measured; target ${targetLufs} LUFS Â±1.5.` },
+      { label: "True peak", status: peakPass ? "PASS" : "WARN", detail: loudness.truePeakDbfs === undefined ? "True peak could not be measured." : `${loudness.truePeakDbfs.toFixed(1)} dBFS measured; ceiling is âˆ’1.2 dBFS.` },
     ],
   };
   const filename = `episode-${String(episode.episodeNumber).padStart(2, "0")}-audio-master.mp4`;
@@ -4257,7 +4301,7 @@ async function advanceSocialCampaignAfterShot(generationJobId: string) {
       const sourceAssetIds = shots.map((shot) => shot.outputMediaAssetId!);
       const editJobs = await prisma.$transaction(platforms.map((platform) => prisma.videoEditJob.create({ data: {
         galleryId: campaign.galleryId, createdById: campaign.createdById, sourceAssetIds,
-        prompt: `Create a finished ${platform} marketing video for “${campaign.title}”. Campaign brief: ${campaign.brief}. Audience: ${campaign.audience ?? "general"}. CTA: ${campaign.callToAction ?? "end with a clear next step"}. Use the attached audio track as the campaign voiceover, keep visuals matched to this exact narration, add timed on-screen captions, and finish with the CTA. Target ${campaign.targetDurationSeconds} seconds. Brand colors: ${brandColors.join(", ") || "warm gold and white"}.`,
+        prompt: `Create a finished ${platform} marketing video for â€œ${campaign.title}â€. Campaign brief: ${campaign.brief}. Audience: ${campaign.audience ?? "general"}. CTA: ${campaign.callToAction ?? "end with a clear next step"}. Use the attached audio track as the campaign voiceover, keep visuals matched to this exact narration, add timed on-screen captions, and finish with the CTA. Target ${campaign.targetDurationSeconds} seconds. Brand colors: ${brandColors.join(", ") || "warm gold and white"}.`,
         aiProvider: "GEMINI", planningMode: "AI", outputStorageProvider: getVideoEditStorageProvider(), status: "QUEUED",
         socialCampaignId: campaign.id, musicStorageProvider: storageProvider, musicKey: voiceoverKey, musicFilename: voiceoverFilename, musicMimeType: "audio/wav", musicSizeBytes: BigInt(voiceoverStats.size),
       }, select: { id: true } })));
@@ -4581,3 +4625,4 @@ export async function runVideoEditWorker() {
     console.info("[video-edit-worker] Stopped.");
   }
 }
+
