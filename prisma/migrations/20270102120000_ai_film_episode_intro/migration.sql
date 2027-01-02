@@ -1,4 +1,4 @@
-﻿-- Add company/episode intro branding fields for AI Film Studio.
+-- Add company/episode intro branding fields for AI Film Studio.
 ALTER TABLE "AiFilmProject"
   ADD COLUMN "studioName" TEXT,
   ADD COLUMN "studioIntroDescription" TEXT;

@@ -2057,6 +2057,7 @@ export function validateVideoEditPlan(
           Math.floor(clipDuration * getFramesPerSecond(parsedPlan.frameRate) + 1e-6) /
               getFramesPerSecond(parsedPlan.frameRate)
         );
+      const freezeFrame = segment.freezeFrame;
       return {
         ...segment,
         startSeconds,
@@ -2065,6 +2066,8 @@ export function validateVideoEditPlan(
           frameAlignedEnd - startSeconds < 0.5
           ? clipDuration
           : frameAlignedEnd,
+        // Freeze frame owns the visual/audio timing; keepAudioNatural is not meaningful in that mode.
+        ...(freezeFrame ? { keepAudioNatural: undefined } : {}),
       };
     }),
     videoLayers: parsedPlan.videoLayers.map((layer) => {
@@ -2110,6 +2113,7 @@ export function validateVideoEditPlan(
         sourceStartSeconds: snapSecondsToFrame(clip.sourceStartSeconds, parsedPlan.frameRate),
         sourceEndSeconds: snapSecondsToFrame(clip.sourceEndSeconds, parsedPlan.frameRate),
         timelineStartSeconds: snapSecondsToFrame(clip.timelineStartSeconds, parsedPlan.frameRate),
+        ...(clip.freezeFrame ? { keepAudioNatural: undefined } : {}),
       })),
     })),
     nestedSequences: parsedPlan.nestedSequences?.map((nest) => ({
@@ -3122,7 +3126,8 @@ export function buildFfmpegArgs(
     }
 
     const stage: string[] = [];
-    if (track.volumeKeyframes?.length) {
+    const trackAutomationOff = track.automation === "off";
+    if (track.volumeKeyframes?.length && !trackAutomationOff) {
       stage.push(`volume='${audioVolumeExpression(track.volumeKeyframes)}':eval=frame`);
     } else if (Math.abs((track.volume ?? 1) - 1) > 1e-6) {
       stage.push(`volume=${Math.max(0, Math.min(2, track.volume ?? 1)).toFixed(3)}`);
@@ -3191,22 +3196,20 @@ export function buildFfmpegArgs(
       );
     }
     let current = `${busBase}in`;
-    const fx: string[] = [];
+    const applyWetFx = (input: string, fxFilter: string, wet: number, name: string) => {
+      const w = Math.max(0, Math.min(1, wet));
+      if (w <= 0) return input;
+      filters.push(`[${input}]asplit=2[${busBase}${name}dry][${busBase}${name}wet]`);
+      filters.push(`[${busBase}${name}wet]${fxFilter}[${busBase}${name}fx]`);
+      filters.push(`[${busBase}${name}dry][${busBase}${name}fx]amix=inputs=2:weights=1 ${w.toFixed(3)}:normalize=0[${busBase}${name}mixed]`);
+      return `${busBase}${name}mixed`;
+    };
     if (bus.reverb) {
       const decayMs = Math.round(bus.reverb.decaySeconds * 1000);
-      fx.push(`aecho=0.8:0.9:${decayMs}|${Math.round(decayMs * 1.5)}:0.4|0.2`);
+      current = applyWetFx(current, `aecho=0.8:0.9:${decayMs}|${Math.round(decayMs * 1.5)}:0.4|0.2`, bus.reverb.wet, "reverb");
     }
     if (bus.delay) {
-      fx.push(`aecho=0.8:0.9:${Math.round(bus.delay.timeMs)}:${bus.delay.feedback.toFixed(3)}`);
-    }
-    if (fx.length > 0) {
-      const wet = Math.min(1, Math.max(bus.reverb?.wet ?? 0, bus.delay?.wet ?? 0));
-      filters.push(`[${current}]asplit=2[${busBase}dry][${busBase}wet]`);
-      filters.push(`[${busBase}wet]${fx.join(",")}[${busBase}fx]`);
-      filters.push(
-        `[${busBase}dry][${busBase}fx]amix=inputs=2:weights=1 ${wet.toFixed(3)}:normalize=0[${busBase}mixed]`
-      );
-      current = `${busBase}mixed`;
+      current = applyWetFx(current, `aecho=0.8:0.9:${Math.round(bus.delay.timeMs)}:${bus.delay.feedback.toFixed(3)}`, bus.delay.wet, "delay");
     }
     if (bus.faderDb !== undefined && Math.abs(bus.faderDb) > 1e-6) {
       filters.push(`[${current}]volume=${dbToGain(bus.faderDb).toFixed(4)}[${busBase}fader]`);

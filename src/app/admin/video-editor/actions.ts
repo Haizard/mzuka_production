@@ -770,7 +770,12 @@ export async function applyTranscriptEditAction(input: unknown) {
   const currentPlan = validateVideoEditPlan(job.plan, durations.data, { hasMusicTrack: Boolean(job.musicKey) });
   const matches = findTranscriptPhraseMatches(transcript.data, parsed.data.phrase);
   if (!matches.length) return { success: false as const, error: "That phrase was not found in the transcript." };
-  const nextPlan = await capturePlanCameraProfiles(validateVideoEditPlan(removeTranscriptMatchesFromPlan(currentPlan, matches), durations.data, { hasMusicTrack: Boolean(job.musicKey) }));
+  const candidatePlan = removeTranscriptMatchesFromPlan(currentPlan, matches);
+  const changed = JSON.stringify(candidatePlan.segments) !== JSON.stringify(currentPlan.segments);
+  if (!changed) {
+    return { success: false as const, error: "The phrase was found, but removing it would leave the timeline empty or exceed the safe edit limit. Try a shorter phrase or edit the timeline manually." };
+  }
+  const nextPlan = await capturePlanCameraProfiles(validateVideoEditPlan(candidatePlan, durations.data, { hasMusicTrack: Boolean(job.musicKey) }));
   await persistOwnedJobPlanUpdate({
     jobId: job.id,
     userId: user.id,

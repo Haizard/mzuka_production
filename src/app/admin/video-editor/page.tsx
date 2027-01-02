@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
@@ -705,7 +705,7 @@ export default function AdminVideoEditorPage() {
   const findAvailableCameraProfile = (id?: string) => id ? getCameraProfile(id, storedCameraProfiles) : undefined;
   const timelineProfileLabels = Object.fromEntries(availableCameraProfiles.map((profile) => [
     profile.id,
-    `${profile.identity.cameraModel} · ${profile.identity.logMode.toUpperCase()}`,
+    `${profile.identity.cameraModel} Â· ${profile.identity.logMode.toUpperCase()}`,
   ]));
   const clampClipGrade = (plan: EditPlan, segment: EditPlan["segments"][number], grade: VideoEditGrade) => {
     const profile = findAvailableCameraProfile(segment.cameraProfileId ?? plan.cameraProfileId);
@@ -977,7 +977,7 @@ export default function AdminVideoEditorPage() {
         return;
       }
       setPresetName("");
-      setPresetNotice(`Saved “${result.preset.name}”.`);
+      setPresetNotice(`Saved â€œ${result.preset.name}â€.`);
       await loadWorkspace();
     } catch (error) {
       setPresetNotice(error instanceof Error ? error.message : "Could not save the preset.");
@@ -1000,7 +1000,7 @@ export default function AdminVideoEditorPage() {
       ...(settings.captionStyle ? { captionStyle: settings.captionStyle } : {}),
       ...(settings.branding ? { overlays: settings.branding.overlays as EditPlan["overlays"] } : {}),
     } : current);
-    setPresetNotice(`Applied “${preset.name}”. Review the draft before rendering.`);
+    setPresetNotice(`Applied â€œ${preset.name}â€. Review the draft before rendering.`);
   };
 
   const deleteProductionPreset = async (presetId: string) => {
@@ -1208,7 +1208,7 @@ export default function AdminVideoEditorPage() {
       uploadStorageProvider = result.storageProvider;
       const reportUploadFailure = async (response: Response) => {
         if (response.status === 413 && uploadStorageProvider === "LOCAL") {
-          return "This deployment is sending the video through its server and hit Vercel’s upload limit. Set VIDEO_EDIT_STORAGE_PROVIDER=r2 in Vercel and redeploy so the browser uploads directly to Cloudflare R2.";
+          return "This deployment is sending the video through its server and hit Vercelâ€™s upload limit. Set VIDEO_EDIT_STORAGE_PROVIDER=r2 in Vercel and redeploy so the browser uploads directly to Cloudflare R2.";
         }
         const detail = (await response.text().catch(() => "")).trim().slice(0, 300);
         return `Video upload failed (${response.status}${response.statusText ? ` ${response.statusText}` : ""}).${detail ? ` ${detail}` : ""}`;
@@ -1241,7 +1241,7 @@ export default function AdminVideoEditorPage() {
     } catch (error) {
       const message = error instanceof Error ? error.message : "Could not upload the video.";
       setPageError(uploadStorageProvider === "R2" && message.toLowerCase().includes("fetch")
-        ? "Could not reach Cloudflare R2 from this browser. Check the bucket CORS policy allows PUT requests from this site’s origin."
+        ? "Could not reach Cloudflare R2 from this browser. Check the bucket CORS policy allows PUT requests from this siteâ€™s origin."
         : message);
     } finally {
       setIsUploadingDirect(false);
@@ -1396,6 +1396,9 @@ export default function AdminVideoEditorPage() {
           whisperTranscription: useWhisperTranscription,
           whisperModel,
           hasMusicTrack: Boolean(selectedMusicFile),
+          stylePreset,
+          cameraProfileId,
+          loudnessPreset,
         });
         if (!result.success) throw new Error(result.error);
         created.push(result.jobId);
@@ -2144,7 +2147,7 @@ export default function AdminVideoEditorPage() {
         return;
       }
       updatePlanDraft(project.plan);
-      setPageError(`Imported project “${project.name}”.`);
+      setPageError(`Imported project â€œ${project.name}â€.`);
     } catch (error) {
       setPageError(error instanceof Error ? error.message : "Could not import the project.");
     }
@@ -2823,7 +2826,7 @@ export default function AdminVideoEditorPage() {
   const handleRestoreVersion = (version: PlanVersion) => {
     if (!version.plan) return;
     updatePlanDraft(version.plan);
-    setPageError(`Restored version “${version.name}”.`);
+    setPageError(`Restored version â€œ${version.name}â€.`);
   };
 
   const handleBatchExport = async () => {
@@ -2952,7 +2955,7 @@ export default function AdminVideoEditorPage() {
     const notes = review.issues.map((issue) => {
       const timing = issue.startSeconds === undefined
         ? ""
-        : `At ${formatTime(issue.startSeconds)}${issue.endSeconds === undefined ? "" : `–${formatTime(issue.endSeconds)}`}: `;
+        : `At ${formatTime(issue.startSeconds)}${issue.endSeconds === undefined ? "" : `â€“${formatTime(issue.endSeconds)}`}: `;
       return `- ${timing}${issue.description}`;
     });
     return `Revise the video using these advisory review notes. Fix likely defects while preserving the current creative direction and all choices not mentioned. Review the new render before approval.\n\n${review.summary}\n${notes.join("\n")}`.slice(0, 2000);
@@ -3039,7 +3042,7 @@ export default function AdminVideoEditorPage() {
   if (isLoading) {
     return (
       <div className="flex min-h-[50vh] items-center justify-center text-zinc-400">
-        <LoaderCircle className="mr-2 h-5 w-5 animate-spin" /> Loading video editor…
+        <LoaderCircle className="mr-2 h-5 w-5 animate-spin" /> Loading video editorâ€¦
       </div>
     );
   }
@@ -3092,7 +3095,7 @@ export default function AdminVideoEditorPage() {
             <Settings2 className="h-4 w-4" />
             <span className="hidden sm:inline">Studio settings</span>
           </button>
-          <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">↗</span></Link>
+          <Link href="/admin/ai-film" className="inline-flex items-center gap-2 rounded-xl border border-amber-700/60 bg-amber-400/10 px-3 py-2 text-[11px] font-semibold text-amber-200 transition hover:border-amber-400 hover:bg-amber-400/15"><Film className="h-4 w-4" />AI Film Studio<span aria-hidden="true">â†—</span></Link>
         </div>
       </header>
       <QueueHealthBanner />
@@ -3417,7 +3420,7 @@ export default function AdminVideoEditorPage() {
               </label>
               <button type="button" onClick={() => void handleGenerateShot()} disabled={!workspace?.videoGenerationAvailable || !selectedGalleryId || (generationTask === "EDIT" && !activeSourceVideo) || generationPrompt.trim().length < 10 || isGeneratingShot} className="col-span-2 inline-flex items-center justify-center gap-1 rounded border border-violet-700 bg-violet-950/50 px-2 py-1.5 text-[10px] font-medium text-violet-100 disabled:opacity-40">
                 {isGeneratingShot ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
-                {isGeneratingShot ? "Queueing…" : generationTask === "EDIT" ? "Transform source" : "Generate shot"}
+                {isGeneratingShot ? "Queueingâ€¦" : generationTask === "EDIT" ? "Transform source" : "Generate shot"}
               </button>
             </div>
             {!workspace?.videoGenerationAvailable && <p className="text-[10px] text-amber-300">Set GEMINI_API_KEY for the app and worker to enable video generation.</p>}
@@ -3425,7 +3428,7 @@ export default function AdminVideoEditorPage() {
             {workspace?.generatedShots.slice(0, 6).map((shot) => (
               <div key={shot.id} className="space-y-1 rounded border border-zinc-800 bg-zinc-950/60 p-2">
                 <div className="flex items-center justify-between gap-2 text-[10px]">
-                  <span className="font-medium text-zinc-200">{shot.status === "COMPLETED" ? "Ready" : shot.status === "FAILED" ? "Failed" : `${shot.status.toLowerCase()} · ${shot.progress}%`} · {shot.task === "EDIT" ? "AI edit" : "Generated"}</span>
+                  <span className="font-medium text-zinc-200">{shot.status === "COMPLETED" ? "Ready" : shot.status === "FAILED" ? "Failed" : `${shot.status.toLowerCase()} Â· ${shot.progress}%`} Â· {shot.task === "EDIT" ? "AI edit" : "Generated"}</span>
                   <span className="truncate text-zinc-500">{shot.galleryTitle}</span>
                 </div>
                 <p className="line-clamp-2 text-[10px] text-zinc-500">{shot.prompt}</p>
@@ -3483,7 +3486,7 @@ export default function AdminVideoEditorPage() {
               className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-white outline-none focus:border-amber-500"
             >
               <option value="AI">AI-assisted edit plan</option>
-              <option value="MANUAL">Manual starter cut — no AI call</option>
+              <option value="MANUAL">Manual starter cut â€” no AI call</option>
             </select>
             <span className="block text-xs text-zinc-500">
               {planningMode === "AI"
@@ -3528,7 +3531,7 @@ export default function AdminVideoEditorPage() {
                 <label className="block space-y-2 text-sm">
                   <span className="text-xs text-zinc-400">Video-understanding provider</span>
                   <div className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white">
-                    Google Gemini{workspace?.aiProviders.GEMINI ? "" : " — add GEMINI_API_KEY"}
+                    Google Gemini{workspace?.aiProviders.GEMINI ? "" : " â€” add GEMINI_API_KEY"}
                   </div>
                   <span className="block text-xs text-amber-200">
                     Gemini receives a temporary upload that the app deletes after analysis. Provider use may incur charges.
@@ -3570,9 +3573,9 @@ export default function AdminVideoEditorPage() {
                   }}
                   className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
                 >
-                  <option value="tiny">Tiny · fastest, lowest memory</option>
-                  <option value="base">Base · balanced</option>
-                  <option value="small">Small · higher accuracy, more memory</option>
+                  <option value="tiny">Tiny Â· fastest, lowest memory</option>
+                  <option value="base">Base Â· balanced</option>
+                  <option value="small">Small Â· higher accuracy, more memory</option>
                 </select>
                 <span className="block">The first run downloads the selected model if it is not cached.</span>
               </label>
@@ -3590,7 +3593,7 @@ export default function AdminVideoEditorPage() {
               className="block w-full text-sm text-zinc-400 file:mr-3 file:rounded-md file:border-0 file:bg-zinc-800 file:px-3 file:py-2 file:text-xs file:text-zinc-200"
             />
             <span className="block text-xs text-zinc-500">
-              MP3, WAV, M4A, AAC, or OGG · up to 100 MB. You can choose original audio, music only, or a mix.
+              MP3, WAV, M4A, AAC, or OGG Â· up to 100 MB. You can choose original audio, music only, or a mix.
             </span>
           </label>
 
@@ -3625,7 +3628,7 @@ export default function AdminVideoEditorPage() {
               <button type="button" onClick={handleCreateStoryDeliverables} disabled={isSubmitting || !workspace?.aiProviders.TEXT || (useVisualUnderstanding && !workspace?.aiProviders[visualProvider]) || !selectedGalleryId || selectedVideoIds.length === 0} className="inline-flex items-center gap-2 rounded-lg border border-violet-700 px-4 py-2 text-sm font-medium text-violet-100 hover:bg-violet-950/60 disabled:opacity-50">
                 Queue 3 story deliverables
               </button>
-              <p className="text-xs text-zinc-500">{VIDEO_STORY_DELIVERABLES.map((item) => `${item.label} · ${item.durationSeconds}s ${item.aspectRatio}`).join(" / ")}. Each uses the current creative direction.</p>
+              <p className="text-xs text-zinc-500">{VIDEO_STORY_DELIVERABLES.map((item) => `${item.label} Â· ${item.durationSeconds}s ${item.aspectRatio}`).join(" / ")}. Each uses the current creative direction.</p>
               {batchNotice && <p className="text-xs text-emerald-300">{batchNotice}</p>}
             </div>
           )}
@@ -3670,7 +3673,7 @@ export default function AdminVideoEditorPage() {
                   </div>
                   {jobDetail.status === "QUEUED" && (
                     <p className="mt-3 rounded-lg border border-amber-500/20 bg-amber-500/[.06] px-3 py-2 text-[11px] leading-5 text-amber-100/80">
-                      This app queues edits but does not run the background worker. Start <code className="rounded bg-black/30 px-1 py-0.5 text-amber-100">pnpm video:worker</code> locally, or deploy the worker container as a separate always-on service with the app’s database, R2, and Gemini environment variables. The worker is not started by Vercel.
+                      This app queues edits but does not run the background worker. Start <code className="rounded bg-black/30 px-1 py-0.5 text-amber-100">pnpm video:worker</code> locally, or deploy the worker container as a separate always-on service with the appâ€™s database, R2, and Gemini environment variables. The worker is not started by Vercel.
                     </p>
                   )}
                 </div>
@@ -3787,7 +3790,7 @@ export default function AdminVideoEditorPage() {
                     />
                   )}
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-2 font-mono text-[10px] text-zinc-500">
-                    <span>PROGRAM · {jobDetail.plan?.frameRate ?? 30} FPS</span>
+                    <span>PROGRAM Â· {jobDetail.plan?.frameRate ?? 30} FPS</span>
                     <div className="flex flex-wrap items-center gap-1">
                       <div className="flex flex-wrap gap-1" role="group" aria-label="Shuttle transport">
                         <button
@@ -3879,7 +3882,7 @@ export default function AdminVideoEditorPage() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/5 bg-zinc-950/80 px-3 py-2 font-mono text-[10px] text-zinc-500">
-                <span>PROGRAM · IDLE</span>
+                <span>PROGRAM Â· IDLE</span>
                 <span>00:00:00:00</span>
               </div>
             </div>
@@ -3940,7 +3943,7 @@ export default function AdminVideoEditorPage() {
                     {jobDetail.qualityReport.checks.map((check) => (
                       <div key={check.label} className="rounded border border-zinc-800 bg-zinc-950/60 p-2.5">
                         <div className="flex items-center gap-2 text-xs text-zinc-200">
-                          <span className={check.status === "PASS" ? "text-emerald-400" : "text-amber-400"}>{check.status === "PASS" ? "✓" : "!"}</span>
+                          <span className={check.status === "PASS" ? "text-emerald-400" : "text-amber-400"}>{check.status === "PASS" ? "âœ“" : "!"}</span>
                           {check.label}
                         </div>
                         <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">{check.detail}</p>
@@ -3952,14 +3955,14 @@ export default function AdminVideoEditorPage() {
                   )}
                   {jobDetail.qualityReport.editorialReview && (
                     <div className="space-y-2 rounded border border-zinc-800 bg-zinc-950/60 p-3">
-                      <h4 className="text-xs font-medium text-zinc-200">AI editorial notes · advisory</h4>
+                      <h4 className="text-xs font-medium text-zinc-200">AI editorial notes Â· advisory</h4>
                       <p className="text-xs text-zinc-400">{jobDetail.qualityReport.editorialReview.summary}</p>
                       {jobDetail.qualityReport.editorialReview.issues.length > 0 ? (
                         <div className="space-y-1.5">
                           {jobDetail.qualityReport.editorialReview.issues.map((issue, index) => (
                             <p key={`${issue.category}-${index}`} className={`text-xs ${issue.severity === "CHECK" ? "text-amber-200" : "text-zinc-400"}`}>
-                              {issue.startSeconds !== undefined ? `${formatTime(issue.startSeconds)}${issue.endSeconds !== undefined ? `–${formatTime(issue.endSeconds)}` : ""} · ` : ""}
-                              {issue.severity === "CHECK" ? "Check" : "Note"} · {issue.category.toLowerCase()} · {issue.description}
+                              {issue.startSeconds !== undefined ? `${formatTime(issue.startSeconds)}${issue.endSeconds !== undefined ? `â€“${formatTime(issue.endSeconds)}` : ""} Â· ` : ""}
+                              {issue.severity === "CHECK" ? "Check" : "Note"} Â· {issue.category.toLowerCase()} Â· {issue.description}
                             </p>
                           ))}
                         </div>
@@ -4101,9 +4104,9 @@ export default function AdminVideoEditorPage() {
                   </div>
                   {analysisCoverage && (
                     <div className="space-y-1.5 rounded border border-zinc-800 bg-zinc-950/50 p-3">
-                      <p className="text-xs font-medium text-zinc-300">Coverage check · {analysisCoverage.shotCount} shots, {analysisCoverage.highlightCount} highlights</p>
+                      <p className="text-xs font-medium text-zinc-300">Coverage check Â· {analysisCoverage.shotCount} shots, {analysisCoverage.highlightCount} highlights</p>
                       <div className="flex flex-wrap gap-1.5">
-                        {analysisCoverage.categories.map((category) => <span key={category.label} className={`rounded px-2 py-1 text-[10px] ${category.present ? "bg-emerald-950 text-emerald-300" : "bg-amber-950/70 text-amber-200"}`}>{category.present ? "✓" : "!"} {category.label}</span>)}
+                        {analysisCoverage.categories.map((category) => <span key={category.label} className={`rounded px-2 py-1 text-[10px] ${category.present ? "bg-emerald-950 text-emerald-300" : "bg-amber-950/70 text-amber-200"}`}>{category.present ? "âœ“" : "!"} {category.label}</span>)}
                         <span className="rounded bg-zinc-800 px-2 py-1 text-[10px] text-zinc-300">{analysisCoverage.movementVariety} camera moves</span>
                       </div>
                       {analysisCoverage.warnings.map((warning) => <p key={warning} className="text-[10px] text-amber-200">{warning}</p>)}
@@ -4118,22 +4121,22 @@ export default function AdminVideoEditorPage() {
                         <p className="text-sm text-zinc-200">Clip {clip.clipNumber}: {clip.summary}</p>
                         {(clip.shots ?? []).map((shot, index) => (
                           <p key={`shot-${shot.startSeconds}-${index}`} className="pl-3 text-xs text-emerald-200/90">
-                            {formatTime(shot.startSeconds)}–{formatTime(shot.endSeconds)} · {shot.shotType} · {shot.subjectDescription} · {shot.cameraMovement} ({Math.round(shot.confidence * 100)}% confidence)
+                            {formatTime(shot.startSeconds)}â€“{formatTime(shot.endSeconds)} Â· {shot.shotType} Â· {shot.subjectDescription} Â· {shot.cameraMovement} ({Math.round(shot.confidence * 100)}% confidence)
                           </p>
                         ))}
                         {clip.highlights.map((highlight, index) => (
                           <p key={`${highlight.startSeconds}-${index}`} className="pl-3 text-xs text-zinc-400">
-                            {formatTime(highlight.startSeconds)}–{formatTime(highlight.endSeconds)} · {highlight.description}
+                            {formatTime(highlight.startSeconds)}â€“{formatTime(highlight.endSeconds)} Â· {highlight.description}
                           </p>
                         ))}
                         {(clip.dialogue ?? []).map((cue, index) => (
                           <p key={`dialogue-${cue.startSeconds}-${index}`} className="pl-3 text-xs text-sky-200">
-                            {formatTime(cue.startSeconds)}–{formatTime(cue.endSeconds)} · {cue.speaker ? `${cue.speaker}: ` : ""}{cue.text}
+                            {formatTime(cue.startSeconds)}â€“{formatTime(cue.endSeconds)} Â· {cue.speaker ? `${cue.speaker}: ` : ""}{cue.text}
                           </p>
                         ))}
                         {(clip.audioHighlights ?? []).map((cue, index) => (
                           <p key={`audio-${cue.startSeconds}-${index}`} className="pl-3 text-xs text-violet-300">
-                            {formatTime(cue.startSeconds)}–{formatTime(cue.endSeconds)} · {cue.kind.toLowerCase()} · {cue.description}
+                            {formatTime(cue.startSeconds)}â€“{formatTime(cue.endSeconds)} Â· {cue.kind.toLowerCase()} Â· {cue.description}
                           </p>
                         ))}
                       </div>
@@ -4144,23 +4147,23 @@ export default function AdminVideoEditorPage() {
 
               {jobDetail.transcript && (
                 <section className="space-y-2 rounded-lg border border-violet-900/60 bg-violet-950/20 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2"><input value={transcriptSearch} onChange={(event) => setTranscriptSearch(event.target.value)} placeholder="Search transcript…" aria-label="Search transcript" className="rounded border border-violet-800/60 bg-black/30 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" /></div>
-                  <h3 className="font-medium text-violet-100">Local Whisper transcript · {jobDetail.transcript.model}</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><input value={transcriptSearch} onChange={(event) => setTranscriptSearch(event.target.value)} placeholder="Search transcriptâ€¦" aria-label="Search transcript" className="rounded border border-violet-800/60 bg-black/30 px-2 py-1.5 text-xs text-white placeholder:text-zinc-600" /></div>
+                  <h3 className="font-medium text-violet-100">Local Whisper transcript Â· {jobDetail.transcript.model}</h3>
                   <p className="text-xs text-violet-200/80">
                     {jobDetail.transcript.clips.map((clip) =>
-                      `Clip ${clip.clipNumber}: ${clip.words.length.toLocaleString()} words · ${clip.language}`
-                    ).join("  ·  ")}
+                      `Clip ${clip.clipNumber}: ${clip.words.length.toLocaleString()} words Â· ${clip.language}`
+                    ).join("  Â·  ")}
                   </p>
-                  {(() => { const suggestions = findTranscriptReviewSuggestions(jobDetail.transcript); const fillers = suggestions.filter((item) => item.kind === "FILLER").length; const silences = suggestions.filter((item) => item.kind === "SILENCE").length; return <div className="rounded border border-violet-900/40 bg-black/20 p-2 text-[10px] text-zinc-400"><span className="text-violet-200">Review suggestions:</span> {fillers} filler word{fillers === 1 ? "" : "s"} · {silences} long silence gap{silences === 1 ? "" : "s"}. These are advisory only; adjust the timeline manually before rendering.{suggestions.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{suggestions.slice(0, 12).map((suggestion, index) => <span key={`${suggestion.clipNumber}-${suggestion.startSeconds}-${index}`} className={`rounded px-1.5 py-1 ${suggestion.kind === "FILLER" ? "bg-amber-950/50 text-amber-200" : "bg-sky-950/50 text-sky-200"}`}>C{suggestion.clipNumber} · {suggestion.kind.toLowerCase()} · {suggestion.text}</span>)}</div>}</div>; })()}
+                  {(() => { const suggestions = findTranscriptReviewSuggestions(jobDetail.transcript); const fillers = suggestions.filter((item) => item.kind === "FILLER").length; const silences = suggestions.filter((item) => item.kind === "SILENCE").length; return <div className="rounded border border-violet-900/40 bg-black/20 p-2 text-[10px] text-zinc-400"><span className="text-violet-200">Review suggestions:</span> {fillers} filler word{fillers === 1 ? "" : "s"} Â· {silences} long silence gap{silences === 1 ? "" : "s"}. These are advisory only; adjust the timeline manually before rendering.{suggestions.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{suggestions.slice(0, 12).map((suggestion, index) => <span key={`${suggestion.clipNumber}-${suggestion.startSeconds}-${index}`} className={`rounded px-1.5 py-1 ${suggestion.kind === "FILLER" ? "bg-amber-950/50 text-amber-200" : "bg-sky-950/50 text-sky-200"}`}>C{suggestion.clipNumber} Â· {suggestion.kind.toLowerCase()} Â· {suggestion.text}</span>)}</div>}</div>; })()}
                   <div className="space-y-2">
                     {jobDetail.transcript.clips.map((clip) => (
                       <details key={clip.clipNumber} className="rounded border border-violet-900/40 bg-black/20 p-2">
-                        <summary className="cursor-pointer text-xs text-zinc-300">Review word timings · Clip {clip.clipNumber}</summary>
+                        <summary className="cursor-pointer text-xs text-zinc-300">Review word timings Â· Clip {clip.clipNumber}</summary>
                         <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1">
                           {clip.words.filter((word) => !transcriptSearch.trim() || word.text.toLowerCase().includes(transcriptSearch.trim().toLowerCase())).slice(0, 400).map((word, index) => (
                             <span
                               key={`${word.startSeconds}-${index}`}
-                              title={`${formatTime(word.startSeconds)}–${formatTime(word.endSeconds)}${word.confidence === undefined ? "" : ` · confidence ${Math.round(word.confidence * 100)}%`}`}
+                              title={`${formatTime(word.startSeconds)}â€“${formatTime(word.endSeconds)}${word.confidence === undefined ? "" : ` Â· confidence ${Math.round(word.confidence * 100)}%`}`}
                               className="text-[11px] text-violet-100"
                             >
                               <span className="mr-1 font-mono text-[9px] text-zinc-500">{formatTime(word.startSeconds)}</span>{word.text}
@@ -4184,7 +4187,7 @@ export default function AdminVideoEditorPage() {
                       <p className="mt-1 text-sm text-zinc-300">{jobDetail.plan.summary}</p>
                     )}
                     <p className="mt-1 text-xs capitalize text-zinc-400">
-                      {jobDetail.plan.quality} · {jobDetail.plan.aspectRatio} · {jobDetail.plan.framing} framing · {jobDetail.plan.style} grade · {jobDetail.plan.transition} transition · {jobDetail.plan.audio} audio
+                      {jobDetail.plan.quality} Â· {jobDetail.plan.aspectRatio} Â· {jobDetail.plan.framing} framing Â· {jobDetail.plan.style} grade Â· {jobDetail.plan.transition} transition Â· {jobDetail.plan.audio} audio
                     </p>
                     {jobDetail.plan.cameraProfileId && (
                       <p className="mt-1 text-[10px] text-sky-200/80">
@@ -4218,12 +4221,12 @@ export default function AdminVideoEditorPage() {
                           planSaveStatus === "error" ? "text-red-300" :
                             planSaveStatus === "saved" ? "text-emerald-300" : "text-zinc-400"
                         }`}>
-                          {planSaveStatus === "saving" ? "Saving…" :
+                          {planSaveStatus === "saving" ? "Savingâ€¦" :
                             planSaveStatus === "saved" ? "Draft saved" :
                               planSaveStatus === "error" ? "Save failed" : "Unsaved changes"}
                         </span>
                         <span className="hidden text-[10px] text-zinc-600 sm:inline" title="Live preview filters">
-                          {buildLivePreviewFilters(editedPlan).join(" · ") || "no filters"}
+                          {buildLivePreviewFilters(editedPlan).join(" Â· ") || "no filters"}
                         </span>
                         <span className="hidden h-4 border-l border-zinc-700 sm:block" />
                         <input
@@ -4291,7 +4294,7 @@ export default function AdminVideoEditorPage() {
                           <div className="flex flex-wrap gap-2">
                             {workspace?.presets.map((preset) => (
                               <div key={preset.id} className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-950 px-2 py-1">
-                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}{preset.scope === "studio" ? " · shared" : ""}</button>
+                                <button type="button" onClick={() => applyProductionPreset(preset)} className="text-xs text-zinc-200 hover:text-amber-200">{preset.name}{preset.scope === "studio" ? " Â· shared" : ""}</button>
                                 <button type="button" onClick={() => void deleteProductionPreset(preset.id)} aria-label={`Delete ${preset.name}`} className="text-zinc-600 hover:text-red-300"><Trash2 className="h-3 w-3" /></button>
                               </div>
                             ))}
@@ -4303,7 +4306,7 @@ export default function AdminVideoEditorPage() {
                               <option value="private">Private to me</option>
                               <option value="studio">Shared with studio</option>
                             </select>
-                            <button type="button" onClick={() => void saveProductionPreset()} disabled={isSavingPreset || !presetName.trim()} className="rounded border border-amber-700 px-2.5 py-1.5 text-xs text-amber-200 disabled:opacity-40">{isSavingPreset ? "Saving…" : "Save current profile"}</button>
+                            <button type="button" onClick={() => void saveProductionPreset()} disabled={isSavingPreset || !presetName.trim()} className="rounded border border-amber-700 px-2.5 py-1.5 text-xs text-amber-200 disabled:opacity-40">{isSavingPreset ? "Savingâ€¦" : "Save current profile"}</button>
                           </div>
                           {presetNotice && <p role="status" className="text-[10px] text-sky-200">{presetNotice}</p>}
                         </div>
@@ -4326,7 +4329,7 @@ export default function AdminVideoEditorPage() {
                               const selected = VIDEO_STYLE_PRESETS.find((preset) => preset.id === event.target.value);
                               if (selected) setStylePreset(selected.id);
                             }} className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-white">
-                              {VIDEO_STYLE_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label} — {preset.description}</option>)}
+                              {VIDEO_STYLE_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.label} â€” {preset.description}</option>)}
                             </select>
                           </label>
                           <button type="button" onClick={() => updatePlanDraft((current) => current ? applyVideoStylePreset(current, stylePreset) : current)} className="rounded border border-violet-700 px-2.5 py-1.5 text-xs text-violet-200 hover:bg-violet-950/50">Apply treatment to draft</button>
@@ -4342,7 +4345,7 @@ export default function AdminVideoEditorPage() {
                             >
                               {availableCameraProfiles.map((profile) => (
                                 <option key={profile.id} value={profile.id}>
-                                  {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                  {profile.name} â€” {profile.identity.logMode} Â· {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " Â· Studio"}
                                 </option>
                               ))}
                             </select>
@@ -4426,7 +4429,7 @@ export default function AdminVideoEditorPage() {
                                     }}
                                     className="rounded border border-sky-700 px-2.5 py-1.5 text-xs text-sky-100 hover:bg-sky-950/50 disabled:opacity-40"
                                   >
-                                    {matchBusy ? "Matching…" : "Match cameras"}
+                                    {matchBusy ? "Matchingâ€¦" : "Match cameras"}
                                   </button>
                                 </div>
                               );
@@ -4438,11 +4441,11 @@ export default function AdminVideoEditorPage() {
                               return (
                                 <div className="space-y-1 rounded border border-zinc-800 bg-zinc-950/40 p-2 text-[10px] text-zinc-400">
                                   <p className="uppercase tracking-wide text-zinc-500">
-                                    Saved match report — reference clip {report.referenceClipNumber}, strength {report.strength?.toFixed(2)}{report.createdAt ? `, ${new Date(report.createdAt).toLocaleString()}` : ""}
+                                    Saved match report â€” reference clip {report.referenceClipNumber}, strength {report.strength?.toFixed(2)}{report.createdAt ? `, ${new Date(report.createdAt).toLocaleString()}` : ""}
                                   </p>
                                   {report.results.map((item) => (
                                     <div key={item.clipNumber} className="border-t border-zinc-800 pt-1">
-                                      <p className="text-zinc-300">Clip {item.clipNumber} — {item.applied === false ? "not applied" : "applied"}, confidence {(item.confidence * 100).toFixed(0)}%</p>
+                                      <p className="text-zinc-300">Clip {item.clipNumber} â€” {item.applied === false ? "not applied" : "applied"}, confidence {(item.confidence * 100).toFixed(0)}%</p>
                                       {item.deltas && (
                                         <p className="font-mono">
                                           exp {Number(item.deltas.exposure ?? 0).toFixed(3)}, temp {Number(item.deltas.temperature ?? 0).toFixed(2)}, tint {Number(item.deltas.tint ?? 0).toFixed(2)}, contrast {Number(item.deltas.contrast ?? 1).toFixed(3)}, saturation {Number(item.deltas.saturation ?? 1).toFixed(3)}
@@ -4553,14 +4556,14 @@ export default function AdminVideoEditorPage() {
                             }}
                             className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                           >
-                            <option value={23.976}>23.976 fps — film</option>
-                            <option value={24}>24 fps — film</option>
-                            <option value={25}>25 fps — PAL</option>
-                            <option value={29.97}>29.97 fps — broadcast</option>
-                            <option value={30}>30 fps — web</option>
+                            <option value={23.976}>23.976 fps â€” film</option>
+                            <option value={24}>24 fps â€” film</option>
+                            <option value={25}>25 fps â€” PAL</option>
+                            <option value={29.97}>29.97 fps â€” broadcast</option>
+                            <option value={30}>30 fps â€” web</option>
                             <option value={50}>50 fps</option>
                             <option value={59.94}>59.94 fps</option>
-                            <option value={60}>60 fps — smooth motion</option>
+                            <option value={60}>60 fps â€” smooth motion</option>
                           </select>
                         </label>
                         <label className="space-y-1 text-xs text-zinc-400">
@@ -4592,8 +4595,8 @@ export default function AdminVideoEditorPage() {
                             }}
                             className="w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-white"
                           >
-                            <option value="fit">Fit — show entire clip</option>
-                            <option value="fill">Fill — crop to frame</option>
+                            <option value="fit">Fit â€” show entire clip</option>
+                            <option value="fill">Fill â€” crop to frame</option>
                           </select>
                         </label>
                         <label className="space-y-1 text-xs text-zinc-400">
@@ -4707,10 +4710,10 @@ export default function AdminVideoEditorPage() {
                             <span>Export range</span>
                             <span className="text-[10px] text-zinc-500">
                               {editedPlan.exportRange
-                                ? `${editedPlan.exportRange.startSeconds.toFixed(2)}s – ${editedPlan.exportRange.endSeconds.toFixed(2)}s ` +
+                                ? `${editedPlan.exportRange.startSeconds.toFixed(2)}s â€“ ${editedPlan.exportRange.endSeconds.toFixed(2)}s ` +
                                   `(${(editedPlan.exportRange.endSeconds - editedPlan.exportRange.startSeconds).toFixed(2)}s) of ` +
                                   `${getVideoEditDuration(editedPlan).toFixed(2)}s`
-                                : `Full sequence · ${getVideoEditDuration(editedPlan).toFixed(2)}s`}
+                                : `Full sequence Â· ${getVideoEditDuration(editedPlan).toFixed(2)}s`}
                             </span>
                           </div>
                           <div className="flex items-end gap-2">
@@ -4793,7 +4796,7 @@ export default function AdminVideoEditorPage() {
                               className="mt-0.5 accent-amber-500"
                             />
                             <span>
-                              Normalize loudness (EBU R128, −16 LUFS)
+                              Normalize loudness (EBU R128, âˆ’16 LUFS)
                               <span className="mt-0.5 block text-[10px] text-zinc-500">
                                 Applies a final one-pass loudnorm to the mixed program audio.
                               </span>
@@ -4909,7 +4912,7 @@ export default function AdminVideoEditorPage() {
                                     }}
                                     className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
                                   >
-                                    <option value="">Choose mic type…</option>
+                                    <option value="">Choose mic typeâ€¦</option>
                                     <option value="camera-mic">Camera mic</option>
                                     <option value="lav">Lav mic</option>
                                     <option value="room-mic">Room mic (with de-reverb)</option>
@@ -4952,7 +4955,7 @@ export default function AdminVideoEditorPage() {
                                   />
                                 </label>
                                 <label className="space-y-0.5 text-[10px] text-zinc-400">
-                                  <span>Noise reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB) · no noise-print asset</span>
+                                  <span>Noise reduction ({(editedPlan.audioChain?.noisePrint?.reductionDb ?? 12)} dB) Â· no noise-print asset</span>
                                   <input
                                     type="range" min={0} max={30} step={1}
                                     value={editedPlan.audioChain?.noisePrint?.reductionDb ?? 12}
@@ -4984,15 +4987,15 @@ export default function AdminVideoEditorPage() {
                                     className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-white"
                                   >
                                     <option value="off">Off</option>
-                                    <option value="social">Social — −14 LUFS, −1 dBTP</option>
-                                    <option value="web">Web — −16 LUFS, −1.5 dBTP</option>
-                                    <option value="broadcast">Broadcast — −23 LUFS, −1 dBTP</option>
-                                    <option value="cinema">Cinema — −27 LUFS, −1.5 dBTP</option>
+                                    <option value="social">Social â€” âˆ’14 LUFS, âˆ’1 dBTP</option>
+                                    <option value="web">Web â€” âˆ’16 LUFS, âˆ’1.5 dBTP</option>
+                                    <option value="broadcast">Broadcast â€” âˆ’23 LUFS, âˆ’1 dBTP</option>
+                                    <option value="cinema">Cinema â€” âˆ’27 LUFS, âˆ’1.5 dBTP</option>
                                   </select>
                                 </label>
                               </div>
                               <p className="text-[10px] text-zinc-500">
-                                Order: high-pass → noise print / denoise → voice isolation → de-reverb → EQ → de-esser → compressor → limiter → loudness target. Voice isolation and de-reverb models are optional; a missing model adds a job warning and falls back.
+                                Order: high-pass â†’ noise print / denoise â†’ voice isolation â†’ de-reverb â†’ EQ â†’ de-esser â†’ compressor â†’ limiter â†’ loudness target. Voice isolation and de-reverb models are optional; a missing model adds a job warning and falls back.
                               </p>
                             </div>
                           </div>
@@ -5054,7 +5057,7 @@ export default function AdminVideoEditorPage() {
                                 />
                               </label>
                               <label className="space-y-1 text-xs text-zinc-400">
-                                <span>Speed (×)</span>
+                                <span>Speed (Ã—)</span>
                                 <input
                                   type="number"
                                   min={0.25}
@@ -5130,8 +5133,8 @@ export default function AdminVideoEditorPage() {
                             <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
                               <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
                                 Speed ramp and freeze frame
-                                {segment.speedCurve ? " · ramp on" : ""}
-                                {segment.freezeFrame ? ` · freeze ${segment.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                                {segment.speedCurve ? " Â· ramp on" : ""}
+                                {segment.freezeFrame ? ` Â· freeze ${segment.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
                               </summary>
                               <div className="mt-2 space-y-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
@@ -5233,8 +5236,8 @@ export default function AdminVideoEditorPage() {
                             <details className="col-span-full rounded-lg border border-zinc-800 bg-zinc-950/40 p-2">
                               <summary className="cursor-pointer text-[11px] font-medium text-zinc-300">
                                 Stabilization and lens correction
-                                {segment.stabilize && segment.stabilize.mode !== "none" ? ` · stabilize ${segment.stabilize.mode}` : ""}
-                                {segment.lensCorrection && (Math.abs(segment.lensCorrection.k1) > 1e-6 || Math.abs(segment.lensCorrection.k2) > 1e-6) ? " · lens fix on" : ""}
+                                {segment.stabilize && segment.stabilize.mode !== "none" ? ` Â· stabilize ${segment.stabilize.mode}` : ""}
+                                {segment.lensCorrection && (Math.abs(segment.lensCorrection.k1) > 1e-6 || Math.abs(segment.lensCorrection.k2) > 1e-6) ? " Â· lens fix on" : ""}
                               </summary>
                               <div className="mt-2 space-y-2 text-[10px] text-zinc-400">
                                 <div className="flex flex-wrap items-end gap-2">
@@ -5305,7 +5308,7 @@ export default function AdminVideoEditorPage() {
                                   </button>
                                 </div>
                                 <p className="text-[10px] text-zinc-500">
-                                  Order: lens correction → stabilization → log conversion → grade → effect → motion. Stabilization needs spare pixels and does not fix rolling shutter. Very short clips (under 1 s) are skipped.
+                                  Order: lens correction â†’ stabilization â†’ log conversion â†’ grade â†’ effect â†’ motion. Stabilization needs spare pixels and does not fix rolling shutter. Very short clips (under 1 s) are skipped.
                                 </p>
                               </div>
                             </details>
@@ -5355,7 +5358,7 @@ export default function AdminVideoEditorPage() {
                                           </option>
                                           {availableCameraProfiles.map((profile) => (
                                             <option key={profile.id} value={profile.id}>
-                                              {profile.name} — {profile.identity.logMode} · {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " · Studio"}
+                                              {profile.name} â€” {profile.identity.logMode} Â· {profile.identity.bitDepth}-bit{profile.isBuiltIn ? "" : " Â· Studio"}
                                             </option>
                                           ))}
                                         </select>
@@ -5401,7 +5404,7 @@ export default function AdminVideoEditorPage() {
                                     </div>
                                     <p className="text-[10px] text-sky-200/80">
                                       {effectiveProfile
-                                        ? `Active on this clip: ${effectiveProfile.name} · ${effectiveProfile.identity.logMode} · ${effectiveProfile.identity.bitDepth}-bit${segment.cameraProfileId ? " (clip override)" : ""}`
+                                        ? `Active on this clip: ${effectiveProfile.name} Â· ${effectiveProfile.identity.logMode} Â· ${effectiveProfile.identity.bitDepth}-bit${segment.cameraProfileId ? " (clip override)" : ""}`
                                         : "No camera profile on this clip"}
                                     </p>
                                   </div>
@@ -5555,7 +5558,7 @@ export default function AdminVideoEditorPage() {
                               <div className="mt-3 space-y-2 border-t border-zinc-800 pt-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-zinc-400">
                                   <span>
-                                    Keyframes ({segment.keyframes?.length ?? 0}/12) — each channel eases from one keyframe to the next; times are seconds inside this clip.
+                                    Keyframes ({segment.keyframes?.length ?? 0}/12) â€” each channel eases from one keyframe to the next; times are seconds inside this clip.
                                   </span>
                                   <div className="flex gap-1">
                                     <button
@@ -5664,7 +5667,7 @@ export default function AdminVideoEditorPage() {
                                 onClick={() => handleSlipSegment(index, -0.5)}
                                 className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
                               >
-                                slip ◀
+                                slip â—€
                               </button>
                               <button
                                 type="button"
@@ -5673,7 +5676,7 @@ export default function AdminVideoEditorPage() {
                                 onClick={() => handleSlipSegment(index, 0.5)}
                                 className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
                               >
-                                slip ▶
+                                slip â–¶
                               </button>
                               {index < editedPlan.segments.length - 1 && (
                                 <>
@@ -5684,7 +5687,7 @@ export default function AdminVideoEditorPage() {
                                     onClick={() => handleRollCut(index, -0.5)}
                                     className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
                                   >
-                                    roll ◀
+                                    roll â—€
                                   </button>
                                   <button
                                     type="button"
@@ -5693,7 +5696,7 @@ export default function AdminVideoEditorPage() {
                                     onClick={() => handleRollCut(index, 0.5)}
                                     className="rounded px-1.5 py-1 text-[10px] text-zinc-400 hover:bg-zinc-800"
                                   >
-                                    roll ▶
+                                    roll â–¶
                                   </button>
                                 </>
                               )}
@@ -6221,7 +6224,7 @@ export default function AdminVideoEditorPage() {
                       <div className="space-y-2 rounded-lg border border-zinc-800 p-3">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
-                            <h4 className="text-xs font-medium text-zinc-300">Captions — SRT and WebVTT</h4>
+                            <h4 className="text-xs font-medium text-zinc-300">Captions â€” SRT and WebVTT</h4>
                             <p className="mt-0.5 text-[10px] text-zinc-500">
                               Import cues, edit them, burn them into the next render, or download the sequence captions.
                             </p>
@@ -6317,7 +6320,7 @@ export default function AdminVideoEditorPage() {
                             Replace cues
                           </button>
                           <span className="self-center text-[10px] text-zinc-500">
-                              {editedPlan.captions?.length ?? 0}/200 cues · burned in at the selected position
+                              {editedPlan.captions?.length ?? 0}/200 cues Â· burned in at the selected position
                           </span>
                         </div>
                         <div className="grid gap-2 rounded border border-zinc-800 bg-zinc-950/50 p-2 sm:grid-cols-[100px_100px_80px_1fr_auto]">
@@ -6381,7 +6384,7 @@ export default function AdminVideoEditorPage() {
                               placeholder="Language"
                             />
                             <button type="button" onClick={() => void translateCaptions()} disabled={isTranslatingCaptions || !(editedPlan.captions?.length) || captionTargetLanguage.trim().length < 2 || !workspace?.aiProviders.TEXT} className="rounded border border-violet-800 px-2 py-1.5 text-[10px] text-violet-200 disabled:opacity-40">
-                              {isTranslatingCaptions ? "Translating…" : "Translate"}
+                              {isTranslatingCaptions ? "Translatingâ€¦" : "Translate"}
                             </button>
                           </div>
                         </div>
@@ -6613,7 +6616,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerSlip(index, -0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ◀
+                                  â—€
                                 </button>
                                 <button
                                   type="button"
@@ -6622,7 +6625,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerSlip(index, 0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ▶
+                                  â–¶
                                 </button>
                                 <span className="ml-2 mr-1 text-[9px] uppercase tracking-wide text-zinc-600">Roll in</span>
                                 <button
@@ -6631,7 +6634,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerRoll(index, "in", -0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ◀
+                                  â—€
                                 </button>
                                 <button
                                   type="button"
@@ -6639,7 +6642,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerRoll(index, "in", 0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ▶
+                                  â–¶
                                 </button>
                                 <span className="ml-2 mr-1 text-[9px] uppercase tracking-wide text-zinc-600">Roll out</span>
                                 <button
@@ -6648,7 +6651,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerRoll(index, "out", -0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ◀
+                                  â—€
                                 </button>
                                 <button
                                   type="button"
@@ -6656,7 +6659,7 @@ export default function AdminVideoEditorPage() {
                                   onClick={() => handleLayerRoll(index, "out", 0.5)}
                                   className="rounded border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
                                 >
-                                  ▶
+                                  â–¶
                                 </button>
                               </div>
                               <button
@@ -6987,7 +6990,7 @@ export default function AdminVideoEditorPage() {
                                         }}
                                         className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-800"
                                       >
-                                        Trim…
+                                        Trimâ€¦
                                       </button>
                                       <button
                                         type="button"
@@ -7016,9 +7019,9 @@ export default function AdminVideoEditorPage() {
                                     </div>
                                     <details className="col-span-full rounded border border-zinc-800 bg-zinc-950/40 p-1.5">
                                       <summary className="cursor-pointer text-[10px] font-medium text-zinc-300">
-                                        Speed ramp · output {getTrackClipDuration(clip).toFixed(2)}s from {(clip.sourceEndSeconds - clip.sourceStartSeconds).toFixed(2)}s of source
-                                        {clip.speedCurve ? " · ramp on" : ""}
-                                        {clip.freezeFrame ? ` · freeze ${clip.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
+                                        Speed ramp Â· output {getTrackClipDuration(clip).toFixed(2)}s from {(clip.sourceEndSeconds - clip.sourceStartSeconds).toFixed(2)}s of source
+                                        {clip.speedCurve ? " Â· ramp on" : ""}
+                                        {clip.freezeFrame ? ` Â· freeze ${clip.freezeFrame.durationSeconds.toFixed(1)}s` : ""}
                                       </summary>
                                       <div className="mt-2 space-y-2">
                                         <SpeedRampEditor
@@ -7080,7 +7083,7 @@ export default function AdminVideoEditorPage() {
                       {jobDetail.plan.segments.map((segment, index) => (
                         <div key={`${segment.clipNumber}-${index}`} className="flex justify-between text-xs text-zinc-300">
                           <span>Clip {segment.clipNumber}</span>
-                          <span>{formatTime(segment.startSeconds)} – {formatTime(segment.endSeconds)}</span>
+                          <span>{formatTime(segment.startSeconds)} â€“ {formatTime(segment.endSeconds)}</span>
                         </div>
                       ))}
                     </div>
@@ -7462,7 +7465,7 @@ export default function AdminVideoEditorPage() {
               return (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold text-zinc-100">Trim monitor · Clip {segment.clipNumber}</h2>
+                    <h2 className="text-sm font-semibold text-zinc-100">Trim monitor Â· Clip {segment.clipNumber}</h2>
                     <button type="button" onClick={() => setTrimMonitorIndex(null)} className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800">Close</button>
                   </div>
                   {assetId ? (
@@ -7515,8 +7518,8 @@ export default function AdminVideoEditorPage() {
                     </label>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
-                    <span>Source: {formatTimecode(0, editedPlan.frameRate)}–{formatTimecode(sourceDuration, editedPlan.frameRate)}</span>
-                    <span>Selected: {formatTimecode(segment.startSeconds, editedPlan.frameRate)}–{formatTimecode(segment.endSeconds, editedPlan.frameRate)}</span>
+                    <span>Source: {formatTimecode(0, editedPlan.frameRate)}â€“{formatTimecode(sourceDuration, editedPlan.frameRate)}</span>
+                    <span>Selected: {formatTimecode(segment.startSeconds, editedPlan.frameRate)}â€“{formatTimecode(segment.endSeconds, editedPlan.frameRate)}</span>
                     <span>Duration: {(segment.endSeconds - segment.startSeconds).toFixed(2)}s</span>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -7563,7 +7566,7 @@ export default function AdminVideoEditorPage() {
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <h2 className="text-sm font-semibold text-zinc-100">
-                    Trim monitor · {track.name} · Clip {clip.clipNumber}
+                    Trim monitor Â· {track.name} Â· Clip {clip.clipNumber}
                   </h2>
                   <button type="button" onClick={() => setTrimTrackClip(null)} className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800">Close</button>
                 </div>
@@ -7611,7 +7614,7 @@ export default function AdminVideoEditorPage() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-zinc-400">
                   <span>Timeline in: {formatTimecode(clip.timelineStartSeconds, editedPlan.frameRate)}</span>
-                  <span>Selected: {formatTimecode(clip.sourceStartSeconds, editedPlan.frameRate)}–{formatTimecode(clip.sourceEndSeconds, editedPlan.frameRate)}</span>
+                  <span>Selected: {formatTimecode(clip.sourceStartSeconds, editedPlan.frameRate)}â€“{formatTimecode(clip.sourceEndSeconds, editedPlan.frameRate)}</span>
                   <span>Duration: {getSegmentOutputDuration(clip).toFixed(2)}s</span>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -7688,3 +7691,4 @@ export default function AdminVideoEditorPage() {
     </div>
   );
 }
+
