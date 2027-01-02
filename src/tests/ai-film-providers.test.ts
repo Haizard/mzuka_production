@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildMinimaxVideoRequest, generateLumaVideo, generateMinimaxVideo, generateRunwayVideo } from "@/lib/ai-film-providers";
+import { buildFalVideoRequest, buildMinimaxVideoRequest, generateLumaVideo, generateMinimaxVideo, generateRunwayVideo, getFalImageToVideoModelId } from "@/lib/ai-film-providers";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -126,5 +126,23 @@ describe("AI film provider adapters", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect((await promise).providerJobId).toBe("luma-1");
     expect(calls).toHaveLength(3);
+  });
+
+  it("locks the Wan Flash endpoint and the 720p silent 5-second request body", () => {
+    vi.stubEnv("FAL_IMAGE_TO_VIDEO_MODEL_ID", "kling/v4/image-to-video");
+    expect(getFalImageToVideoModelId()).toBe("wan/v2.6/image-to-video/flash");
+    const body = buildFalVideoRequest({
+      modelId: "wan/v2.6/image-to-video/flash",
+      request: { prompt: "A character runs.", durationSeconds: 10, resolution: "1080p", aspectRatio: "16:9", imageUrl: "data:image/jpeg;base64,abc" },
+      imageUrl: "data:image/jpeg;base64,abc",
+    });
+    expect(body).toEqual(expect.objectContaining({
+      resolution: "720p",
+      duration: "5",
+      generate_audio: false,
+      enable_prompt_expansion: false,
+      multi_shots: false,
+    }));
+    expect(body).not.toHaveProperty("audio_url");
   });
 });

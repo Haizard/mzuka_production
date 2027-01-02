@@ -157,11 +157,13 @@ export function normalizeAiFilmSceneShots(candidate: unknown, input: {
     const action = textValue(shot.action ?? shot.description ?? shot.subject, shotType, 5, 500);
     const prompt = textValue(shot.prompt ?? shot.visualPrompt ?? shot.visual_prompt ?? shot.description ?? `${shotType}. ${action}`, `${shotType}. ${action}`, 20, 1200);
     const requestedCharacters = stringArrayValue(shot.characterNames ?? shot.character_names ?? shot.characters ?? shot.cast);
-    const characterNames = [...new Set(requestedCharacters.map((name) => canonicalName(name, input.characterNames)).filter((name): name is string => Boolean(name)))].slice(0, 8);
-    const requestedLocation = typeof (shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) : "";
-    const locationName = canonicalName(requestedLocation, input.locationNames) ?? fallbackLocation;
+    // Keep unknown names instead of silently dropping them so the coverage validator can reject
+    // and repair out-of-catalogue bindings rather than binding the shot to the wrong entity.
+    const characterNames = [...new Set(requestedCharacters.map((name) => canonicalName(name, input.characterNames) ?? name).filter(Boolean))].slice(0, 8);
+    const requestedLocation = typeof (shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting) === "string" ? String(shot.locationName ?? shot.location_name ?? shot.location ?? shot.setting).trim() : "";
+    const locationName = requestedLocation ? (canonicalName(requestedLocation, input.locationNames) ?? requestedLocation) : fallbackLocation;
     const requestedProps = stringArrayValue(shot.propNames ?? shot.prop_names ?? shot.props ?? shot.keyProps ?? shot.key_props);
-    const propNames = [...new Set(requestedProps.map((name) => canonicalName(name, availablePropNames)).filter((name): name is string => Boolean(name)))].slice(0, 8);
+    const propNames = [...new Set(requestedProps.map((name) => canonicalName(name, availablePropNames) ?? name).filter(Boolean))].slice(0, 8);
     const duration = Math.min(15, Math.max(3, Math.round(numberValue(shot.durationSeconds ?? shot.duration_seconds ?? shot.duration ?? shot.length) ?? fallbackDuration)));
     const dialogue = typeof (shot.dialogue ?? shot.line) === "string" ? String(shot.dialogue ?? shot.line).trim().slice(0, 600) : "";
     return {
@@ -323,6 +325,7 @@ export async function generateAiFilmSceneCoverage(input: {
     if (Math.abs(total - input.scene.targetRuntimeSeconds) > input.scene.targetRuntimeSeconds * 0.15) throw new Error("Shot durations must cover the scene runtime within 15%. Regenerate the scene coverage.");
     if (parsed.shots.some((shot, index) => shot.shotNumber !== index + 1)) throw new Error("Shot numbers must be sequential from 1 within each scene.");
     if (parsed.shots.some((shot) => shot.characterNames.some((name) => !allowedCharacterNames.has(name)) || !allowedLocationNames.has(shot.locationName) || (shot.propNames ?? []).some((name) => !allowedPropNames.has(name)))) throw new Error("A shot refers to a character, location, or prop outside this episode's approved story bible.");
+    if (parsed.shots.some((shot) => /\bslow[- ]motion\b/i.test(`${shot.prompt} ${shot.action} ${shot.cameraDirection}`))) throw new Error("Slow-motion wording is not allowed; shots must describe real-time 1x visible action progression.");
     return { coverage: parsed, shotTotalSeconds: total };
   };
   let result: ReturnType<typeof parseCoverage>;
@@ -334,7 +337,7 @@ export async function generateAiFilmSceneCoverage(input: {
     const minShots = Math.max(1, Math.ceil(input.scene.targetRuntimeSeconds / 15));
     const maxShots = Math.min(20, Math.max(minShots, Math.floor(input.scene.targetRuntimeSeconds / 3)));
     const repaired = await generatePlannerTextWithFallback(
-      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, propNames, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings. propNames must contain only exact prop names from the story bible or an empty array.",
+      "Return ONLY valid JSON. Do not use markdown, comments, explanations, or code fences. Return exactly one object with a shots array. Do not wrap it in coverage, shotList, scene, or any other key. Every shot must contain shotNumber, durationSeconds, prompt, cameraDirection, action, characterNames, locationName, propNames, continuityIn, and continuityOut; dialogue is optional. Use numbers for shotNumber and durationSeconds, not strings. characterNames, locationName, and propNames must contain only exact names from the story bible catalogue or an empty array. Describe real-time 1x visible action progression (start pose to end pose) in every shot; never write slow motion or near-static holds.",
       `${prompt}\n\nYour previous response was invalid: ${message}\nUse between ${minShots} and ${maxShots} shots, each 3-15 seconds, whose durations sum to approximately ${input.scene.targetRuntimeSeconds} seconds.\nConvert it into the required object with a top-level shots array.\n\nINVALID RESPONSE:\n${raw}`,
       { maxTokens: 7000, temperature: 0.1, responseMimeType: "application/json", preferPaid: true, minimaxOnly: true, model: getMinimaxFilmTextModel("episode"), effort: "low" },
     );

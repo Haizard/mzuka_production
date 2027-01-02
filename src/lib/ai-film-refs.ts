@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { buildAiFilmPresetPromptBlock, getAiFilmStylePreset } from "@/lib/ai-film-presets";
-import { resolveAiFilmEpisodeVariantState } from "@/lib/ai-film-quality";
+import { resolveAiFilmEpisodeVariantState, stripLegacyAiFilmMotionSuffix } from "@/lib/ai-film-quality";
 
 function styleInstruction(stylePreset?: string | null) {
   return getAiFilmStylePreset(stylePreset).prompt;
@@ -231,9 +231,10 @@ export function buildAiFilmShotKeyframePrompt(input: {
   const props = input.propNames?.length ? `Key props visible: ${input.propNames.join(", ")}.` : "";
   const propDetails = input.propDescriptions?.length ? `Prop design lock: ${input.propDescriptions.join(" | ")}.` : "";
   const camera = input.cameraDirection ? `Camera/composition: ${input.cameraDirection}.` : "";
-  const action = input.action ? `Action moment: ${input.action}.` : "";
+  const action = input.action ? `Action moment (capture the clear start pose of this visible action progression): ${input.action}.` : "";
   const style = input.styleBlock ? `${input.styleBlock}.` : "";
-  return `Create a cinematic film still keyframe for this shot (16:9 widescreen). ${names} ${characterDetails} ${location} ${locationDetails} ${props} ${propDetails} ${camera} ${action} Shot description: ${input.shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent with the references. No text, no logos, no watermark.`.replace(/\s+/g, " ").trim().slice(0, 3800);
+  const shotPrompt = stripLegacyAiFilmMotionSuffix(input.shotPrompt ?? "");
+  return `Create a cinematic film still keyframe for this shot (16:9 widescreen). ${names} ${characterDetails} ${location} ${locationDetails} ${props} ${propDetails} ${camera} ${action} Shot description: ${shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent with the references. No text, no logos, no watermark.`.replace(/\s+/g, " ").trim().slice(0, 3800);
 }
 
 export async function queueMissingAiFilmShotKeyframeJobs(input: {

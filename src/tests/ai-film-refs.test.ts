@@ -40,4 +40,17 @@ describe("AI film reference and keyframe prompts", () => {
     expect(prompt).toContain("Stylized high-end donghua 3D animation");
     expect(prompt).not.toContain("${");
   });
+
+  it("strips legacy static motion suffixes from the shot prompt inside keyframe prompts", () => {
+    const prompt = buildAiFilmShotKeyframePrompt({
+      shotPrompt: "Tumaini turns toward the gate. Subtle natural motion, stable camera, no cuts, no text, no subtitles.",
+      cameraDirection: "Medium shot, slow push in",
+      action: "Turning toward the gate",
+      locationName: "Village gate",
+      characterNames: ["Tumaini"],
+      characterDescriptions: ["Tumaini: green jacket"],
+    });
+    expect(prompt).not.toContain("Subtle natural motion");
+    expect(prompt).toContain("start pose");
+  });
 });

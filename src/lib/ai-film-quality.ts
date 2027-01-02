@@ -1,5 +1,195 @@
 import { buildAiFilmPresetPromptBlock } from "@/lib/ai-film-presets";
 
+export const AI_FILM_REAL_TIME_MOTION_DIRECTIVE = "MOTION / PLAYBACK SPEED: Real-time natural movement at normal 1x speed across the full 5-second clip. Show clear visible action progression from start pose to end pose; the camera move or subject action must complete within the shot. No slow motion, no slow-motion effect, no time stretching, no freeze-frame, no near-static hold; no cuts, no text, no subtitles.";
+
+const LEGACY_MOTION_SUFFIX_PATTERNS = [
+  /\s*Subtle natural motion,\s*stable camera,\s*no cuts,\s*no text,\s*no subtitles\.?/gi,
+  /\s*Subtle natural motion\.?/gi,
+  /\s*Gentle natural motion,\s*calm atmosphere\.?/gi,
+  /\s*restrained natural motion\.?/gi,
+];
+
+/** Removes legacy static/slow-motion prompt suffixes from stored shot prompts before queueing. */
+export function stripLegacyAiFilmMotionSuffix(prompt: string) {
+  let cleaned = prompt ?? "";
+  for (const pattern of LEGACY_MOTION_SUFFIX_PATTERNS) cleaned = cleaned.replace(pattern, " ");
+  return cleaned.replace(/\s+/g, " ").trim();
+}
+
+export function ensureAiFilmRealTimeMotionPrompt(prompt: string) {
+  const cleaned = stripLegacyAiFilmMotionSuffix(prompt);
+  if (/MOTION \/ PLAYBACK SPEED:/i.test(prompt) && /MOTION \/ PLAYBACK SPEED:/i.test(cleaned)) return prompt;
+  if (/MOTION \/ PLAYBACK SPEED:/i.test(cleaned)) return cleaned;
+  return cleaned ? `${cleaned}\n${AI_FILM_REAL_TIME_MOTION_DIRECTIVE}` : AI_FILM_REAL_TIME_MOTION_DIRECTIVE;
+}
+
+export type AiFilmContinuityState = {
+  summary?: string;
+  locationName?: string;
+  locationId?: string;
+  timeOfDay?: string;
+  setAngle?: string;
+  screenDirection?: string;
+  characterIds?: string[];
+  propIds?: string[];
+  wardrobe?: Record<string, string>;
+  propStates?: string[];
+  injuries?: string[];
+  emotionalState?: string;
+};
+
+function continuityString(record: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 600);
+  }
+  return undefined;
+}
+
+function continuityStringArray(record: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = record[key];
+    if (!Array.isArray(value)) continue;
+    const items = [...new Set(value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0).map((entry) => entry.trim().slice(0, 160)))].slice(0, 30);
+    if (items.length) return items;
+  }
+  return undefined;
+}
+
+export function normalizeAiFilmContinuityState(value: unknown): AiFilmContinuityState {
+  if (typeof value === "string") return value.trim() ? { summary: value.trim().slice(0, 600) } : {};
+  const record = asObject(value);
+  if (!record) return {};
+  const state: AiFilmContinuityState = {};
+  const summary = continuityString(record, ["summary", "continuity", "description", "state"]);
+  const locationName = continuityString(record, ["locationName", "location_name", "location"]);
+  const locationId = continuityString(record, ["locationId", "location_id"]);
+  const timeOfDay = continuityString(record, ["timeOfDay", "time_of_day", "time"]);
+  const setAngle = continuityString(record, ["setAngle", "set_angle", "angle", "cameraAngle"]);
+  const screenDirection = continuityString(record, ["screenDirection", "screen_direction", "direction"]);
+  const emotionalState = continuityString(record, ["emotionalState", "emotional_state", "emotion"]);
+  const characterIds = continuityStringArray(record, ["characterIds", "character_ids"]);
+  const propIds = continuityStringArray(record, ["propIds", "prop_ids"]);
+  const propStates = continuityStringArray(record, ["propStates", "prop_states"]);
+  const injuries = continuityStringArray(record, ["injuries", "injury"]);
+  const wardrobeRecord = asObject(record.wardrobe ?? record.wardrobes);
+  let wardrobe: Record<string, string> | undefined;
+  if (wardrobeRecord) {
+    const entries = Object.entries(wardrobeRecord)
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim().length > 0)
+      .map(([key, entry]) => [key, entry.trim().slice(0, 240)]);
+    if (entries.length) wardrobe = Object.fromEntries(entries);
+  }
+  if (summary) state.summary = summary;
+  if (locationName) state.locationName = locationName;
+  if (locationId) state.locationId = locationId;
+  if (timeOfDay) state.timeOfDay = timeOfDay;
+  if (setAngle) state.setAngle = setAngle;
+  if (screenDirection) state.screenDirection = screenDirection;
+  if (emotionalState) state.emotionalState = emotionalState;
+  if (characterIds) state.characterIds = characterIds;
+  if (propIds) state.propIds = propIds;
+  if (propStates) state.propStates = propStates;
+  if (injuries) state.injuries = injuries;
+  if (wardrobe) state.wardrobe = wardrobe;
+  return state;
+}
+
+export function inferAiFilmTimeOfDay(text: string) {
+  const haystack = (text ?? "").toLowerCase();
+  if (/\b(night|nighttime|midnight|after dark|moonlit)\b/.test(haystack)) return "night";
+  if (/\b(dawn|sunrise|first light)\b/.test(haystack)) return "dawn";
+  if (/\b(morning|daybreak)\b/.test(haystack)) return "morning";
+  if (/\b(noon|midday|afternoon)\b/.test(haystack)) return "day";
+  if (/\b(sunset|dusk|twilight|evening|golden hour)\b/.test(haystack)) return "sunset";
+  if (/\b(day|daylight|sunny)\b/.test(haystack)) return "day";
+  return "unspecified";
+}
+
+export function buildAiFilmContinuityBinding(input: {
+  base?: unknown;
+  locationName?: string | null;
+  locationId?: string | null;
+  characterIds?: string[];
+  propIds?: string[];
+  timeOfDay?: string | null;
+  setAngle?: string | null;
+  screenDirection?: string | null;
+  characterStates?: Array<{ name: string; continuityState?: unknown; episodeVariants?: unknown }>;
+  episodeNumber?: number;
+}) {
+  const state: AiFilmContinuityState = { ...normalizeAiFilmContinuityState(input.base) };
+  if (input.locationName && !state.locationName) state.locationName = input.locationName;
+  if (input.locationId) state.locationId = input.locationId;
+  if (input.characterIds?.length) state.characterIds = [...new Set(input.characterIds)];
+  if (input.propIds?.length) state.propIds = [...new Set(input.propIds)];
+  if (input.timeOfDay && (!state.timeOfDay || state.timeOfDay === "unspecified")) state.timeOfDay = input.timeOfDay;
+  if (input.setAngle) state.setAngle = input.setAngle;
+  if (input.screenDirection) state.screenDirection = input.screenDirection;
+  if (input.characterStates?.length) {
+    const wardrobe: Record<string, string> = { ...(state.wardrobe ?? {}) };
+    for (const character of input.characterStates) {
+      const resolved = resolveAiFilmEpisodeVariantState(character.continuityState, character.episodeVariants, input.episodeNumber);
+      const rawWardrobe = asObject(resolved.state)?.wardrobe;
+      if (typeof rawWardrobe === "string" && rawWardrobe.trim()) wardrobe[character.name] = rawWardrobe.trim();
+    }
+    if (Object.keys(wardrobe).length) state.wardrobe = wardrobe;
+  }
+  return state;
+}
+
+export function validateAiFilmContinuityBinding(input: {
+  value: unknown;
+  characterIds?: string[];
+  propIds?: string[];
+  requireVisualDirection?: boolean;
+}) {
+  const state = normalizeAiFilmContinuityState(input.value);
+  const issues: Array<{ severity: "HIGH" | "MEDIUM"; category: AiFilmQaCategory; message: string }> = [];
+  if (!state.locationName) issues.push({ severity: "MEDIUM", category: "CONTINUITY", message: "Continuity state has no locationName binding." });
+  if (!state.timeOfDay) issues.push({ severity: "MEDIUM", category: "CONTINUITY", message: "Continuity state has no timeOfDay binding." });
+  if (input.requireVisualDirection && !state.setAngle && !state.screenDirection) {
+    issues.push({ severity: "MEDIUM", category: "CONTINUITY", message: "Continuity state has no setAngle or screenDirection binding." });
+  }
+  if (input.characterIds?.length && (!state.wardrobe || Object.keys(state.wardrobe).length === 0) && !state.summary) {
+    issues.push({ severity: "MEDIUM", category: "CONTINUITY", message: "Continuity state has no wardrobe binding for on-screen characters." });
+  }
+  if (input.characterIds?.length && state.characterIds && input.characterIds.some((id) => !state.characterIds!.includes(id))) {
+    issues.push({ severity: "HIGH", category: "CONTINUITY", message: "Continuity characterIds disagree with the shot's canonical characterIds." });
+  }
+  if (input.propIds?.length && state.propIds && input.propIds.some((id) => !state.propIds!.includes(id))) {
+    issues.push({ severity: "MEDIUM", category: "CONTINUITY", message: "Continuity propIds disagree with the shot's canonical propIds." });
+  }
+  return { state, issues };
+}
+
+export function validateAiFilmVisualIdentityReferences(shots: Array<{
+  shotNumber: number;
+  status: string;
+  keyframeAssetId?: string | null;
+  referenceAssetIds?: unknown;
+  characterIds?: unknown;
+}>) {
+  const issues: Array<{ severity: "HIGH" | "MEDIUM"; category: AiFilmQaCategory; message: string }> = [];
+  for (const shot of shots) {
+    const characterIds = Array.isArray(shot.characterIds) ? shot.characterIds.filter((id): id is string => typeof id === "string") : [];
+    if (shot.status === "APPROVED" && shot.keyframeAssetId !== undefined && !shot.keyframeAssetId) {
+      issues.push({ severity: "HIGH", category: "IDENTITY", message: `Shot ${shot.shotNumber} was approved without an identity keyframe reference.` });
+    }
+    if (shot.keyframeAssetId === undefined) continue;
+    const refs = Array.isArray(shot.referenceAssetIds) ? shot.referenceAssetIds.filter((id): id is string => typeof id === "string") : [];
+    if (characterIds.length > 0 && refs.length === 0 && shot.status === "APPROVED") {
+      // Legacy episodes generated before reference binding was persisted have empty referenceAssetIds;
+      // surface this as a review warning instead of retroactively blocking their delivery QA.
+      issues.push({ severity: "MEDIUM", category: "IDENTITY", message: `Shot ${shot.shotNumber} has on-screen characters but no bound character reference images.` });
+    }
+    if (characterIds.length > 0 && !shot.keyframeAssetId && ["GENERATING", "REVIEW", "APPROVED"].includes(shot.status)) {
+      issues.push({ severity: "HIGH", category: "IDENTITY", message: `Shot ${shot.shotNumber} has no keyframe image to anchor visual identity.` });
+    }
+  }
+  return { pass: !issues.some((issue) => issue.severity === "HIGH"), issues };
+}
+
 export type AiFilmProvider = "OPENROUTER" | "GEMINI" | "RUNWAY" | "VEO" | "KLING" | "LUMA" | "FAL" | "MINIMAX" | "COMFYUI" | "BYTEPLUS";
 export type AiFilmProviderTask = "SHOT_VIDEO" | "MOTION_REFERENCE" | "LIP_SYNC" | "TRAILER" | "ASSEMBLY";
 
@@ -54,7 +244,7 @@ export type AiFilmContinuityInput = {
   characters: Array<{ id: string; name: string; referenceAssetIds: unknown; lockedReferenceAssetId?: string | null; continuityState: unknown }>;
   locations: Array<{ id: string; name: string; referenceAssetIds?: unknown; lockedReferenceAssetId?: string | null; continuityState: unknown }>;
   props?: Array<{ id: string; name: string; referenceAssetIds?: unknown; lockedReferenceAssetId?: string | null; continuityState?: unknown }>;
-  scenes: Array<{ sceneNumber: number; heading: string; continuityIn: unknown; continuityOut: unknown; continuityGraph: unknown; shots: Array<{ id: string; shotNumber: number; characterIds: unknown; propIds?: unknown; continuityIn: unknown; continuityOut: unknown; durationSeconds: number; status: string }> }>;
+  scenes: Array<{ sceneNumber: number; heading: string; continuityIn: unknown; continuityOut: unknown; continuityGraph: unknown; shots: Array<{ id: string; shotNumber: number; characterIds: unknown; propIds?: unknown; continuityIn: unknown; continuityOut: unknown; durationSeconds: number; status: string; keyframeAssetId?: string | null; referenceAssetIds?: unknown; stateSnapshot?: unknown }> }>;
   voiceRecords: Array<{ shotId: string | null; episodeId: string | null; consentStatus: string; lipSyncStatus: string }>;
   continuityLedger?: unknown;
 };
@@ -74,6 +264,11 @@ export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
   for (const scene of input.scenes) {
     const location = `Scene ${scene.sceneNumber} - ${scene.heading}`;
     if (!scene.continuityIn || !scene.continuityOut || !scene.continuityGraph) warnings.push({ severity: "MEDIUM", location, message: "Scene continuity graph is incomplete; validate time, location, wardrobe, props, blocking, and emotional state." });
+    for (const [edgeLabel, edgeValue] of [["in", scene.continuityIn], ["out", scene.continuityOut]] as const) {
+      if (!edgeValue) continue;
+      const binding = validateAiFilmContinuityBinding({ value: edgeValue });
+      for (const issue of binding.issues) warnings.push({ severity: issue.severity, location, message: `Scene continuity ${edgeLabel}: ${issue.message}` });
+    }
     for (const shot of scene.shots) {
       const shotLocation = `${location} - Shot ${shot.shotNumber}`;
       if (shot.durationSeconds < 3 || shot.durationSeconds > 15) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot duration is outside the provider-safe 3-15 second range." });
@@ -82,11 +277,18 @@ export function validateAiFilmContinuity(input: AiFilmContinuityInput) {
       for (const id of ids) if (!characters.has(id)) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot references a character outside the canonical story bible." });
       const propIds = Array.isArray(shot.propIds) ? shot.propIds.filter((id): id is string => typeof id === "string") : [];
       for (const id of propIds) if (!props.has(id)) warnings.push({ severity: "HIGH", location: shotLocation, message: "Shot references a prop outside the canonical prop inventory." });
+      for (const [edgeLabel, edgeValue] of [["in", shot.continuityIn], ["out", shot.continuityOut]] as const) {
+        if (!edgeValue) continue;
+        const binding = validateAiFilmContinuityBinding({ value: edgeValue, characterIds: ids, propIds, requireVisualDirection: true });
+        for (const issue of binding.issues) warnings.push({ severity: issue.severity, location: shotLocation, message: `Shot continuity ${edgeLabel}: ${issue.message}` });
+      }
       if (ids.length && shot.status === "APPROVED") {
         const voice = input.voiceRecords.find((record) => record.shotId === shot.id);
         if (voice && (!["GRANTED", "NOT_REQUIRED"].includes(voice.consentStatus) || voice.lipSyncStatus !== "APPROVED")) warnings.push({ severity: "HIGH", location: shotLocation, message: "Voice consent and lip-sync approval must be complete before final approval." });
       }
     }
+    const identity = validateAiFilmVisualIdentityReferences(scene.shots.map((shot) => ({ shotNumber: shot.shotNumber, status: shot.status, keyframeAssetId: shot.keyframeAssetId, referenceAssetIds: shot.referenceAssetIds, characterIds: shot.characterIds })));
+    for (const issue of identity.issues) warnings.push({ severity: issue.severity, location, message: issue.message });
   }
 
   const ledgerRoot = input.continuityLedger && typeof input.continuityLedger === "object" && !Array.isArray(input.continuityLedger)
@@ -378,8 +580,9 @@ export function compileAiFilmShotCanonPrompt(input: {
 }) {
   const presetBlock = buildAiFilmPresetPromptBlock({ stylePreset: input.stylePreset, cameraGrammarPreset: input.cameraGrammarPreset });
   const propStates = input.propStates?.filter(Boolean) ?? [];
+  const basePrompt = stripLegacyAiFilmMotionSuffix(input.basePrompt);
   return [
-    input.basePrompt,
+    basePrompt,
     presetBlock,
     `CANONICAL CHARACTER STATES: ${input.characterStates.join(" | ") || "none"}`,
     propStates.length ? `CANONICAL PROP STATES: ${propStates.join(" | ")}` : "",
@@ -389,6 +592,7 @@ export function compileAiFilmShotCanonPrompt(input: {
     input.previousShotEndState ? `PREVIOUS SHOT END STATE (match at cut): ${JSON.stringify(input.previousShotEndState)}` : "",
     input.ledgerContext ? `CONTINUITY LEDGER CONTEXT: ${JSON.stringify(input.ledgerContext).slice(0, 1600)}` : "",
     `CAMERA/BLOCKING: ${input.cameraDirection ?? "preserve screen direction and eyelines"}`,
+    AI_FILM_REAL_TIME_MOTION_DIRECTIVE,
     "Do not change face, age, wardrobe, props, location geography, lighting direction, or screen direction unless explicitly stated.",
   ].filter(Boolean).join("\n");
 }
@@ -431,6 +635,16 @@ export function validateAiFilmShotForApproval(input: {
     const location = input.locations.find((entry) => entry.name.toLowerCase() === locationName.toLowerCase());
     if (!location) issues.push({ severity: "HIGH", category: "ENVIRONMENT", message: `Shot location "${locationName}" is missing from the story bible.` });
     else if (!hasRef(location)) issues.push({ severity: "MEDIUM", category: "ENVIRONMENT", message: `Location "${location.name}" has no reference image yet.` });
+  }
+  for (const [edgeLabel, edgeValue] of [["in", shot.continuityIn], ["out", shot.continuityOut]] as const) {
+    const binding = validateAiFilmContinuityBinding({ value: edgeValue, characterIds, propIds, requireVisualDirection: true });
+    for (const issue of binding.issues) {
+      issues.push({
+        severity: issue.severity === "HIGH" ? "HIGH" : "MEDIUM",
+        category: issue.category,
+        message: `Shot continuity ${edgeLabel}: ${issue.message}`,
+      });
+    }
   }
   return { pass: !issues.some((issue) => issue.severity === "HIGH"), issues };
 }

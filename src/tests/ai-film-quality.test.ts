@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildShotContinuityPrompt, compareAiFilmShotRevisions, selectAiFilmProvider, validateAiFilmContinuity } from "@/lib/ai-film-quality";
+import { AI_FILM_REAL_TIME_MOTION_DIRECTIVE, buildAiFilmContinuityBinding, buildShotContinuityPrompt, compareAiFilmShotRevisions, ensureAiFilmRealTimeMotionPrompt, selectAiFilmProvider, stripLegacyAiFilmMotionSuffix, validateAiFilmContinuity } from "@/lib/ai-film-quality";
 
 describe("AI film quality gates", () => {
   it("routes motion work to a configured specialist with an executable adapter", () => {
@@ -44,5 +44,43 @@ describe("AI film quality gates", () => {
     const result = compareAiFilmShotRevisions([{ id: "old", status: "FAILED", outputKey: null, createdAt: "2026-01-01", result: null, error: "x" }, { id: "new", status: "COMPLETED", outputKey: "out", createdAt: "2026-01-02", result: { durationSeconds: 8 }, error: null }]);
     expect(result[0]?.id).toBe("new");
     expect(result[0]?.hasOutput).toBe(true);
+  });
+
+  it("strips legacy static motion suffixes and enforces real-time motion in compiled prompts", () => {
+    const legacy = "Tumaini turns and runs into the trees. Subtle natural motion, stable camera, no cuts, no text, no subtitles.";
+    expect(stripLegacyAiFilmMotionSuffix(legacy)).toBe("Tumaini turns and runs into the trees.");
+    const compiled = buildShotContinuityPrompt({ basePrompt: legacy, characterStates: ["Tumaini: green jacket"], continuityIn: "night" });
+    expect(compiled).not.toContain("Subtle natural motion");
+    expect(compiled).toContain(AI_FILM_REAL_TIME_MOTION_DIRECTIVE);
+  });
+
+  it("upgrades stored prompts to real-time motion without duplicating the directive", () => {
+    const legacy = "Tumaini crosses the courtyard. Preserve the exact faces, costumes, and environment from the reference images. Subtle natural motion, stable camera, no cuts, no text, no subtitles.";
+    const upgraded = ensureAiFilmRealTimeMotionPrompt(legacy);
+    expect(upgraded).not.toContain("Subtle natural motion");
+    expect(upgraded).toContain(AI_FILM_REAL_TIME_MOTION_DIRECTIVE);
+    expect(ensureAiFilmRealTimeMotionPrompt(upgraded)).toBe(upgraded);
+  });
+
+  it("binds structured continuity to canonical entity ids and wardrobe", () => {
+    const binding = buildAiFilmContinuityBinding({
+      base: { summary: "Tumaini enters the village", locationName: "Kijiji", setAngle: "wide establishing" },
+      locationId: "loc-1",
+      characterIds: ["char-1"],
+      propIds: ["prop-1"],
+      timeOfDay: "sunset",
+      screenDirection: "left to right",
+      characterStates: [{ name: "Tumaini", continuityState: { wardrobe: "worn green jacket" } }],
+      episodeNumber: 2,
+    });
+    expect(binding).toMatchObject({
+      locationId: "loc-1",
+      locationName: "Kijiji",
+      timeOfDay: "sunset",
+      characterIds: ["char-1"],
+      propIds: ["prop-1"],
+      screenDirection: "left to right",
+      wardrobe: { Tumaini: "worn green jacket" },
+    });
   });
 });

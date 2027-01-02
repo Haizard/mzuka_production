@@ -8,7 +8,7 @@ type MinimaxVideoOptions = { apiKey?: string; pollIntervalMs?: number; timeoutMs
 
 // Current fal.ai video models (Kling 2.1 endpoints are deprecated upstream).
 export const DEFAULT_FAL_TEXT_TO_VIDEO_MODEL_ID = "kling/v4/text-to-video";
-export const DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID = "kling/v4/image-to-video";
+export const DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID = "wan/v2.6/image-to-video/flash";
 export const DEFAULT_MINIMAX_VIDEO_MODEL_ID = "MiniMax-H3";
 
 function unquoteEnvValue(value: string | undefined) {
@@ -19,13 +19,9 @@ export function getFalTextToVideoModelId(env: Record<string, string | undefined>
   return env.FAL_VIDEO_MODEL_ID?.trim() || DEFAULT_FAL_TEXT_TO_VIDEO_MODEL_ID;
 }
 
-export function getFalImageToVideoModelId(env: Record<string, string | undefined> = process.env) {
-  const explicit = env.FAL_IMAGE_TO_VIDEO_MODEL_ID?.trim();
-  if (explicit) return explicit;
-  const configured = env.FAL_VIDEO_MODEL_ID?.trim();
-  if (!configured) return DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID;
-  if (configured.includes("/text-to-video")) return configured.replace("/text-to-video", "/image-to-video");
-  if (configured.includes("/image-to-video")) return configured;
+export function getFalImageToVideoModelId(_env: Record<string, string | undefined> = process.env) {
+  // Production lock: image-conditioned AI film shots always use the Wan Flash endpoint.
+  // Ignore endpoint drift from environment variables so a stale worker env cannot switch models mid-series.
   return DEFAULT_FAL_IMAGE_TO_VIDEO_MODEL_ID;
 }
 
@@ -237,11 +233,12 @@ export function buildFalVideoRequest(input: { modelId: string; request: VideoReq
 
   if (model.startsWith("wan/") && model.includes("image-to-video")) {
     if (!useImage) throw new Error("Wan image-to-video requires a keyframe image_url.");
+    // Locked production contract for Wan image-to-video: silent 5-second 720p.
     const body: Record<string, unknown> = {
       prompt: request.prompt,
       image_url: imageUrl,
-      resolution: resolution === "4k" ? "1080p" : resolution,
-      duration: String(durationSeconds),
+      resolution: "720p",
+      duration: "5",
       generate_audio: false,
       enable_prompt_expansion: false,
       multi_shots: false,
