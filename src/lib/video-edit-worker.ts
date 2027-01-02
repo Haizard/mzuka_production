@@ -1167,11 +1167,17 @@ async function processAiImageJob(jobId: string, workspace: string) {
           const arr = Array.isArray(ids) ? ids.filter((v): v is string => typeof v === "string") : [];
           return locked ? [locked, ...arr.filter((v) => v !== locked)] : arr;
         };
+        // Character reference portraits come first so every character in the
+        // shot keeps the same face, age and wardrobe. Location, prop and shot
+        // references follow when slots remain.
+        const characterRefs = characters.map((c) => preferred(c.referenceAssetIds, c.lockedReferenceAssetId)[0]).filter((v): v is string => Boolean(v));
+        const locationRefs = locations.map((l) => preferred(l.referenceAssetIds, l.lockedReferenceAssetId)[0]).filter((v): v is string => Boolean(v));
+        const propRefs = props.map((p) => preferred(p.referenceAssetIds, p.lockedReferenceAssetId)[0]).filter((v): v is string => Boolean(v));
         const boundRefs = [...new Set([
+          ...characterRefs,
+          ...locationRefs,
+          ...propRefs,
           ...refIds,
-          ...characters.flatMap((c) => preferred(c.referenceAssetIds, c.lockedReferenceAssetId)),
-          ...locations.flatMap((l) => preferred(l.referenceAssetIds, l.lockedReferenceAssetId)),
-          ...props.flatMap((p) => preferred(p.referenceAssetIds, p.lockedReferenceAssetId)),
         ])].slice(0, 8);
 
         const loadRefBytes = async (ref: string): Promise<Buffer | null> => {
@@ -1193,12 +1199,20 @@ async function processAiImageJob(jobId: string, workspace: string) {
         };
 
         const sheetImages: Array<{ bytes: Buffer; label: string }> = [];
-        if (source?.bytes?.length) sheetImages.push({ bytes: source.bytes, label: "source" });
-        if (sceneAnchorShot?.keyframeAssetId) {
+        // Fill the sheet with character and location references first, then the
+        // scene anchor when a slot remains. The previous-frame chain is only
+        // used when there are no character references to anchor identity.
+        for (const ref of boundRefs) {
+          if (sheetImages.length >= 3) break;
+          const b = await loadRefBytes(ref);
+          if (b?.length) sheetImages.push({ bytes: b, label: "reference" });
+        }
+        if (sheetImages.length === 0 && source?.bytes?.length) sheetImages.push({ bytes: source.bytes, label: "source" });
+        if (sceneAnchorShot?.keyframeAssetId && sheetImages.length < 4) {
           const b = await loadRefBytes(`aiimage:${sceneAnchorShot.keyframeAssetId}`);
           if (b?.length) sheetImages.push({ bytes: b, label: "scene-anchor" });
         }
-        if (!sceneAnchorShot?.keyframeAssetId && previousShot?.selectedOutputKey && previousShot.selectedOutputStorageProvider) {
+        if (!sceneAnchorShot?.keyframeAssetId && characterRefs.length === 0 && sheetImages.length < 4 && previousShot?.selectedOutputKey && previousShot.selectedOutputStorageProvider) {
           try {
             const srcVideo = join(workspace, "prev-shot.mp4");
             if (previousShot.selectedOutputStorageProvider === "LOCAL") await copyLocalMediaToFile(previousShot.selectedOutputKey, srcVideo, MAX_OUTPUT_BYTES);
@@ -1212,11 +1226,6 @@ async function processAiImageJob(jobId: string, workspace: string) {
               if (b.length) sheetImages.push({ bytes: b, label: "previous-frame" });
             }
           } catch {}
-        }
-        for (const ref of boundRefs) {
-          if (sheetImages.length >= 4) break;
-          const b = await loadRefBytes(ref);
-          if (b?.length) sheetImages.push({ bytes: b, label: "reference" });
         }
         if (sheetImages.length > 1) {
           const { composeReferenceSheet } = await import("@/lib/ai-film-continuity");

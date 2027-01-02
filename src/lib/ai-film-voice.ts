@@ -9,7 +9,7 @@ export type AiFilmDialogueLine = {
 };
 
 export type AiFilmVoiceSynthesisResult = {
-  provider: "MINIMAX" | "OPENROUTER";
+  provider: "MINIMAX" | "OPENROUTER" | "GOOGLE";
   model: string;
   voice: string;
   path: string;
@@ -242,8 +242,42 @@ async function synthesizeWithOpenRouter(input: { text: string; speaker?: string;
 }
 
 /**
+ * Free fallback: Google Translate text-to-speech. Needs no API key, so an
+ * episode still gets a voice when the paid providers are not available.
+ * Long lines are split into chunks and the MP3 parts are joined.
+ */
+async function synthesizeWithGoogleTranslate(input: { text: string; speaker?: string; outputPath: string }): Promise<AiFilmVoiceSynthesisResult> {
+  const clean = input.text.replace(/\s+/g, " ").trim();
+  if (!clean) throw new Error("Google Translate TTS needs text.");
+  const chunks: string[] = [];
+  let rest = clean;
+  while (rest.length > 180) {
+    let cut = rest.lastIndexOf(" ", 180);
+    if (cut < 60) cut = 180;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  const parts: Buffer[] = [];
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=en&client=tw-ob&q=${encodeURIComponent(chunk)}`;
+    const response = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0", "Accept": "audio/mpeg" },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`Google Translate TTS failed (HTTP ${response.status}).`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) throw new Error("Google Translate TTS returned no audio data.");
+    parts.push(bytes);
+  }
+  await writeFile(input.outputPath, Buffer.concat(parts));
+  return { provider: "GOOGLE", model: "translate_tts", voice: "en", path: input.outputPath };
+}
+
+/**
  * Generate one spoken dialogue line. Tries MiniMax TTS first, then OpenRouter
- * speech, so a configured key on either service gives the episode a voice.
+ * speech, then the free Google Translate voice, so the episode gets a voice
+ * even when no paid speech key is configured.
  */
 export async function synthesizeAiFilmVoiceLine(input: {
   text: string;
@@ -251,7 +285,7 @@ export async function synthesizeAiFilmVoiceLine(input: {
   outputPath: string;
 }): Promise<AiFilmVoiceSynthesisResult> {
   const errors: string[] = [];
-  for (const provider of [synthesizeWithMinimax, synthesizeWithOpenRouter]) {
+  for (const provider of [synthesizeWithMinimax, synthesizeWithOpenRouter, synthesizeWithGoogleTranslate]) {
     try {
       return await provider(input);
     } catch (error) {

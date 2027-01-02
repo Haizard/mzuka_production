@@ -234,7 +234,7 @@ export function buildAiFilmShotKeyframePrompt(input: {
   const action = input.action ? `Action moment (capture the clear start pose of this visible action progression): ${input.action}.` : "";
   const style = input.styleBlock ? `${input.styleBlock}.` : "";
   const shotPrompt = stripLegacyAiFilmMotionSuffix(input.shotPrompt ?? "");
-  return `Create a cinematic film still keyframe for this shot (16:9 widescreen). ${names} ${characterDetails} ${location} ${locationDetails} ${props} ${propDetails} ${camera} ${action} Shot description: ${shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent with the references. No text, no logos, no watermark.`.replace(/\s+/g, " ").trim().slice(0, 3800);
+  return `Create a cinematic film still keyframe for this shot (16:9 widescreen). ${names} ${characterDetails} ${location} ${locationDetails} ${props} ${propDetails} ${camera} ${action} Shot description: ${shotPrompt} ${style} Keep character identity, wardrobe, prop design, environment, lighting, and composition consistent with the references. If the reference image has several panels, treat them as separate reference photos and draw ONE single full-frame cinematic image with the same people and place; never copy the panel grid, borders, or split screen. No text, no logos, no watermark.`.replace(/\s+/g, " ").trim().slice(0, 3800);
 }
 
 export async function queueMissingAiFilmShotKeyframeJobs(input: {
