@@ -1535,7 +1535,7 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
   const timelineScenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, durationSeconds: true, dialogue: true, characterIds: true } } } });
   const approvedShots = timelineScenes.flatMap((scene) => scene.shots);
   const projectCharacters = await prisma.aiFilmCharacter.findMany({ where: { projectId: episode.projectId }, select: { id: true, name: true } });
-  const screenplayDialogueByShotId = resolveAiFilmShotDialogueMap({ scenes: timelineScenes, characters: projectCharacters });
+  const screenplayDialogueByShotId = resolveAiFilmShotDialogueMap({ scenes: timelineScenes, characters: projectCharacters, episodeScreenplay: episode.screenplay });
   const resolveShotDialogue = (shotId: unknown, dialogue: unknown) => {
     if (typeof dialogue === "string" && dialogue.trim()) return dialogue;
     return typeof shotId === "string" ? screenplayDialogueByShotId.get(shotId) ?? "" : "";
@@ -1684,6 +1684,8 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
   let cues: Array<{ startSeconds: number; endSeconds: number; text: string; speaker?: string }> = [];
   let language = request.language;
   let source = "SCRIPT_TIMED_DRAFT";
+  let approvedShotCount = 0;
+  let subtitleCharacterCount = 0;
   if (isWhisperEnabled() && await isLocalWhisperAvailable()) {
     const transcript = await transcribeVideoSourcesWithWhisper([sourcePath], [videoInfo.duration], workspace, "small", () => assertAiFilmJobProcessing(job.id));
     const clip = transcript.clips[0];
@@ -1696,8 +1698,10 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
   if (!cues.length) {
     const subtitleScenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, durationSeconds: true, dialogue: true, characterIds: true } } } });
     const subtitleCharacters = await prisma.aiFilmCharacter.findMany({ where: { projectId: episode.projectId }, select: { id: true, name: true } });
-    const subtitleDialogueMap = resolveAiFilmShotDialogueMap({ scenes: subtitleScenes, characters: subtitleCharacters });
+    const subtitleDialogueMap = resolveAiFilmShotDialogueMap({ scenes: subtitleScenes, characters: subtitleCharacters, episodeScreenplay: episode.screenplay });
     const shots = subtitleScenes.flatMap((scene) => scene.shots.map((shot) => ({ durationSeconds: shot.durationSeconds, dialogue: (shot.dialogue ?? "").trim() ? shot.dialogue : subtitleDialogueMap.get(shot.id) ?? null })));
+    approvedShotCount = shots.length;
+    subtitleCharacterCount = subtitleCharacters.length;
     const plannedDuration = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
     const durationDelta = plannedDuration > 0 ? videoInfo.duration - plannedDuration : 0;
     const introOffsetSeconds = durationDelta > 1 && durationDelta < 30 ? durationDelta : 0;
@@ -1720,7 +1724,7 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
   const filteredCues = cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) }));
   await assertAiFilmJobProcessing(job.id);
   if (!filteredCues.length) {
-    console.warn(`[ai-film] Subtitle job ${job.id} found no spoken lines in the episode audio or shot dialogue. Saved an empty draft for manual subtitles.`);
+    console.warn(`[ai-film] Subtitle job ${job.id} found no spoken lines in the episode audio or shot dialogue (approvedShots=${approvedShotCount}, characters=${subtitleCharacterCount}, episodeScreenplayChars=${(episode.screenplay ?? "").length}). Saved an empty draft for manual subtitles.`);
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: [], subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryReadyAt: null, status: "SUBTITLE_EDIT" } });
       await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { cueCount: 0, language, source, warning: "No spoken lines were detected in the episode audio or shot dialogue. Add manual subtitles before delivery." }, finishedAt: new Date() } });

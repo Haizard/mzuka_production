@@ -57,26 +57,91 @@ export function parseAiFilmDialogueLines(dialogue: string | null | undefined): A
   return lines;
 }
 
+function matchCharacterName(rawName: string, names: Map<string, string>): string | undefined {
+  const key = rawName.trim().replace(/\s+/g, " ").toLowerCase();
+  if (!key) return undefined;
+  const direct = names.get(key);
+  if (direct) return direct;
+  for (const [nameKey, original] of names) {
+    if (nameKey.split(/\s+/)[0] === key) return original;
+    if (nameKey.startsWith(`${key} `) || key.startsWith(`${nameKey} `)) return original;
+  }
+  return undefined;
+}
+
 /**
- * Pull spoken lines out of a scene screenplay block. Only accepts a
- * "Name: line" prefix when the name matches a known story character.
+ * Pull spoken lines out of a screenplay block. Accepts "Name: line" inline
+ * format and standard screenplay format (speaker name on its own line,
+ * optional parenthetical, then one or more dialogue lines). Speaker names
+ * are matched against story characters, or accepted when they are ALL CAPS.
  */
 export function extractScreenplayDialogueLines(screenplay: string | null | undefined, characterNames: string[]): AiFilmDialogueLine[] {
   const raw = (screenplay ?? "").trim();
   if (!raw) return [];
   const names = new Map(characterNames.map((name) => [name.trim().toLowerCase(), name.trim()]));
   const lines: AiFilmDialogueLine[] = [];
-  for (const part of raw.split(/\r?\n+/)) {
-    let text = part.trim().replace(/^[*_#>-]+/, "").replace(/[*_]+/g, "").trim();
-    if (!text) continue;
-    const match = text.match(/^([A-Za-z][A-Za-z0-9 .'\-]{0,48}?)\s*(?:\([^)]*\))?\s*:\s*(.+)$/);
-    if (!match) continue;
-    const speaker = names.get(match[1]!.trim().toLowerCase());
-    const spoken = match[2]!.trim().replace(/^["“](.*)["”]$/, "$1").trim();
-    if (!speaker || spoken.length < 2) continue;
-    lines.push({ speaker, text: spoken });
+  const rows = raw.split(/\r?\n/).map((part) => part.trim().replace(/^[*_#>-]+/, "").replace(/[*_]+/g, "").trim());
+  const isAllCapsName = (value: string) => /^[A-Z][A-Z0-9 .'\-]{0,40}$/.test(value) && !/^\s*(INT|EXT|INT\/EXT|SCENE|CUT|FADE)\b/.test(value) && value.split(/\s+/).length <= 4;
+  const cleanSpoken = (value: string) => value.trim().replace(/^["“'](.*)["”']$/, "$1").trim();
+  const speakerFromRow = (row: string): string | undefined => {
+    const withoutDirection = row.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+    const known = matchCharacterName(withoutDirection, names);
+    if (known) return known;
+    const caps = row.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+    return isAllCapsName(caps) ? caps : undefined;
+  };
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    if (!row) continue;
+    const inline = row.match(/^([A-Za-z][A-Za-z0-9 .'\-]{0,48}?)\s*(?:\([^)]*\))?\s*:\s*(.+)$/);
+    if (inline) {
+      const label = inline[1]!.trim();
+      const speaker = matchCharacterName(label, names) ?? (isAllCapsName(label) ? label : undefined);
+      if (!speaker) continue;
+      const spoken = cleanSpoken(inline[2]!);
+      if (spoken.length < 2) continue;
+      lines.push({ speaker, text: spoken });
+      continue;
+    }
+    // Standard format: a speaker line alone, then parentheticals and dialogue
+    // lines until a blank line or the next speaker heading.
+    const standalone = row.match(/^([A-Za-z][A-Za-z0-9 .'\-]{0,40})(?:\s*\([^)]*\))?$/);
+    if (!standalone) continue;
+    const speaker = speakerFromRow(row);
+    if (!speaker) continue;
+    const collected: string[] = [];
+    let cursor = index + 1;
+    for (; cursor < rows.length; cursor += 1) {
+      const next = rows[cursor]!;
+      if (!next) break;
+      if (/^\([^)]*\)$/.test(next)) continue;
+      if (speakerFromRow(next) && next.split(/\s+/).length <= 4) break;
+      collected.push(next);
+    }
+    const spoken = cleanSpoken(collected.join(" "));
+    if (spoken.length >= 2) lines.push({ speaker, text: spoken });
+    index = cursor - 1;
   }
   return lines;
+}
+
+function assignDialogueLinesToShots(input: {
+  lines: AiFilmDialogueLine[];
+  shots: Array<{ id: string; dialogue: string | null; characterIds?: unknown }>;
+  characterIdByName: Map<string, string>;
+  target: Map<string, string>;
+}) {
+  const { lines, shots, characterIdByName, target } = input;
+  const usedShots = new Set<string>();
+  for (const line of lines) {
+    const speakerId = line.speaker ? characterIdByName.get(line.speaker.trim().toLowerCase()) : undefined;
+    const hasCharacter = (candidate: { characterIds?: unknown }) => Array.isArray(candidate.characterIds) && candidate.characterIds.includes(speakerId);
+    const shot = shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim() && (speakerId ? hasCharacter(candidate) : true))
+      ?? shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim());
+    if (!shot) break;
+    usedShots.add(shot.id);
+    target.set(shot.id, `${line.speaker ?? ""}: ${line.text}`.replace(/^: /, ""));
+  }
 }
 
 /**
@@ -87,10 +152,12 @@ export function extractScreenplayDialogueLines(screenplay: string | null | undef
 export function resolveAiFilmShotDialogueMap(input: {
   scenes: Array<{ screenplay: string | null; shots: Array<{ id: string; dialogue: string | null; characterIds?: unknown }> }>;
   characters: Array<{ id: string; name: string }>;
+  episodeScreenplay?: string | null;
 }): Map<string, string> {
   const result = new Map<string, string>();
   const names = input.characters.map((character) => character.name);
   const characterIdByName = new Map(input.characters.map((character) => [character.name.trim().toLowerCase(), character.id]));
+  let foundLines = false;
   for (const scene of input.scenes) {
     for (const shot of scene.shots) {
       const own = (shot.dialogue ?? "").trim();
@@ -98,15 +165,16 @@ export function resolveAiFilmShotDialogueMap(input: {
     }
     const lines = extractScreenplayDialogueLines(scene.screenplay, names);
     if (!lines.length || !scene.shots.length) continue;
-    const usedShots = new Set<string>();
-    for (const line of lines) {
-      const speakerId = line.speaker ? characterIdByName.get(line.speaker.toLowerCase()) : undefined;
-      const hasCharacter = (candidate: { characterIds?: unknown }) => Array.isArray(candidate.characterIds) && candidate.characterIds.includes(speakerId);
-      const shot = scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim() && (speakerId ? hasCharacter(candidate) : true))
-        ?? scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim());
-      if (!shot) break;
-      usedShots.add(shot.id);
-      result.set(shot.id, `${line.speaker ?? ""}: ${line.text}`.replace(/^: /, ""));
+    foundLines = true;
+    assignDialogueLinesToShots({ lines, shots: scene.shots, characterIdByName, target: result });
+  }
+  // Last resort: when no scene screenplay has dialogue lines, use the
+  // episode-level screenplay and spread its lines over all empty shots.
+  if (!foundLines && input.episodeScreenplay) {
+    const episodeLines = extractScreenplayDialogueLines(input.episodeScreenplay, names);
+    const allShots = input.scenes.flatMap((scene) => scene.shots);
+    if (episodeLines.length && allShots.length) {
+      assignDialogueLinesToShots({ lines: episodeLines, shots: allShots, characterIdByName, target: result });
     }
   }
   return result;
