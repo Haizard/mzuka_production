@@ -530,15 +530,15 @@ export function applyCameraProfileToPlan(
     if (audio.humHz !== undefined && audioChain.humHz === undefined) audioChain.humHz = audio.humHz;
     if (audio.denoise !== undefined && audioChain.denoise === undefined) audioChain.denoise = audio.denoise;
     if (audio.deEsser !== undefined && audioChain.deEsser === undefined) audioChain.deEsser = audio.deEsser;
-    // A profile lens correction fills a missing clip value during apply.
-    if (profile.lensCorrection) {
-      segments.forEach((segment) => {
-        if (!segment.lensCorrection) segment.lensCorrection = profile.lensCorrection;
-      });
-    }
     if (audio.denoiseStrength !== undefined && audioChain.denoiseStrength === undefined) audioChain.denoiseStrength = audio.denoiseStrength;
     if (audio.compressor !== undefined && audioChain.compressor === undefined) audioChain.compressor = audio.compressor;
     if (audio.limiter !== undefined && audioChain.limiter === undefined) audioChain.limiter = audio.limiter;
+  }
+  // A profile lens correction fills a missing clip value during apply (independent of audio settings).
+  if (profile.lensCorrection) {
+    for (const segment of segments) {
+      if (!segment.lensCorrection) segment.lensCorrection = profile.lensCorrection;
+    }
   }
   const hasAudioChain = Object.keys(audioChain).length > 0;
 

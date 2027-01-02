@@ -3881,10 +3881,10 @@ async function processClaimedJob(jobId: string) {
           }
         ),
         {
-          timeoutMs: videoEditFfmpegTimeoutMs(renderDuration),
+          timeoutMs: videoEditFfmpegTimeoutMs(Math.max(renderDuration, getVideoEditDuration(plan))),
           jobId: job.id,
           onProgress: (outputSeconds) => {
-            const progress = Math.min(90, 55 + Math.floor(outputSeconds / renderDuration * 35));
+            const progress = Math.min(90, 55 + Math.floor(outputSeconds / Math.max(1, Math.max(renderDuration, getVideoEditDuration(plan))) * 35));
             if (progress <= lastProgress) return;
             lastProgress = progress;
             return updateProcessingJob(job.id, { progress });
@@ -3924,10 +3924,10 @@ async function processClaimedJob(jobId: string) {
     // Gap 9: store the output fingerprint so review links and approvals point at one version.
     const outputSha256 = await hashFileSha256(outputPath);
 
-    // Gap 10: cover frame for preset delivery packages.
+    // Gap 10: cover frame for preset delivery packages (or explicit posterFrame).
     let posterPath: string | undefined;
     let posterError: string | undefined;
-    if (exportPreset) {
+    if (exportPreset || plan.posterFrame) {
       posterPath = join(workspace, "thumbnail.jpg");
       const poster = plan.posterFrame ?? {
         source: "frame" as const,
@@ -4834,4 +4834,6 @@ export async function runVideoEditWorker() {
     console.info("[video-edit-worker] Stopped.");
   }
 }
+
+
 
