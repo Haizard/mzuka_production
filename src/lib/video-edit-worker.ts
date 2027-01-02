@@ -158,6 +158,7 @@ import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigur
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
+let lastBlockedJobKey = "";
 let geminiVideoProviderDisabled = false;
 const MAX_PROCEDURAL_RENDER_ATTEMPTS = 3;
 let nextProceduralSegmentCleanupAt = 0;
@@ -1564,6 +1565,7 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
     await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: new Date(), audioMixReport: mixReport, status: "SUBTITLE_EDIT", subtitleCues: Prisma.DbNull, subtitlesReviewedAt: null, subtitleSrtKey: null, subtitleVttKey: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
     await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: outputInfo.duration, width: outputInfo.width, height: outputInfo.height, audioMixReport: mixReport }, finishedAt: new Date() } });
   });
+  await queueAutonomousFilmJob({ projectId: episode.projectId, episodeId: episode.id, createdById: job.createdById, task: "GENERATE_EPISODE_SUBTITLES", request: { language: episode.subtitleLanguage ?? "en" } });
 }
 
 async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
@@ -2666,7 +2668,14 @@ export async function processNextAiFilmProductionJob(): Promise<boolean> {
         },
         select: { id: true, episodeNumber: true },
       });
-      if (earlierBlocked) return false;
+      if (earlierBlocked) {
+        const blockKey = `${candidate.id}:${earlierBlocked.id}`;
+        if (lastBlockedJobKey !== blockKey) {
+          lastBlockedJobKey = blockKey;
+          console.warn(`[ai-film] Job ${candidate.id} (${candidate.task}) is waiting because earlier episode ${earlierBlocked.episodeNumber} still has unfinished production work.`);
+        }
+        return false;
+      }
     }
   }
   if (candidate.attempts >= candidate.maxAttempts) {
