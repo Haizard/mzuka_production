@@ -119,6 +119,7 @@ import {
 } from "@/lib/video-generation";
 import {
   buildAiFilmAudioFilter,
+  buildAiFilmDialogueMixFilter,
   buildAiFilmDeliveryManifest,
   buildAiFilmIntroCardSvg,
   buildAiFilmSrt,
@@ -155,6 +156,7 @@ import {
 } from "@/lib/procedural-render";
 import { isFalConfigured } from "@/lib/fal-ai";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
+import { extractScreenplayDialogueLines, parseAiFilmDialogueLines, synthesizeAiFilmVoiceLine } from "@/lib/ai-film-voice";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
@@ -1406,12 +1408,14 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
   if (!job) throw new Error("AI film assembly job no longer exists.");
   const request = z.object({ resolution: z.enum(["720p", "1080p", "4k"]).default("1080p") }).parse(job.request ?? {});
   const inputs: Array<{ key: string; provider: "S3" | "R2" | "LOCAL" }> = [];
+  const assemblyShots: Array<{ shotId: string; dialogue: string | null }> = [];
   if (job.task === "ASSEMBLE_EPISODE") {
     if (!job.episodeId) throw new Error("Episode assembly job has no episode.");
-    const scenes = await prisma.aiFilmScene.findMany({ where: { episodeId: job.episodeId }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { selectedOutputKey: true, selectedOutputStorageProvider: true } } } });
+    const scenes = await prisma.aiFilmScene.findMany({ where: { episodeId: job.episodeId }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, dialogue: true, selectedOutputKey: true, selectedOutputStorageProvider: true } } } });
     for (const scene of scenes) for (const shot of scene.shots) {
       if (!shot.selectedOutputKey || !shot.selectedOutputStorageProvider) throw new Error("An approved scene shot is missing its stored video.");
       inputs.push({ key: shot.selectedOutputKey, provider: shot.selectedOutputStorageProvider });
+      assemblyShots.push({ shotId: shot.id, dialogue: shot.dialogue });
     }
   } else {
     const episodes = await prisma.aiFilmEpisode.findMany({ where: { projectId: job.projectId, status: "APPROVED" }, orderBy: { episodeNumber: "asc" }, select: { deliveryOutputKey: true, deliveryStorageProvider: true } });
@@ -1444,6 +1448,21 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
     });
     inputPaths.unshift(intro.path);
     introDurationSeconds = intro.durationSeconds;
+  }
+  const shotTimeline: Array<{ shotId: string; startSeconds: number; durationSeconds: number; dialogue: string }> = [];
+  if (job.task === "ASSEMBLE_EPISODE" && job.episode && assemblyShots.length) {
+    const firstShotInput = inputPaths.length - assemblyShots.length;
+    let cursor = introDurationSeconds;
+    for (let index = 0; index < assemblyShots.length; index += 1) {
+      const shot = assemblyShots[index]!;
+      let clipDuration = 0;
+      try { clipDuration = (await probeVideo(inputPaths[firstShotInput + index]!)).duration; } catch { clipDuration = 0; }
+      if (clipDuration > 0) {
+        shotTimeline.push({ shotId: shot.shotId, startSeconds: Number(cursor.toFixed(3)), durationSeconds: Number(clipDuration.toFixed(3)), dialogue: shot.dialogue ?? "" });
+        cursor += clipDuration;
+      }
+    }
+    console.info(`[ai-film] Episode ${job.episode.episodeNumber} timeline: ${shotTimeline.length} shots, ${cursor.toFixed(1)}s.`);
   }
   const concatPath = join(workspace, "concat.txt");
   await writeFile(concatPath, inputPaths.map((path) => `file '${path.replaceAll("'", "'\\''")}'`).join("\n"));
@@ -1481,7 +1500,7 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
     });
     await prisma.$transaction(async (tx) => {
       await tx.aiFilmEpisode.update({ where: { id: job.episodeId! }, data: { status: "SOUND_EDIT", rawOutputKey: stored.key, rawOutputStorageProvider: stored.provider, outputKey: stored.key, outputStorageProvider: stored.provider, audioFinishedAt: null, audioMixReport: Prisma.DbNull, subtitleCues: Prisma.DbNull, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryManifest: Prisma.DbNull, deliveryReadyAt: null } });
-      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, episodeVersionId: version?.id ?? null, versionNumber: version?.versionNumber ?? null }, finishedAt: new Date() } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", outputKey: stored.key, outputStorageProvider: stored.provider, result: { durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution, episodeVersionId: version?.id ?? null, versionNumber: version?.versionNumber ?? null, ...(shotTimeline.length ? { shotTimeline } : {}) }, finishedAt: new Date() } });
     });
     await recordAiFilmArtifact({ projectId: job.projectId, episodeId: job.episodeId, createdById: job.createdById, kind: "EPISODE_ASSEMBLY", label: `Episode ${job.episode.episodeNumber} assembly v${version?.versionNumber ?? 1}`, storageKey: stored.key, storageProvider: stored.provider, contentType: "video/mp4", metadata: { jobId: job.id, versionNumber: version?.versionNumber ?? null, durationSeconds: info.duration, width: info.width, height: info.height, resolution: request.resolution } });
     await queueAutonomousFilmJob({ projectId: job.projectId, episodeId: job.episode.id, createdById: job.createdById, task: "FINISH_EPISODE_AUDIO", request: { targetLufs: -16, enhanceDialogue: true, soundtrackId: null, musicVolume: 0.18 } });
@@ -1511,11 +1530,105 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
     soundtrackPath = join(workspace, "soundtrack.audio");
     await downloadAiFilmOutput(soundtrack.storageProvider, soundtrack.storageKey, soundtrackPath);
   }
-  if (!sourceInfo.hasAudio && !soundtrackPath) throw new Error("This episode has no audio track. Add a soundtrack or regenerate shots with sound before finishing audio.");
+  // Build the dialogue voice track from approved shot dialogue. Prefer the real
+  // shot timeline saved by the assembly job; fall back to scaled shot durations.
+  const timelineScenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, durationSeconds: true, dialogue: true, characterIds: true } } } });
+  const approvedShots = timelineScenes.flatMap((scene) => scene.shots);
+  const projectCharacters = await prisma.aiFilmCharacter.findMany({ where: { projectId: episode.projectId }, select: { id: true, name: true } });
+  const characterIdByName = new Map(projectCharacters.map((character) => [character.name.trim().toLowerCase(), character.id]));
+  // Fallback for shots saved without dialogue text: assign the scene screenplay
+  // lines in order to shots that feature the speaking character.
+  const screenplayDialogueByShotId = new Map<string, string>();
+  for (const scene of timelineScenes) {
+    const lines = extractScreenplayDialogueLines(scene.screenplay, projectCharacters.map((character) => character.name));
+    if (!lines.length || !scene.shots.length) continue;
+    const usedShots = new Set<string>();
+    for (const line of lines) {
+      const speakerId = line.speaker ? characterIdByName.get(line.speaker.toLowerCase()) : undefined;
+      const shot = scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim()
+        && (speakerId ? (Array.isArray(candidate.characterIds) && candidate.characterIds.includes(speakerId)) : true))
+        ?? scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim());
+      if (!shot) break;
+      usedShots.add(shot.id);
+      screenplayDialogueByShotId.set(shot.id, `${line.speaker ?? ""}: ${line.text}`.replace(/^: /, ""));
+    }
+  }
+  const resolveShotDialogue = (shotId: unknown, dialogue: unknown) => {
+    if (typeof dialogue === "string" && dialogue.trim()) return dialogue;
+    return typeof shotId === "string" ? screenplayDialogueByShotId.get(shotId) ?? "" : "";
+  };
+  const assemblyJob = await prisma.aiFilmProductionJob.findFirst({ where: { episodeId: episode.id, task: "ASSEMBLE_EPISODE", status: "COMPLETED" }, orderBy: { finishedAt: "desc" }, select: { result: true } });
+  const storedTimeline = assemblyJob?.result && typeof assemblyJob.result === "object" ? (assemblyJob.result as { shotTimeline?: unknown }).shotTimeline : undefined;
+  let shotTimeline: Array<{ startSeconds: number; durationSeconds: number; dialogue: string }> = [];
+  if (Array.isArray(storedTimeline) && storedTimeline.length) {
+    shotTimeline = storedTimeline.map((entry) => {
+      const record = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+      return { startSeconds: Number(record.startSeconds ?? 0), durationSeconds: Number(record.durationSeconds ?? 0), dialogue: resolveShotDialogue(record.shotId, record.dialogue) };
+    }).filter((entry) => Number.isFinite(entry.startSeconds) && entry.durationSeconds > 0);
+  }
+  if (!shotTimeline.length && approvedShots.length) {
+    const plannedDuration = approvedShots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
+    const durationDelta = sourceInfo.duration - plannedDuration;
+    const introOffset = durationDelta > 1 && durationDelta < 30 ? durationDelta : 0;
+    const scale = plannedDuration > 0 ? (sourceInfo.duration - introOffset) / plannedDuration : 1;
+    let cursor = 0;
+    shotTimeline = approvedShots.map((shot) => {
+      const entry = { startSeconds: introOffset + cursor * scale, durationSeconds: Math.max(0.1, shot.durationSeconds * scale), dialogue: resolveShotDialogue(shot.id, shot.dialogue) };
+      cursor += shot.durationSeconds;
+      return entry;
+    });
+  }
+  if (shotTimeline.length && !shotTimeline.some((entry) => entry.dialogue.trim()) && approvedShots.length) {
+    const dialogueById = new Map(approvedShots.map((shot) => [shot.id, resolveShotDialogue(shot.id, shot.dialogue)]));
+    shotTimeline = shotTimeline.map((entry, index) => ({ ...entry, dialogue: dialogueById.get(approvedShots[index]?.id ?? "") ?? entry.dialogue }));
+  }
+  const spokenTimeline = shotTimeline
+    .map((entry) => ({ ...entry, lines: parseAiFilmDialogueLines(entry.dialogue) }))
+    .filter((entry) => entry.lines.length > 0 && entry.startSeconds < sourceInfo.duration);
+  const voiceClips: Array<{ path: string; startSeconds: number; durationSeconds: number; provider: string; voice: string }> = [];
+  let voiceError = "";
+  for (const entry of spokenTimeline) {
+    await assertAiFilmJobProcessing(job.id);
+    let lineCursor = 0;
+    for (const line of entry.lines) {
+      const remaining = entry.durationSeconds - lineCursor;
+      if (remaining < 0.5) break;
+      const voiceFilePath = join(workspace, `voice-${String(voiceClips.length).padStart(3, "0")}.audio`);
+      try {
+        const speech = await synthesizeAiFilmVoiceLine({ text: line.text, speaker: line.speaker, outputPath: voiceFilePath });
+        voiceClips.push({ path: speech.path, startSeconds: entry.startSeconds + lineCursor, durationSeconds: remaining, provider: speech.provider, voice: speech.voice });
+      } catch (error) {
+        voiceError = error instanceof Error ? error.message : String(error);
+        console.warn(`[ai-film] Dialogue voice failed for episode ${episode.id}: ${voiceError}`);
+        break;
+      }
+      lineCursor += Math.min(remaining, Math.max(1.5, line.text.length / 14));
+    }
+  }
+  let voicePath: string | undefined;
+  if (voiceClips.length) {
+    const voiceInputs: string[] = [];
+    const voiceFilters: string[] = [];
+    voiceClips.forEach((clip, index) => {
+      voiceInputs.push("-i", clip.path);
+      const delayMs = Math.max(0, Math.round(clip.startSeconds * 1000));
+      const clipDuration = Math.max(0.4, Math.min(clip.durationSeconds, sourceInfo.duration - clip.startSeconds));
+      const fadeStart = Math.max(0, clipDuration - 0.18);
+      voiceFilters.push(`[${index}:a]aresample=48000,aformat=channel_layouts=stereo,atrim=duration=${clipDuration.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=out:st=${fadeStart.toFixed(3)}:d=0.18,adelay=${delayMs}|${delayMs}[v${index}]`);
+    });
+    voiceFilters.push(`${voiceClips.map((_, index) => `[v${index}]`).join("")}amix=inputs=${voiceClips.length}:duration=longest:dropout_transition=0:normalize=0[vo]`);
+    voicePath = join(workspace, "voice-track.wav");
+    await assertAiFilmJobProcessing(job.id);
+    await runAiFilmFfmpeg(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", ...voiceInputs, "-filter_complex", voiceFilters.join(";"), "-map", "[vo]", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", voicePath], Math.max(10 * 60_000, sourceInfo.duration * 5_000));
+    console.info(`[ai-film] Episode ${episode.episodeNumber} dialogue voice: ${voiceClips.length} clip(s) from ${[...new Set(voiceClips.map((clip) => clip.provider))].join(", ")}.`);
+  }
+  if (!sourceInfo.hasAudio && !soundtrackPath && !voicePath) throw new Error("This episode has no audio track. Add a soundtrack or regenerate shots with sound before finishing audio.");
   const outputPath = join(workspace, "episode-audio-master.mp4");
   const targetLufs = request.targetLufs;
   let filter: string;
-  if (sourceInfo.hasAudio && soundtrackPath) {
+  if (voicePath) {
+    filter = buildAiFilmDialogueMixFilter({ targetLufs, enhanceDialogue: request.enhanceDialogue, hasProgramAudio: sourceInfo.hasAudio, hasVoice: true, hasMusic: Boolean(soundtrackPath), musicVolume: request.musicVolume, durationSeconds: sourceInfo.duration });
+  } else if (sourceInfo.hasAudio && soundtrackPath) {
     filter = buildAiFilmAudioFilter({ targetLufs, enhanceDialogue: request.enhanceDialogue, hasMusic: true, musicVolume: request.musicVolume });
   } else if (sourceInfo.hasAudio) {
     filter = buildAiFilmAudioFilter({ targetLufs, enhanceDialogue: request.enhanceDialogue, hasMusic: false });
@@ -1523,6 +1636,7 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
     filter = `[1:a]aresample=48000,volume=${request.musicVolume.toFixed(3)},loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,alimiter=limit=0.89:level=false[aout]`;
   }
   const args = ["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", sourcePath];
+  if (voicePath) args.push("-i", voicePath);
   if (soundtrackPath) args.push("-stream_loop", "-1", "-i", soundtrackPath);
   args.push("-filter_complex", filter, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2", "-shortest", "-movflags", "+faststart", outputPath);
   await assertAiFilmJobProcessing(job.id);
@@ -1538,6 +1652,13 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
     durationSeconds: outputInfo.duration,
     sourceHadAudio: sourceInfo.hasAudio,
     soundtrackAdded: Boolean(soundtrackPath),
+    dialogueVoice: {
+      status: voiceClips.length > 0 ? "MIXED" : voiceError ? "FAILED" : "NONE",
+      clipCount: voiceClips.length,
+      spokenShotCount: spokenTimeline.length,
+      providers: [...new Set(voiceClips.map((clip) => clip.provider))],
+      error: voiceError || null,
+    },
     targetIntegratedLufs: targetLufs,
     measuredIntegratedLufs: loudness.integratedLufs ?? null,
     measuredTruePeakDbfs: loudness.truePeakDbfs ?? null,
@@ -1548,6 +1669,7 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
       { label: "Audio stream", status: outputInfo.hasAudio ? "PASS" : "WARN", detail: outputInfo.hasAudio ? "AAC stereo audio is present." : "The finished master has no audio." },
       { label: "Integrated loudness", status: lufsPass ? "PASS" : "WARN", detail: loudness.integratedLufs === undefined ? "Loudness could not be measured." : `${loudness.integratedLufs.toFixed(1)} LUFS measured; target ${targetLufs} LUFS Â±1.5.` },
       { label: "True peak", status: peakPass ? "PASS" : "WARN", detail: loudness.truePeakDbfs === undefined ? "True peak could not be measured." : `${loudness.truePeakDbfs.toFixed(1)} dBFS measured; ceiling is âˆ’1.2 dBFS.` },
+      { label: "Dialogue voice", status: voiceClips.length > 0 ? "PASS" : "WARN", detail: voiceClips.length > 0 ? `${voiceClips.length} dialogue clip(s) mixed into the episode.` : voiceError ? `No dialogue voice was added: ${voiceError}` : "No approved shot has dialogue text, so no voice was added." },
     ],
   };
   const filename = `episode-${String(episode.episodeNumber).padStart(2, "0")}-audio-master.mp4`;

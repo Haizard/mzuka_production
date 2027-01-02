@@ -82,6 +82,56 @@ export function buildAiFilmAudioFilter(options: { targetLufs: -16 | -23 | -24; e
   return `${mix}${cleanup}loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11,alimiter=limit=0.89:level=false[aout]`;
 }
 
+/**
+ * Mix the episode program audio, a generated dialogue voice track, and the
+ * optional soundtrack. The voice side-chain ducks the music so speech stays
+ * clear. Input order expected by FFmpeg: 0 = episode video, 1 = voice track
+ * (when hasVoice), then the looped soundtrack (when hasMusic).
+ */
+export function buildAiFilmDialogueMixFilter(options: {
+  targetLufs: -16 | -23 | -24;
+  enhanceDialogue: boolean;
+  hasProgramAudio: boolean;
+  hasVoice: boolean;
+  hasMusic: boolean;
+  musicVolume?: number;
+  durationSeconds: number;
+}) {
+  const musicVolume = Math.max(0, Math.min(0.4, options.musicVolume ?? 0.18));
+  const duration = Math.max(0.1, options.durationSeconds);
+  const parts: string[] = [];
+  const mixInputs: string[] = [];
+  if (options.hasProgramAudio) {
+    parts.push("[0:a]aresample=48000[program]");
+    mixInputs.push("[program]");
+  } else {
+    parts.push(`anullsrc=r=48000:cl=stereo,atrim=duration=${duration.toFixed(3)}[program]`);
+    mixInputs.push("[program]");
+  }
+  let voiceTag: string | undefined;
+  if (options.hasVoice) {
+    if (options.hasMusic) parts.push("[1:a]aresample=48000,apad,asplit=2[voice][vsd]");
+    else parts.push("[1:a]aresample=48000,apad[voice]");
+    voiceTag = "[voice]";
+  }
+  if (options.hasMusic) {
+    const musicIndex = options.hasVoice ? 2 : 1;
+    parts.push(`[${musicIndex}:a]aresample=48000,volume=${musicVolume.toFixed(3)}[music]`);
+    if (voiceTag) parts.push("[music][vsd]sidechaincompress=threshold=0.02:ratio=8:attack=15:release=350[musicduck]");
+    mixInputs.push(voiceTag ? "[musicduck]" : "[music]");
+  }
+  if (voiceTag) {
+    parts.push("[voice]volume=1.25,alimiter=limit=0.95:level=false[voiceup]");
+    mixInputs.push("[voiceup]");
+  }
+  parts.push(`${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=3:normalize=0[mixed]`);
+  const cleanup = options.enhanceDialogue
+    ? "highpass=f=70,afftdn=nf=-25,acompressor=threshold=-18dB:ratio=2.5:attack=20:release=180:makeup=2,"
+    : "";
+  parts.push(`[mixed]${cleanup}loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11,alimiter=limit=0.89:level=false[aout]`);
+  return parts.join(";");
+}
+
 function escapeSvg(value: string) {
   return value
     .replaceAll("&", "&amp;")
