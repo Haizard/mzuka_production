@@ -82,6 +82,83 @@ export function buildAiFilmAudioFilter(options: { targetLufs: -16 | -23 | -24; e
   return `${mix}${cleanup}loudnorm=I=${options.targetLufs}:TP=-1.5:LRA=11,alimiter=limit=0.89:level=false[aout]`;
 }
 
+function escapeSvg(value: string) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function wrapSvgText(value: string, maxChars: number, maxLines: number) {
+  const words = value.trim().replace(/\s+/g, " ").split(" ").filter(Boolean);
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const next = current ? `${current} ${word}` : word;
+    if (next.length <= maxChars) {
+      current = next;
+      continue;
+    }
+    if (current) lines.push(current);
+    current = word;
+    if (lines.length >= maxLines - 1) break;
+  }
+  if (current && lines.length < maxLines) lines.push(current);
+  const used = lines.join(" ").split(" ").filter(Boolean).length;
+  if (used < words.length && lines.length > 0) {
+    lines[lines.length - 1] = `${lines[lines.length - 1]!.replace(/[. ]+$/, "").slice(0, Math.max(0, maxChars - 1))}…`;
+  }
+  return lines.length > 0 ? lines : (value.trim() ? [value.trim().slice(0, maxChars)] : []);
+}
+
+export function buildAiFilmIntroCardSvg(input: {
+  studioName: string;
+  projectTitle: string;
+  episodeNumber: number;
+  episodeTitle: string;
+  introDescription?: string | null;
+  width?: number;
+  height?: number;
+}) {
+  const width = input.width ?? 1920;
+  const height = input.height ?? 1080;
+  const studioName = escapeSvg((input.studioName || "Mzuka Studios").slice(0, 80));
+  const projectTitle = escapeSvg(input.projectTitle.slice(0, 90));
+  const episodeLabel = escapeSvg(`Episode ${input.episodeNumber}: ${input.episodeTitle}`.slice(0, 110));
+  const descriptionLines = wrapSvgText((input.introDescription || "").slice(0, 240), 52, 3).map(escapeSvg);
+  const descStartY = 700;
+  const descBlock = descriptionLines
+    .map((line, index) => `<text x="${width / 2}" y="${descStartY + index * 54}" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="38" fill="#D7D2C8" opacity="0.92">${line}</text>`)
+    .join("\n    ");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050505"/>
+      <stop offset="55%" stop-color="#101010"/>
+      <stop offset="100%" stop-color="#1a1208"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8a6a2f"/>
+      <stop offset="50%" stop-color="#e3c77a"/>
+      <stop offset="100%" stop-color="#8a6a2f"/>
+    </linearGradient>
+    <filter id="glow"><feGaussianBlur stdDeviation="2" result="blur"/><feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect width="${width}" height="${height}" fill="url(#bg)"/>
+  <rect x="110" y="90" width="${width - 220}" height="${height - 180}" fill="none" stroke="url(#gold)" stroke-width="2" opacity="0.45"/>
+  <text x="${width / 2}" y="250" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="34" letter-spacing="12" fill="#D8C48A" opacity="0.9">${studioName.toUpperCase()}</text>
+  <text x="${width / 2}" y="320" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="24" letter-spacing="10" fill="#B9A46A" opacity="0.85">PRESENTS</text>
+  <line x1="${width / 2 - 260}" y1="360" x2="${width / 2 + 260}" y2="360" stroke="url(#gold)" stroke-width="2" opacity="0.8"/>
+  <text x="${width / 2}" y="470" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="84" fill="#F5F0E6" filter="url(#glow)">${projectTitle}</text>
+  <text x="${width / 2}" y="560" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="42" fill="#E3C77A" opacity="0.96">${episodeLabel}</text>
+  ${descBlock}
+  <text x="${width / 2}" y="${height - 130}" text-anchor="middle" font-family="Georgia, 'Times New Roman', DejaVu Serif, serif" font-size="22" letter-spacing="6" fill="#9A8A63" opacity="0.75">A CINEMATIC AI PRODUCTION</text>
+</svg>`;
+}
+
 export function buildAiFilmDeliveryManifest(input: {
   title: string;
   episodeNumber: number;

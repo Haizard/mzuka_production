@@ -50,6 +50,8 @@ const CreateProjectSchema = z.object({
   episodeTargetMinutes: z.number().int().min(5).max(15),
   stylePreset: z.string().trim().max(60).default("cinematic"),
   cameraGrammarPreset: z.string().trim().max(60).default("stable-cinematic"),
+  studioName: z.string().trim().max(80).optional(),
+  studioIntroDescription: z.string().trim().max(240).optional(),
 });
 
 const PublicCatalogSchema = z.object({
@@ -424,6 +426,39 @@ export async function createAiFilmProjectAction(input: unknown) {
     select: { id: true },
   });
   return { success: true as const, projectId: project.id };
+}
+
+export async function updateAiFilmProjectBrandingAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    projectId: z.string().cuid(),
+    studioName: z.string().trim().max(80).optional(),
+    studioIntroDescription: z.string().trim().max(240).optional(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Check the studio branding details." };
+  const project = await prisma.aiFilmProject.findFirst({ where: { id: parsed.data.projectId, createdById: user.id }, select: { id: true } });
+  if (!project) return { success: false as const, error: "Film project not found." };
+  await prisma.aiFilmProject.update({
+    where: { id: project.id },
+    data: {
+      studioName: parsed.data.studioName?.trim() || null,
+      studioIntroDescription: parsed.data.studioIntroDescription?.trim() || null,
+    },
+  });
+  return { success: true as const };
+}
+
+export async function updateAiFilmEpisodeIntroAction(input: unknown) {
+  const user = await requireAdminAccess("/admin/ai-film");
+  const parsed = z.object({
+    episodeId: z.string().cuid(),
+    introDescription: z.string().trim().max(240).optional(),
+  }).safeParse(input);
+  if (!parsed.success) return { success: false as const, error: "Check the episode intro description." };
+  const episode = await prisma.aiFilmEpisode.findFirst({ where: { id: parsed.data.episodeId, project: { createdById: user.id } }, select: { id: true } });
+  if (!episode) return { success: false as const, error: "Episode not found." };
+  await prisma.aiFilmEpisode.update({ where: { id: episode.id }, data: { introDescription: parsed.data.introDescription?.trim() || null } });
+  return { success: true as const };
 }
 
 export async function setAiFilmVideoGenerationModeAction(input: unknown) {

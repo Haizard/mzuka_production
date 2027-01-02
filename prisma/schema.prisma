@@ -1175,6 +1175,8 @@ model AiFilmProject {
   episodeTargetMinutes       Int                   @default(10)
   stylePreset                String                @default("cinematic")
   cameraGrammarPreset        String                @default("stable-cinematic")
+  studioName                 String?
+  studioIntroDescription     String?               @db.Text
   budgetUsd                  Decimal?              @db.Decimal(10, 4)
   episodeBudgetUsd           Decimal?              @db.Decimal(10, 4)
   maxTakesPerShot            Int?
@@ -1234,6 +1236,7 @@ model AiFilmEpisode {
   episodeNumber            Int
   title                    String
   synopsis                 String                    @db.Text
+  introDescription         String?                   @db.Text
   targetRuntimeSeconds     Int                       @default(600)
   budgetUsd                Decimal?                  @db.Decimal(10, 4)
   maxTakesPerShot          Int?

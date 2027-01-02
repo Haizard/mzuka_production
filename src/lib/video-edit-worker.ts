@@ -120,6 +120,7 @@ import {
 import {
   buildAiFilmAudioFilter,
   buildAiFilmDeliveryManifest,
+  buildAiFilmIntroCardSvg,
   buildAiFilmSrt,
   buildAiFilmVtt,
   buildScriptSubtitleDraft,
@@ -1364,6 +1365,41 @@ export async function processNextAiImageJob(): Promise<boolean> {
   return true;
 }
 
+async function renderAiFilmIntroCardVideo(input: {
+  workspace: string;
+  studioName: string;
+  projectTitle: string;
+  episodeNumber: number;
+  episodeTitle: string;
+  introDescription?: string | null;
+  resolution: "720p" | "1080p" | "4k";
+}) {
+  const width = input.resolution === "4k" ? 3840 : input.resolution === "1080p" ? 1920 : 1280;
+  const height = input.resolution === "4k" ? 2160 : input.resolution === "1080p" ? 1080 : 720;
+  const svg = buildAiFilmIntroCardSvg({
+    studioName: input.studioName,
+    projectTitle: input.projectTitle,
+    episodeNumber: input.episodeNumber,
+    episodeTitle: input.episodeTitle,
+    introDescription: input.introDescription,
+    width,
+    height,
+  });
+  const pngPath = join(input.workspace, "episode-intro-card.png");
+  const outputPath = join(input.workspace, "episode-intro.mp4");
+  await sharp(Buffer.from(svg)).png().toFile(pngPath);
+  await runAiFilmFfmpeg([
+    "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+    "-loop", "1", "-framerate", "24", "-t", "4", "-i", pngPath,
+    "-f", "lavfi", "-t", "4", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+    "-vf", `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fade=t=in:st=0:d=0.6,fade=t=out:st=3.2:d=0.8,format=yuv420p`,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+    "-shortest", "-movflags", "+faststart", outputPath,
+  ], 120_000);
+  return { path: outputPath, durationSeconds: 4 };
+}
+
 async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
   const job = await prisma.aiFilmProductionJob.findUnique({ where: { id: jobId }, include: { project: true, episode: true } });
   if (!job) throw new Error("AI film assembly job no longer exists.");
@@ -1390,6 +1426,23 @@ async function processAiFilmAssemblyJob(jobId: string, workspace: string) {
     const path = join(workspace, `part-${String(index).padStart(5, "0")}.mp4`);
     await downloadAiFilmOutput(inputs[index]!.provider, inputs[index]!.key, path);
     inputPaths.push(path);
+  }
+
+  let introDurationSeconds = 0;
+  if (job.task === "ASSEMBLE_EPISODE" && job.episode) {
+    const studioName = (job.project.studioName || "Mzuka Production").trim() || "Mzuka Production";
+    const introDescription = (job.episode.introDescription || job.project.studioIntroDescription || job.episode.synopsis || "").trim();
+    const intro = await renderAiFilmIntroCardVideo({
+      workspace,
+      studioName,
+      projectTitle: job.project.title,
+      episodeNumber: job.episode.episodeNumber,
+      episodeTitle: job.episode.title,
+      introDescription: introDescription.slice(0, 240),
+      resolution: request.resolution,
+    });
+    inputPaths.unshift(intro.path);
+    introDurationSeconds = intro.durationSeconds;
   }
   const concatPath = join(workspace, "concat.txt");
   await writeFile(concatPath, inputPaths.map((path) => `file '${path.replaceAll("'", "'\\''")}'`).join("\n"));
@@ -1536,7 +1589,23 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
   if (!cues.length) {
     const shots = await prisma.aiFilmShot.findMany({ where: { scene: { episodeId: episode.id }, status: "APPROVED" }, orderBy: [{ scene: { sceneNumber: "asc" } }, { shotNumber: "asc" }], select: { durationSeconds: true, dialogue: true } });
     const plannedDuration = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
-    cues = buildScriptSubtitleDraft(shots).map((cue) => ({ ...cue, startSeconds: cue.startSeconds * videoInfo.duration / plannedDuration, endSeconds: Math.min(videoInfo.duration, cue.endSeconds * videoInfo.duration / plannedDuration) }));
+    const durationDelta = plannedDuration > 0 ? videoInfo.duration - plannedDuration : 0;
+    const introOffsetSeconds = durationDelta > 1 && durationDelta < 30 ? durationDelta : 0;
+    cues = buildScriptSubtitleDraft(shots).map((cue) => {
+      if (introOffsetSeconds > 0) {
+        return {
+          ...cue,
+          startSeconds: cue.startSeconds + introOffsetSeconds,
+          endSeconds: Math.min(videoInfo.duration, cue.endSeconds + introOffsetSeconds),
+        };
+      }
+      const scale = plannedDuration > 0 ? videoInfo.duration / plannedDuration : 1;
+      return {
+        ...cue,
+        startSeconds: cue.startSeconds * scale,
+        endSeconds: Math.min(videoInfo.duration, cue.endSeconds * scale),
+      };
+    });
   }
   cues = AiFilmSubtitleCuesSchema.parse(cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) })));
   await assertAiFilmJobProcessing(job.id);
