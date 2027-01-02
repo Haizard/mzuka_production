@@ -79,6 +79,39 @@ export function extractScreenplayDialogueLines(screenplay: string | null | undef
   return lines;
 }
 
+/**
+ * Map shot id to speakable dialogue. Uses the shot's own dialogue text; when
+ * that is empty, assigns the scene screenplay lines in order to shots that
+ * feature the speaking character.
+ */
+export function resolveAiFilmShotDialogueMap(input: {
+  scenes: Array<{ screenplay: string | null; shots: Array<{ id: string; dialogue: string | null; characterIds?: unknown }> }>;
+  characters: Array<{ id: string; name: string }>;
+}): Map<string, string> {
+  const result = new Map<string, string>();
+  const names = input.characters.map((character) => character.name);
+  const characterIdByName = new Map(input.characters.map((character) => [character.name.trim().toLowerCase(), character.id]));
+  for (const scene of input.scenes) {
+    for (const shot of scene.shots) {
+      const own = (shot.dialogue ?? "").trim();
+      if (own) result.set(shot.id, own);
+    }
+    const lines = extractScreenplayDialogueLines(scene.screenplay, names);
+    if (!lines.length || !scene.shots.length) continue;
+    const usedShots = new Set<string>();
+    for (const line of lines) {
+      const speakerId = line.speaker ? characterIdByName.get(line.speaker.toLowerCase()) : undefined;
+      const hasCharacter = (candidate: { characterIds?: unknown }) => Array.isArray(candidate.characterIds) && candidate.characterIds.includes(speakerId);
+      const shot = scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim() && (speakerId ? hasCharacter(candidate) : true))
+        ?? scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim());
+      if (!shot) break;
+      usedShots.add(shot.id);
+      result.set(shot.id, `${line.speaker ?? ""}: ${line.text}`.replace(/^: /, ""));
+    }
+  }
+  return result;
+}
+
 function pickVoiceFromList(speaker: string | undefined, voices: readonly string[], fallback: string) {
   if (!speaker) return fallback;
   let hash = 0;

@@ -156,7 +156,7 @@ import {
 } from "@/lib/procedural-render";
 import { isFalConfigured } from "@/lib/fal-ai";
 import { generateOpenRouterSpeech, generateOpenRouterVideo, isOpenRouterConfigured } from "@/lib/openrouter";
-import { extractScreenplayDialogueLines, parseAiFilmDialogueLines, synthesizeAiFilmVoiceLine } from "@/lib/ai-film-voice";
+import { parseAiFilmDialogueLines, resolveAiFilmShotDialogueMap, synthesizeAiFilmVoiceLine } from "@/lib/ai-film-voice";
 import { decidePlatformBrain, platformBrainBlockers } from "@/lib/platform-brain";
 import { VIDEO_EDIT_PRODUCTION_SKILL } from "@/lib/ai-studio-production-skills";
 let workerActivity = "not started";
@@ -1535,24 +1535,7 @@ async function processAiFilmAudioFinishJob(jobId: string, workspace: string) {
   const timelineScenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, durationSeconds: true, dialogue: true, characterIds: true } } } });
   const approvedShots = timelineScenes.flatMap((scene) => scene.shots);
   const projectCharacters = await prisma.aiFilmCharacter.findMany({ where: { projectId: episode.projectId }, select: { id: true, name: true } });
-  const characterIdByName = new Map(projectCharacters.map((character) => [character.name.trim().toLowerCase(), character.id]));
-  // Fallback for shots saved without dialogue text: assign the scene screenplay
-  // lines in order to shots that feature the speaking character.
-  const screenplayDialogueByShotId = new Map<string, string>();
-  for (const scene of timelineScenes) {
-    const lines = extractScreenplayDialogueLines(scene.screenplay, projectCharacters.map((character) => character.name));
-    if (!lines.length || !scene.shots.length) continue;
-    const usedShots = new Set<string>();
-    for (const line of lines) {
-      const speakerId = line.speaker ? characterIdByName.get(line.speaker.toLowerCase()) : undefined;
-      const shot = scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim()
-        && (speakerId ? (Array.isArray(candidate.characterIds) && candidate.characterIds.includes(speakerId)) : true))
-        ?? scene.shots.find((candidate) => !usedShots.has(candidate.id) && !(candidate.dialogue ?? "").trim());
-      if (!shot) break;
-      usedShots.add(shot.id);
-      screenplayDialogueByShotId.set(shot.id, `${line.speaker ?? ""}: ${line.text}`.replace(/^: /, ""));
-    }
-  }
+  const screenplayDialogueByShotId = resolveAiFilmShotDialogueMap({ scenes: timelineScenes, characters: projectCharacters });
   const resolveShotDialogue = (shotId: unknown, dialogue: unknown) => {
     if (typeof dialogue === "string" && dialogue.trim()) return dialogue;
     return typeof shotId === "string" ? screenplayDialogueByShotId.get(shotId) ?? "" : "";
@@ -1711,7 +1694,10 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
     }
   }
   if (!cues.length) {
-    const shots = await prisma.aiFilmShot.findMany({ where: { scene: { episodeId: episode.id }, status: "APPROVED" }, orderBy: [{ scene: { sceneNumber: "asc" } }, { shotNumber: "asc" }], select: { durationSeconds: true, dialogue: true } });
+    const subtitleScenes = await prisma.aiFilmScene.findMany({ where: { episodeId: episode.id }, orderBy: { sceneNumber: "asc" }, include: { shots: { where: { status: "APPROVED" }, orderBy: { shotNumber: "asc" }, select: { id: true, durationSeconds: true, dialogue: true, characterIds: true } } } });
+    const subtitleCharacters = await prisma.aiFilmCharacter.findMany({ where: { projectId: episode.projectId }, select: { id: true, name: true } });
+    const subtitleDialogueMap = resolveAiFilmShotDialogueMap({ scenes: subtitleScenes, characters: subtitleCharacters });
+    const shots = subtitleScenes.flatMap((scene) => scene.shots.map((shot) => ({ durationSeconds: shot.durationSeconds, dialogue: (shot.dialogue ?? "").trim() ? shot.dialogue : subtitleDialogueMap.get(shot.id) ?? null })));
     const plannedDuration = shots.reduce((sum, shot) => sum + shot.durationSeconds, 0);
     const durationDelta = plannedDuration > 0 ? videoInfo.duration - plannedDuration : 0;
     const introOffsetSeconds = durationDelta > 1 && durationDelta < 30 ? durationDelta : 0;
