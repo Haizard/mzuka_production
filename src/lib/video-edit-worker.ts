@@ -1609,8 +1609,17 @@ async function processAiFilmSubtitleJob(jobId: string, workspace: string) {
       };
     });
   }
-  cues = AiFilmSubtitleCuesSchema.parse(cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) })));
+  const filteredCues = cues.filter((cue) => cue.endSeconds > cue.startSeconds && cue.startSeconds < videoInfo.duration).map((cue) => ({ ...cue, endSeconds: Math.min(videoInfo.duration, cue.endSeconds) }));
   await assertAiFilmJobProcessing(job.id);
+  if (!filteredCues.length) {
+    console.warn(`[ai-film] Subtitle job ${job.id} found no spoken lines in the episode audio or shot dialogue. Saved an empty draft for manual subtitles.`);
+    await prisma.$transaction(async (tx) => {
+      await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: [], subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: null, deliveryOutputKey: null, deliveryReadyAt: null, status: "SUBTITLE_EDIT" } });
+      await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { cueCount: 0, language, source, warning: "No spoken lines were detected in the episode audio or shot dialogue. Add manual subtitles before delivery." }, finishedAt: new Date() } });
+    });
+    return;
+  }
+  cues = AiFilmSubtitleCuesSchema.parse(filteredCues);
   await prisma.$transaction(async (tx) => {
     await tx.aiFilmEpisode.update({ where: { id: episode.id }, data: { subtitleCues: cues, subtitleLanguage: language, subtitleSrtKey: null, subtitleVttKey: null, subtitlesReviewedAt: new Date(), deliveryOutputKey: null, deliveryReadyAt: null, status: "DELIVERY_REVIEW" } });
     await tx.aiFilmProductionJob.update({ where: { id: job.id }, data: { status: "COMPLETED", result: { cueCount: cues.length, language, source }, finishedAt: new Date() } });
